@@ -17,6 +17,7 @@ import (
 )
 
 func main() {
+	var initialCapital float64
 	// Init logger
 	log := logger.NewLogger()
 
@@ -37,6 +38,33 @@ func main() {
 	// Setup context for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
+
+	baseBal, err := client.GetBalance(ctx, baseAsset)
+	if err != nil {
+		log.Error("Failed to get base asset balance", "asset", baseAsset, "error", err)
+		return
+	}
+
+	quoteBal, err := client.GetBalance(ctx, quoteAsset)
+	if err != nil {
+		log.Error("Failed to get quote asset balance", "asset", quoteAsset, "error", err)
+		return
+	}
+
+	tickerData, err := client.GetTicker(ctx, cfg.Trading.Pair)
+	if err != nil {
+		log.Error("Failed to get ticker price", "symbol", cfg.Trading.Pair, "error", err)
+		return
+	}
+
+	initialCapital = (baseBal.Free+baseBal.Locked)*tickerData.Price + quoteBal.Free + quoteBal.Locked
+
+	log.Info("🚀 Initial capital calculated",
+		"base", baseAsset, "quote", quoteAsset,
+		"price", tickerData.Price,
+		"initialCapital", fmt.Sprintf("%.2f", initialCapital))
 
 	// Init Order Manager
 	orderManager := order.NewManager(client, log)
@@ -88,10 +116,17 @@ func main() {
 			if err != nil {
 				log.Warn("⚠️ Failed to fetch ticker price", "symbol", cfg.Trading.Pair, "error", err)
 			} else {
+				netWorth := (baseBal.Free+baseBal.Locked)*ticker.Price + quoteBal.Free + quoteBal.Locked
+				profit := netWorth - initialCapital
+
 				log.Info("💰 Current balance",
 					"asset", baseAsset, "free", baseBal.Free, "locked", baseBal.Locked,
 					"asset", quoteAsset, "free", quoteBal.Free, "locked", quoteBal.Locked,
 					"price", ticker.Price)
+				log.Info("📊 Profit summary",
+					"netWorth", fmt.Sprintf("%.2f", netWorth),
+					"initial", fmt.Sprintf("%.2f", initialCapital),
+					"profit", fmt.Sprintf("%.2f", profit))
 			}
 		}
 	}
