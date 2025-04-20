@@ -1,0 +1,150 @@
+package exchange
+
+import (
+	"context"
+	"fmt"
+	"github.com/adshao/go-binance/v2"
+	"strconv"
+	"time"
+
+	"greeschenko/projectGullveig/internal/config"
+)
+
+type BinanceClient struct {
+	client *binance.Client
+}
+
+// NewBinanceClient створює екземпляр клієнта Binance на основі конфігурації.
+func NewBinanceClient(cfg *config.Config) (*BinanceClient, error) {
+	var (
+		apiKey    string
+		secretKey string
+		endpoint  string
+	)
+
+	switch cfg.Mode {
+	case "live":
+		apiKey = cfg.API.Live.Key
+		secretKey = cfg.API.Live.Secret
+		endpoint = cfg.API.Live.Endpoint
+	case "testnet":
+		apiKey = cfg.API.Testnet.Key
+		secretKey = cfg.API.Testnet.Secret
+		endpoint = cfg.API.Testnet.Endpoint
+	default:
+		return nil, fmt.Errorf("unsupported mode: %s", cfg.Mode)
+	}
+
+	client := binance.NewClient(apiKey, secretKey)
+
+	// Для роботи з тестовим середовищем необхідно змінити базовий URL
+	if endpoint != "" {
+		client.BaseURL = endpoint
+	}
+
+	return &BinanceClient{
+		client: client,
+	}, nil
+}
+
+func (b *BinanceClient) GetTicker(ctx context.Context, symbol string) (*Ticker, error) {
+	ticker, err := b.client.NewListPricesService().Symbol(symbol).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(ticker) == 0 {
+		return nil, fmt.Errorf("no price found for symbol %s", symbol)
+	}
+
+	price := parseFloat(ticker[0].Price)
+
+	return &Ticker{
+		Symbol: symbol,
+		Price:  price,
+		Time:   time.Now(),
+	}, nil
+}
+
+// CreateOrder створює лімітний ордер
+func (b *BinanceClient) PlaceOrder(ctx context.Context, order Order) (*Order, error) {
+	resp, err := b.client.NewCreateOrderService().
+		Symbol(order.Symbol).
+		Side(binance.SideType(order.Side)).
+		Type(binance.OrderType(order.Type)).
+		Quantity(fmt.Sprintf("%f", order.Quantity)).
+		Price(fmt.Sprintf("%f", order.Price)).
+		TimeInForce(binance.TimeInForceTypeGTC).
+		Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Order{
+		ID:        fmt.Sprintf("%d", resp.OrderID),
+		Symbol:    resp.Symbol,
+		Price:     order.Price,
+		Quantity:  order.Quantity,
+		Side:      order.Side,
+		Type:      order.Type,
+		Status:    OrderStatusNew,
+		CreatedAt: time.Now(),
+	}, nil
+}
+
+// CancelOrder скасовує ордер
+func (b *BinanceClient) CancelOrder(ctx context.Context, symbol string, orderID int64) error {
+	_, err := b.client.NewCancelOrderService().Symbol(symbol).OrderID(orderID).Do(ctx)
+	return err
+}
+
+// GetBalance повертає баланс по активу
+func (b *BinanceClient) GetBalance(ctx context.Context, asset string) (*Balance, error) {
+	acc, err := b.client.NewGetAccountService().Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, bal := range acc.Balances {
+		if bal.Asset == asset {
+			free := parseFloat(bal.Free)
+			locked := parseFloat(bal.Locked)
+			return &Balance{
+				Asset:  asset,
+				Free:   free,
+				Locked: locked,
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("asset %s not found", asset)
+}
+
+func parseFloat(s string) float64 {
+	res, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return -1
+	}
+	return res
+}
+
+// GetOrder отримує інформацію про ордер по його ID та символу
+func (b *BinanceClient) GetOrder(ctx context.Context, orderID string, symbol string) (*Order, error) {
+	// Використовуємо метод Binance API для отримання ордера
+	resp, err := b.client.NewGetOrderService().
+		Symbol(symbol).
+		OrderID(int64(parseFloat(orderID))).
+		Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Order{
+		ID:        fmt.Sprintf("%d", resp.OrderID),
+		Symbol:    resp.Symbol,
+		Price:     parseFloat(resp.Price),
+		Quantity:  parseFloat(resp.OrigQuantity), // переконайтеся, що у вас правильне поле для кількості
+		Side:      OrderSide(resp.Side),          // використання правильного типу
+		Type:      OrderType(resp.Type),          // використання правильного типу
+		Status:    OrderStatus(resp.Status),      // використання правильного типу
+		CreatedAt: time.Now(),
+	}, nil
+}

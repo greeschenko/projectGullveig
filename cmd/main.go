@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"greeschenko/projectGullveig/internal/config"
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/logger"
+	"greeschenko/projectGullveig/internal/order"
+	"greeschenko/projectGullveig/internal/trader"
+	"greeschenko/projectGullveig/internal/utils"
+)
+
+func main() {
+	// Init logger
+	log := logger.NewLogger()
+
+	// Load config
+	cfg, err := config.LoadConfig("config.yaml")
+	if err != nil {
+		log.Error("Failed to load config: ", err)
+		return
+	}
+
+	// Init Binance client
+	client, err := exchange.NewBinanceClient(cfg)
+	if err != nil {
+		log.Error("Failed to init Binance client: ", err)
+		return
+	}
+
+	// Setup context for graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Init Order Manager
+	orderManager := order.NewManager(client, log)
+
+	// Init Grid Trader
+	gridTrader := trader.NewGridTrader(client, log, cfg, orderManager)
+
+	// Handle interrupt signal
+	go func() {
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
+		<-c
+		fmt.Println("\n🔻 Stopping bot gracefully...")
+		cancel()
+	}()
+
+	// Start trading logic (placing grid orders)
+	go gridTrader.Start(ctx)
+
+	// Periodically sync order statuses
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Info("Context cancelled, shutting down...")
+			fmt.Println("✅ Bot stopped.")
+			return
+		case <-ticker.C:
+			// Sync order statuses
+			if err := orderManager.SyncOrderStatuses(ctx); err != nil {
+				log.Error("Failed to sync order statuses: ", err)
+			}
+
+			baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
+
+			baseBal, err := client.GetBalance(ctx, baseAsset)
+			if err != nil {
+				log.Error("Failed to get base asset balance", "asset", baseAsset, "error", err)
+			}
+
+			quoteBal, err := client.GetBalance(ctx, quoteAsset)
+			if err != nil {
+				log.Error("Failed to get quote asset balance", "asset", quoteAsset, "error", err)
+			}
+
+			ticker, err := client.GetTicker(ctx, cfg.Trading.Pair)
+			if err != nil {
+				log.Warn("⚠️ Failed to fetch ticker price", "symbol", cfg.Trading.Pair, "error", err)
+			} else {
+				log.Info("💰 Current balance",
+					"asset", baseAsset, "free", baseBal.Free, "locked", baseBal.Locked,
+					"asset", quoteAsset, "free", quoteBal.Free, "locked", quoteBal.Locked,
+					"price", ticker.Price)
+			}
+		}
+	}
+}

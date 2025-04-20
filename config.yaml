@@ -1,0 +1,17 @@
+mode: "testnet"  # Options: "live" or "testnet"
+
+api:
+  live:
+    key: "YOUR_LIVE_API_KEY"
+    secret: "YOUR_LIVE_SECRET_KEY"
+    endpoint: "https://api.binance.com"
+  testnet:
+    key: "THwBu3uXLgkBktaXyDvZBUgmlJ6flu5NS7w7mmmTpHxDD7r40kUHHbIytiA3UDHq"
+    secret: "nOWAna67U1MS5CtmLClAysC5woWt44ki9kem8A7BAOumQgjsGm4V6Wo7SNztIPaT"
+    endpoint: "https://testnet.binance.vision"
+
+trading:
+  pair: "BTCUSDT"
+  priceRange: 500
+  gridSize: 10
+  tradeAmount: 0.003
