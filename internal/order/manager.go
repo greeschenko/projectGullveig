@@ -59,3 +59,21 @@ func (m *Manager) SyncOrderStatuses(ctx context.Context) error {
 
 	return nil
 }
+
+// CancelAllOpenOrders скасовує всі відкриті ордери
+func (m *Manager) CancelAllOpenOrders(ctx context.Context) error {
+	openOrders := m.Store.List()
+
+	for _, ord := range openOrders {
+		err := m.client.CancelOrder(ctx, ord.Symbol, ord.ID)
+		if err != nil {
+			m.log.Error("Failed to cancel order", "id", ord.ID, "error", err)
+			continue
+		}
+
+		m.log.Info("Order canceled", "id", ord.ID, "price", ord.Price, "side", ord.Side)
+		m.Store.Delete(ord.ID)
+	}
+
+	return nil
+}

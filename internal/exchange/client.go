@@ -8,4 +8,5 @@ type Client interface {
 	PlaceOrder(ctx context.Context, order Order) (*Order, error)
 	GetTicker(ctx context.Context, symbol string) (*Ticker, error)
     GetOrder(context.Context, string, string) (*Order, error)
+    CancelOrder(context.Context, string, string) error
 }

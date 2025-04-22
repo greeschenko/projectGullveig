@@ -12,6 +12,6 @@ api:
 
 trading:
   pair: "BTCUSDT"
-  priceRange: 500
+  priceRange: 100
   gridSize: 10
-  tradeAmount: 0.003
+  tradeAmount: 0.005

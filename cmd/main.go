@@ -18,6 +18,7 @@ import (
 
 func main() {
 	var initialCapital float64
+	var initialPrice float64
 	// Init logger
 	log := logger.NewLogger()
 
@@ -59,6 +60,7 @@ func main() {
 		return
 	}
 
+	initialPrice = tickerData.Price
 	initialCapital = (baseBal.Free+baseBal.Locked)*tickerData.Price + quoteBal.Free + quoteBal.Locked
 
 	log.Info("🚀 Initial capital calculated",
@@ -127,6 +129,13 @@ func main() {
 					"netWorth", fmt.Sprintf("%.2f", netWorth),
 					"initial", fmt.Sprintf("%.2f", initialCapital),
 					"profit", fmt.Sprintf("%.2f", profit))
+				log.Info("📊 Price change",
+					"init", fmt.Sprintf("%.2f", initialPrice),
+					"current", fmt.Sprintf("%.2f", ticker.Price),
+					"delta", fmt.Sprintf("%.2f", initialPrice-ticker.Price))
+			}
+			if gridTrader.ShouldShiftGrid(ticker.Price, initialPrice) {
+				gridTrader.ShiftGrid(ctx, ticker.Price)
 			}
 		}
 	}

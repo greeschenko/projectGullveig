@@ -2,7 +2,6 @@ package trader
 
 import (
 	"math"
-	"sort"
 )
 
 // GridLevel представляє ціновий рівень сітки
@@ -11,40 +10,24 @@ type GridLevel struct {
 	Direction string // "buy" або "sell"
 }
 
-// GenerateGridLevels генерує цінові рівні сітки для заданого діапазону і розміру
-func GenerateGridLevels(startPrice, priceRange float64, gridSize int) []GridLevel {
-	if gridSize <= 1 {
-		return []GridLevel{}
-	}
-
-	half := gridSize / 2
-	step := priceRange / float64(half)
-
+func GenerateGridLevels(centerPrice float64, priceRange float64, gridSize int) []GridLevel {
 	var levels []GridLevel
+	step := priceRange / float64(gridSize)
 
-	for i := 1; i <= half; i++ {
-		// Buy нижче поточної ціни
-		price := round(startPrice - step*float64(i))
+	for i := -gridSize / 2; i <= gridSize/2; i++ {
+		shiftedIndex := i
+		price := centerPrice + (float64(shiftedIndex) * step)
+
+		direction := "BUY"
+		if shiftedIndex > 0 {
+			direction = "SELL"
+		}
+
 		levels = append(levels, GridLevel{
 			Price:     price,
-			Direction: "BUY",
+			Direction: direction,
 		})
 	}
-
-	// Sell вище поточної ціни
-	for i := 1; i <= half; i++ {
-		price := round(startPrice + step*float64(i))
-		levels = append(levels, GridLevel{
-			Price:     price,
-			Direction: "SELL",
-		})
-	}
-
-	// Впорядкувати рівні для зручності
-	sort.Slice(levels, func(i, j int) bool {
-		return levels[i].Price < levels[j].Price
-	})
-
 	return levels
 }
 

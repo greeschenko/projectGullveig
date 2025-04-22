@@ -6,16 +6,17 @@ import (
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/order"
+	"math"
 	"time"
 )
 
 // GridTrader відповідальний за управління трейдингом сітки
 type GridTrader struct {
-	client       exchange.Client // загальний інтерфейс клієнта
-	logger       *logger.Logger
-	config       *config.Config
-	startTime    time.Time
-	orderManager *order.Manager
+	client        exchange.Client // загальний інтерфейс клієнта
+	logger        *logger.Logger
+	config        *config.Config
+	startTime     time.Time
+	orderManager  *order.Manager
 }
 
 func NewGridTrader(client exchange.Client, logger *logger.Logger, cfg *config.Config, orderManager *order.Manager) *GridTrader {
@@ -93,5 +94,38 @@ func (g *GridTrader) placeOrder(ctx context.Context, level GridLevel) error {
 	// Зберігаємо ордер у менеджер
 	g.orderManager.Store.Add(createdOrder)
 
+	return nil
+}
+
+func (g *GridTrader) ShouldShiftGrid(currentPrice float64, lastGridCenter float64) bool {
+	thresholdMultiplier := 3.0 // можна налаштовувати (наприклад, 3x priceRange)
+	priceRange := g.config.Trading.PriceRange
+
+	priceDiff := math.Abs(currentPrice - lastGridCenter)
+	threshold := thresholdMultiplier * priceRange
+
+	return priceDiff > threshold
+}
+
+// ShiftGrid скасовує старі ордери (за бажанням) і створює нову сітку
+func (g *GridTrader) ShiftGrid(ctx context.Context, newCenter float64) error {
+	g.logger.Info("Shifting grid", "newCenter", newCenter)
+
+	// За потреби — скасувати попередні ордери
+	if err := g.orderManager.CancelAllOpenOrders(ctx); err != nil {
+		g.logger.Error("Failed to cancel open orders before shifting grid", "error", err)
+		return err
+	}
+
+	// Згенерувати нові рівні
+	levels := GenerateGridLevels(newCenter, g.config.Trading.PriceRange, g.config.Trading.GridSize)
+
+	for _, level := range levels {
+		if err := g.placeOrder(ctx, level); err != nil {
+			g.logger.Error("Failed to place order", "price", level.Price, "direction", level.Direction, "error", err)
+		}
+	}
+
+	g.logger.Info("✅ Grid shifted successfully")
 	return nil
 }

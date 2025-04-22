@@ -92,8 +92,17 @@ func (b *BinanceClient) PlaceOrder(ctx context.Context, order Order) (*Order, er
 }
 
 // CancelOrder скасовує ордер
-func (b *BinanceClient) CancelOrder(ctx context.Context, symbol string, orderID int64) error {
-	_, err := b.client.NewCancelOrderService().Symbol(symbol).OrderID(orderID).Do(ctx)
+func (b *BinanceClient) CancelOrder(ctx context.Context, symbol string, orderID string) error {
+	id, err := strconv.ParseInt(orderID, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid orderID format: %v", err)
+	}
+
+	_, err = b.client.NewCancelOrderService().
+		Symbol(symbol).
+		OrderID(id).
+		Do(ctx)
+
 	return err
 }
 
