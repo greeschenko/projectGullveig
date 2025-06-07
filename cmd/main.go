@@ -80,6 +80,7 @@ func main() {
 		signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
 		<-c
 		fmt.Println("\n🔻 Stopping bot gracefully...")
+        orderManager.CancelAllOpenOrders(ctx)
 		cancel()
 	}()
 
@@ -136,6 +137,7 @@ func main() {
 			}
 			if gridTrader.ShouldShiftGrid(ticker.Price, initialPrice) {
 				gridTrader.ShiftGrid(ctx, ticker.Price)
+				initialPrice = ticker.Price
 			}
 		}
 	}

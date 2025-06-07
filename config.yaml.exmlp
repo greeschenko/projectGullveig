@@ -11,7 +11,11 @@ api:
     endpoint: "https://testnet.binance.vision"
 
 trading:
-  pair: "BTCUSDT"
-  priceRange: 100
-  gridSize: 10
-  tradeAmount: 0.005
+    #  pair: "BTCUSDT"
+    #  priceRange: 100
+    #  gridSize: 10
+    #  tradeAmount: 0.005
+  pair: "ETHUSDT"
+  priceRange: 50
+  gridSize: 5
+  tradeAmount: 0.004
