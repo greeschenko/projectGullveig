@@ -26,6 +26,7 @@ type Config struct {
 		PriceRange  float64 `yaml:"priceRange"`
 		GridSize    int     `yaml:"gridSize"`
 		TradeAmount float64 `yaml:"tradeAmount"`
+		MaxLoss     float64 `yaml:"maxLoss"`
 	} `yaml:"trading"`
 }
 

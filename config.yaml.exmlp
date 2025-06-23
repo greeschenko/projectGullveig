@@ -19,3 +19,4 @@ trading:
   priceRange: 50
   gridSize: 5
   tradeAmount: 0.004
+  maxLoss: 20
