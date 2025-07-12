@@ -19,6 +19,9 @@ import (
 func main() {
 	var initialCapital float64
 	var initialPrice float64
+	var maxProfit float64 = 0
+	var shiftCount int = 0
+	const maxAllowedShifts = 3 // можна винести в config.yaml
 
 	log := logger.NewLogger()
 
@@ -112,30 +115,50 @@ func main() {
 			netWorth := (baseBal.Free+baseBal.Locked)*tickerData.Price + quoteBal.Free + quoteBal.Locked
 			profit := netWorth - initialCapital
 
+			if profit > maxProfit {
+				maxProfit = profit
+			}
+
 			log.Info("💰 Current balance",
 				"asset", baseAsset, "free", baseBal.Free, "locked", baseBal.Locked,
 				"asset", quoteAsset, "free", quoteBal.Free, "locked", quoteBal.Locked,
 				"price", tickerData.Price)
+
 			log.Info("📊 Profit summary",
 				"netWorth", fmt.Sprintf("%.2f", netWorth),
 				"initial", fmt.Sprintf("%.2f", initialCapital),
-				"profit", fmt.Sprintf("%.2f", profit))
+				"profit", fmt.Sprintf("%.2f", profit),
+				"maxProfit", fmt.Sprintf("%.2f", maxProfit))
+
 			log.Info("📊 Price change",
 				"init", fmt.Sprintf("%.2f", initialPrice),
 				"current", fmt.Sprintf("%.2f", tickerData.Price),
-				"delta", fmt.Sprintf("%.2f", initialPrice-tickerData.Price))
+				"delta", fmt.Sprintf("%.2f", tickerData.Price-initialPrice))
 
-			// 💥 Stop Loss logic
-			if cfg.Trading.MaxLoss > 0 && profit < -cfg.Trading.MaxLoss {
-				log.Warn("❌ Stop Loss triggered! Stopping bot...",
-					"loss", fmt.Sprintf("%.2f", profit),
-					"threshold", fmt.Sprintf("%.2f", cfg.Trading.MaxLoss))
-				orderManager.CancelAllOpenOrders(ctx)
-				cancel()
-				continue
+			// 💥 Adaptive stop logic
+			if cfg.Trading.MaxLoss > 0 && maxProfit-profit > cfg.Trading.MaxLoss {
+				if shiftCount < maxAllowedShifts {
+					shiftCount++
+					log.Warn("⚠️ Max loss exceeded. Shifting grid instead of stopping.",
+						"drawdown", fmt.Sprintf("%.2f", maxProfit-profit),
+						"allowed", fmt.Sprintf("%.2f", cfg.Trading.MaxLoss),
+						"shifts", shiftCount,
+						"limit", maxAllowedShifts)
+
+					gridTrader.ShiftGrid(ctx, tickerData.Price)
+					initialPrice = tickerData.Price
+					maxProfit = profit // reset maxProfit after adjustment
+				} else {
+					log.Error("❌ Max allowed grid shifts reached. Stopping bot.",
+						"drawdown", fmt.Sprintf("%.2f", maxProfit-profit),
+						"shifts", shiftCount)
+					orderManager.CancelAllOpenOrders(ctx)
+					cancel()
+					continue
+				}
 			}
 
-            //shift grid logic
+			// Regular grid shifting
 			if gridTrader.ShouldShiftGrid(tickerData.Price, initialPrice) {
 				gridTrader.ShiftGrid(ctx, tickerData.Price)
 				initialPrice = tickerData.Price

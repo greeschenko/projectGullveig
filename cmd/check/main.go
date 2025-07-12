@@ -92,7 +92,7 @@ func getBalance(client *binance.Client, pair string) error {
 
 func calculateVolatility(client *binance.Client, pair string) error {
 	endTime := time.Now()
-	startTime := endTime.AddDate(0, 0, -7)
+	startTime := endTime.AddDate(0, 0, -3)
 
 	klines, err := client.NewKlinesService().
 		Symbol(pair).
@@ -132,7 +132,7 @@ func calculateVolatility(client *binance.Client, pair string) error {
 	volatility := ((high - low) / low) * 100
 	avgClose := closeSum / float64(len(klines))
 
-	fmt.Printf("📊 Волатильність за 7 днів: %.2f%% (Low: %.2f, High: %.2f, AvgClose: %.2f)\n", volatility, low, high, avgClose)
+	fmt.Printf("📊 Волатильність за 3 дні: %.2f%% (Low: %.2f, High: %.2f, AvgClose: %.2f)\n", volatility, low, high, avgClose)
 
 	// === Генерація рекомендацій сітки ===
 	priceRange := high - low
