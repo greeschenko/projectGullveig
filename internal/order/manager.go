@@ -15,7 +15,15 @@ type Manager struct {
 
 func NewManager(client exchange.Client, log *logger.Logger) *Manager {
 	return &Manager{
-		Store:  NewStore(), // Ініціалізуємо Store всередині
+		Store:  NewStore(),
+		client: client,
+		log:    log,
+	}
+}
+
+func NewManagerWithStore(client exchange.Client, log *logger.Logger, store *Store) *Manager {
+	return &Manager{
+		Store:  store,
 		client: client,
 		log:    log,
 	}
@@ -58,6 +66,19 @@ func (m *Manager) SyncOrderStatuses(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// PurgeStaleOrders перевіряє всі завантажені ордери та видаляє неактивні
+func (m *Manager) PurgeStaleOrders(ctx context.Context) {
+	orders := m.Store.List()
+	for _, o := range orders {
+		_, err := m.client.GetOrder(ctx, o.ID, o.Symbol)
+		if err != nil {
+			m.log.Warn("Removing stale order (not found on exchange)", "id", o.ID, "price", o.Price, "side", o.Side)
+			m.Store.Delete(o.ID)
+		}
+	}
+	m.log.Info("Purged stale orders", "remaining", len(m.Store.List()))
 }
 
 // CancelAllOpenOrders скасовує всі відкриті ордери

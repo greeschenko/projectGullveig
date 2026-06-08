@@ -4,78 +4,52 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/adshao/go-binance/v2"
-	"gopkg.in/yaml.v2"
+
+	"greeschenko/projectGullveig/internal/config"
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/utils"
 )
 
-type Config struct {
-	Mode    string        `yaml:"mode"`
-	API     APIConfig     `yaml:"api"`
-	Trading TradingConfig `yaml:"trading"`
-}
+func getRawBinanceClient(cfg *config.Config) *binance.Client {
+	var (
+		apiKey    string
+		secretKey string
+		endpoint  string
+	)
 
-type APIConfig struct {
-	Live    APIKeys `yaml:"live"`
-	Testnet APIKeys `yaml:"testnet"`
-}
-
-type APIKeys struct {
-	Key      string `yaml:"key"`
-	Secret   string `yaml:"secret"`
-	Endpoint string `yaml:"endpoint"`
-}
-
-type TradingConfig struct {
-	Pair        string  `yaml:"pair"`
-	PriceRange  float64 `yaml:"priceRange"`
-	GridSize    int     `yaml:"gridSize"`
-	TradeAmount float64 `yaml:"tradeAmount"`
-}
-
-func loadConfig(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
-}
-
-func getClient(cfg *Config) *binance.Client {
-	var keys APIKeys
-	if cfg.Mode == "live" {
-		keys = cfg.API.Live
-	} else {
-		keys = cfg.API.Testnet
+	switch cfg.Mode {
+	case "live":
+		apiKey = cfg.API.Live.Key
+		secretKey = cfg.API.Live.Secret
+		endpoint = cfg.API.Live.Endpoint
+	default:
+		apiKey = cfg.API.Testnet.Key
+		secretKey = cfg.API.Testnet.Secret
+		endpoint = cfg.API.Testnet.Endpoint
 	}
 
-	client := binance.NewClient(keys.Key, keys.Secret)
-	client.BaseURL = keys.Endpoint
+	client := binance.NewClient(apiKey, secretKey)
+	client.BaseURL = endpoint
 	return client
 }
 
-func getBalance(client *binance.Client, pair string) error {
+func printBalance(client *binance.Client, pair string) error {
 	account, err := client.NewGetAccountService().Do(context.Background())
 	if err != nil {
 		return fmt.Errorf("failed to get account info: %w", err)
 	}
 
-	// Визначення активів
-	baseAsset, quoteAsset := splitPair(pair)
+	baseAsset, quoteAsset := utils.ParsePair(pair)
 
-	fmt.Println("=== Баланс по торговій парі", pair, "===")
+	fmt.Println("=== Balance for pair", pair, "===")
 
 	assets := map[string]string{
-		baseAsset:  "Немає балансу",
-		quoteAsset: "Немає балансу",
+		baseAsset:  "No balance",
+		quoteAsset: "No balance",
 	}
 
 	for _, b := range account.Balances {
@@ -111,14 +85,10 @@ func calculateVolatility(client *binance.Client, pair string) error {
 
 	high := -1.0
 	low := 1e10
-	closeSum := 0.0
 
 	for _, k := range klines {
-		h := parseFloat(k.High)
-		l := parseFloat(k.Low)
-		c := parseFloat(k.Close)
-
-		fmt.Println(">>>", h, l, c)
+		h, _ := strconv.ParseFloat(k.High, 64)
+		l, _ := strconv.ParseFloat(k.Low, 64)
 
 		if h > high {
 			high = h
@@ -126,17 +96,13 @@ func calculateVolatility(client *binance.Client, pair string) error {
 		if l < low {
 			low = l
 		}
-		closeSum += c
 	}
 
 	volatility := ((high - low) / low) * 100
-	avgClose := closeSum / float64(len(klines))
 
-	fmt.Printf("📊 Волатильність за 3 дні: %.2f%% (Low: %.2f, High: %.2f, AvgClose: %.2f)\n", volatility, low, high, avgClose)
+	fmt.Printf("Volatility (3 days): %.2f%% (Low: %.2f, High: %.2f)\n", volatility, low, high)
 
-	// === Генерація рекомендацій сітки ===
 	priceRange := high - low
-
 	var gridSize int
 	switch {
 	case volatility < 2:
@@ -146,49 +112,41 @@ func calculateVolatility(client *binance.Client, pair string) error {
 	default:
 		gridSize = 20
 	}
-
 	gridStep := priceRange / float64(gridSize)
 
-	fmt.Println("🛠 Рекомендовані налаштування сітки:")
-	fmt.Printf("pair: %s\n", pair)
-	fmt.Printf("priceRange: %.2f\n", priceRange)
-	fmt.Printf("gridSize: %d\n", gridSize)
-	fmt.Printf("gridStep: %.4f\n", gridStep)
-	fmt.Printf("tradeAmount: (залиш без змін або адаптуй вручну)\n")
+	fmt.Println("Recommended grid settings:")
+	fmt.Printf("  priceRange: %.2f\n", priceRange)
+	fmt.Printf("  gridSize: %d\n", gridSize)
+	fmt.Printf("  gridStep: %.4f\n", gridStep)
 
 	return nil
 }
 
-func parseFloat(s string) float64 {
-	val, _ := strconv.ParseFloat(s, 64)
-	return val
-}
-
-func splitPair(pair string) (string, string) {
-	// Простий парсер: пробує розділити по відомим quoteAsset
-	quoteAssets := []string{"USDT", "BUSD", "BTC", "ETH", "BNB", "TUSD"}
-
-	for _, quote := range quoteAssets {
-		if strings.HasSuffix(pair, quote) {
-			return strings.TrimSuffix(pair, quote), quote
-		}
-	}
-	return pair[:3], pair[3:] // fallback
-}
-
 func main() {
-	cfg, err := loadConfig("config.yaml")
+	cfg, err := config.LoadConfig("config.yaml")
 	if err != nil {
-		log.Fatalf("❌ Не вдалося завантажити конфіг: %v", err)
+		log.Fatalf("Failed to load config: %v", err)
 	}
 
-	client := getClient(cfg)
+	client := getRawBinanceClient(cfg)
 
-	if err := getBalance(client, cfg.Trading.Pair); err != nil {
-		log.Println("Помилка при отриманні балансу:", err)
+	if err := printBalance(client, cfg.Trading.Pair); err != nil {
+		log.Println("Balance error:", err)
+	}
+
+	ec, err := exchange.NewBinanceClient(cfg)
+	if err != nil {
+		log.Println("Exchange client error:", err)
+	} else {
+		ticker, err := ec.GetTicker(context.Background(), cfg.Trading.Pair)
+		if err != nil {
+			log.Println("Ticker error:", err)
+		} else {
+			fmt.Printf("Current price: %.2f\n", ticker.Price)
+		}
 	}
 
 	if err := calculateVolatility(client, cfg.Trading.Pair); err != nil {
-		log.Println("Помилка при розрахунку волатильності:", err)
+		log.Println("Volatility error:", err)
 	}
 }

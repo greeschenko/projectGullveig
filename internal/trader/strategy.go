@@ -14,8 +14,8 @@ func GenerateGridLevels(centerPrice float64, priceRange float64, gridSize int) [
 	var levels []GridLevel
 	step := priceRange / float64(gridSize)
 
-	for i := -gridSize / 2; i <= gridSize/2; i++ {
-		shiftedIndex := i
+	for i := 0; i <= gridSize; i++ {
+		shiftedIndex := i - gridSize/2
 		price := centerPrice + (float64(shiftedIndex) * step)
 
 		direction := "BUY"

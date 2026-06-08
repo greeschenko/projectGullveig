@@ -137,10 +137,14 @@ func parseFloat(s string) float64 {
 
 // GetOrder отримує інформацію про ордер по його ID та символу
 func (b *BinanceClient) GetOrder(ctx context.Context, orderID string, symbol string) (*Order, error) {
-	// Використовуємо метод Binance API для отримання ордера
+	id, err := strconv.ParseInt(orderID, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid orderID format: %w", err)
+	}
+
 	resp, err := b.client.NewGetOrderService().
 		Symbol(symbol).
-		OrderID(int64(parseFloat(orderID))).
+		OrderID(id).
 		Do(ctx)
 	if err != nil {
 		return nil, err

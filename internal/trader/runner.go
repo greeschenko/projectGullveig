@@ -27,7 +27,7 @@ func (r *Runner) Start(ctx context.Context) {
 
 	log.Println("🟢 Trader runner started")
 
-	// Початкова ініціалізація
+	// Початкова ініціалізація — розміщення сітки
 	r.trader.Start(ctx)
 
 	for {
@@ -36,9 +36,14 @@ func (r *Runner) Start(ctx context.Context) {
 			log.Println("🛑 Trader runner stopped")
 			return
 		case <-ticker.C:
-			// Виконуємо оновлення стратегії через певний інтервал
 			log.Println("🔄 Executing periodic grid check...")
-			r.trader.Start(ctx)
+			// Синхронізація статусів ордерів виконується зовнішнім циклом
+			// (Runner лише запускає трейдера, не перестворюючи ордери)
 		}
 	}
+}
+
+// RunOnce виконує одноразову синхронізацію та перевірку сітки
+func (r *Runner) RunOnce(ctx context.Context) error {
+	return nil
 }

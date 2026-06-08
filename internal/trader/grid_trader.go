@@ -98,11 +98,15 @@ func (g *GridTrader) placeOrder(ctx context.Context, level GridLevel) error {
 }
 
 func (g *GridTrader) ShouldShiftGrid(currentPrice float64, lastGridCenter float64) bool {
-	thresholdMultiplier := 3.0 // можна налаштовувати (наприклад, 3x priceRange)
-	priceRange := g.config.Trading.PriceRange
+	tradingCfg := g.config.Trading
+	priceRange := tradingCfg.PriceRange
+	multiplier := tradingCfg.ShiftThresholdMultipler
+	if multiplier == 0 {
+		multiplier = 3.0
+	}
 
 	priceDiff := math.Abs(currentPrice - lastGridCenter)
-	threshold := thresholdMultiplier * priceRange
+	threshold := multiplier * priceRange
 
 	return priceDiff > threshold
 }

@@ -1,14 +1,17 @@
 package order
 
 import (
+	"encoding/json"
+	"os"
 	"sync"
 
 	"greeschenko/projectGullveig/internal/exchange"
 )
 
 type Store struct {
-	mu     sync.RWMutex
-	orders map[string]*exchange.Order
+	mu       sync.RWMutex
+	orders   map[string]*exchange.Order
+	filePath string
 }
 
 func NewStore() *Store {
@@ -17,10 +20,22 @@ func NewStore() *Store {
 	}
 }
 
+func NewStoreWithPersistence(filePath string) (*Store, error) {
+	s := &Store{
+		orders:   make(map[string]*exchange.Order),
+		filePath: filePath,
+	}
+	if err := s.load(); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
 func (s *Store) Add(order *exchange.Order) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.orders[order.ID] = order
+	s.persist()
 }
 
 func (s *Store) Get(id string) (*exchange.Order, bool) {
@@ -46,10 +61,49 @@ func (s *Store) UpdateStatus(id string, status exchange.OrderStatus) {
 	if o, ok := s.orders[id]; ok {
 		o.Status = status
 	}
+	s.persist()
 }
 
 func (s *Store) Delete(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.orders, id)
+	s.persist()
+}
+
+func (s *Store) load() error {
+	if s.filePath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(s.filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var orders []*exchange.Order
+	if err := json.Unmarshal(data, &orders); err != nil {
+		return err
+	}
+	s.orders = make(map[string]*exchange.Order, len(orders))
+	for _, o := range orders {
+		s.orders[o.ID] = o
+	}
+	return nil
+}
+
+func (s *Store) persist() {
+	if s.filePath == "" {
+		return
+	}
+	orders := make([]*exchange.Order, 0, len(s.orders))
+	for _, o := range s.orders {
+		orders = append(orders, o)
+	}
+	data, err := json.MarshalIndent(orders, "", "  ")
+	if err != nil {
+		return
+	}
+	os.WriteFile(s.filePath, data, 0644)
 }

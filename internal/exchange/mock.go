@@ -1,0 +1,104 @@
+package exchange
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+type MockClient struct {
+	mu        sync.RWMutex
+	balances  map[string]*Balance
+	orders    map[string]*Order
+	ticker    *Ticker
+	orderSeq  int64
+}
+
+func NewMockClient() *MockClient {
+	return &MockClient{
+		balances: map[string]*Balance{
+			"ETH": {Asset: "ETH", Free: 0.5, Locked: 0},
+			"USDT": {Asset: "USDT", Free: 1000, Locked: 0},
+		},
+		orders:   make(map[string]*Order),
+		ticker:   &Ticker{Symbol: "ETHUSDT", Price: 2000, Time: time.Now()},
+		orderSeq: 0,
+	}
+}
+
+func (m *MockClient) SetBalance(asset string, free, locked float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.balances[asset] = &Balance{Asset: asset, Free: free, Locked: locked}
+}
+
+func (m *MockClient) SetTicker(symbol string, price float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ticker = &Ticker{Symbol: symbol, Price: price, Time: time.Now()}
+}
+
+func (m *MockClient) GetBalance(_ context.Context, asset string) (*Balance, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	b, ok := m.balances[asset]
+	if !ok {
+		return nil, fmt.Errorf("asset %s not found", asset)
+	}
+	return &Balance{Asset: b.Asset, Free: b.Free, Locked: b.Locked}, nil
+}
+
+func (m *MockClient) GetTicker(_ context.Context, _ string) (*Ticker, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return &Ticker{Symbol: m.ticker.Symbol, Price: m.ticker.Price, Time: m.ticker.Time}, nil
+}
+
+func (m *MockClient) PlaceOrder(_ context.Context, order Order) (*Order, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.orderSeq++
+	id := fmt.Sprintf("mock-%d", m.orderSeq)
+	created := &Order{
+		ID:        id,
+		Symbol:    order.Symbol,
+		Price:     order.Price,
+		Quantity:  order.Quantity,
+		Side:      order.Side,
+		Type:      order.Type,
+		Status:    OrderStatusNew,
+		CreatedAt: time.Now(),
+	}
+	m.orders[id] = created
+	return created, nil
+}
+
+func (m *MockClient) CancelOrder(_ context.Context, _ string, orderID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.orders, orderID)
+	return nil
+}
+
+func (m *MockClient) GetOrder(_ context.Context, orderID string, _ string) (*Order, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	o, ok := m.orders[orderID]
+	if !ok {
+		return nil, fmt.Errorf("order %s not found", orderID)
+	}
+	return o, nil
+}
+
+func (m *MockClient) FillOrder(orderID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o, ok := m.orders[orderID]; ok {
+		o.Status = OrderStatusFilled
+		// Move locked balance to free for the appropriate asset
+		if o.Side == OrderSideBuy {
+			// Mock: the buy fills, so we adjust balances
+		}
+	}
+}

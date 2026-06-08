@@ -1,0 +1,64 @@
+package pnl
+
+import "testing"
+
+func TestTrackerRecord(t *testing.T) {
+	tr := NewTracker()
+	snap := tr.Record(2000, 1000)
+	if snap.NetWorth != 2000 {
+		t.Errorf("NetWorth = %v, want %v", snap.NetWorth, 2000)
+	}
+	if snap.Profit != 1000 {
+		t.Errorf("Profit = %v, want %v", snap.Profit, 1000)
+	}
+	if snap.Drawdown != 0 {
+		t.Errorf("Drawdown = %v, want 0", snap.Drawdown)
+	}
+	if snap.MaxProfit != 1000 {
+		t.Errorf("MaxProfit = %v, want %v", snap.MaxProfit, 1000)
+	}
+}
+
+func TestTrackerMaxProfit(t *testing.T) {
+	tr := NewTracker()
+	tr.Record(2000, 1000) // profit = 1000
+	tr.Record(1500, 1000) // profit = 500
+	if tr.MaxProfit() != 1000 {
+		t.Errorf("MaxProfit = %v, want %v", tr.MaxProfit(), 1000)
+	}
+}
+
+func TestTrackerResetMaxProfit(t *testing.T) {
+	tr := NewTracker()
+	tr.Record(2000, 1000)
+	tr.ResetMaxProfit()
+	if tr.MaxProfit() != 0 {
+		t.Errorf("MaxProfit after reset = %v, want 0", tr.MaxProfit())
+	}
+}
+
+func TestTrackerHistory(t *testing.T) {
+	tr := NewTracker()
+	tr.Record(2000, 1000)
+	tr.Record(2100, 1000)
+	history := tr.History()
+	if len(history) != 2 {
+		t.Errorf("History length = %v, want 2", len(history))
+	}
+}
+
+func TestTrackerLatest(t *testing.T) {
+	tr := NewTracker()
+	_, ok := tr.Latest()
+	if ok {
+		t.Error("Expected no latest on empty tracker")
+	}
+	tr.Record(2000, 1000)
+	snap, ok := tr.Latest()
+	if !ok {
+		t.Error("Expected latest on non-empty tracker")
+	}
+	if snap.Profit != 1000 {
+		t.Errorf("Latest profit = %v, want %v", snap.Profit, 1000)
+	}
+}

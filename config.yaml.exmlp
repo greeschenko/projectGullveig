@@ -16,7 +16,11 @@ trading:
     #  gridSize: 10
     #  tradeAmount: 0.005
   pair: "ETHUSDT"
-  priceRange: 50
-  gridSize: 5
-  tradeAmount: 0.004
+  priceRange: 200
+  gridSize: 20
+  tradeAmount: 0.05
   maxLoss: 20
+  maxShifts: 5
+  pauseDuration: "15m"
+  priceChangeThreshold: 0.01
+  shiftThresholdMultiplier: 3.0

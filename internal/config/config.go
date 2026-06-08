@@ -22,11 +22,15 @@ type Config struct {
 		} `yaml:"testnet"`
 	} `yaml:"api"`
 	Trading struct {
-		Pair        string  `yaml:"pair"`
-		PriceRange  float64 `yaml:"priceRange"`
-		GridSize    int     `yaml:"gridSize"`
-		TradeAmount float64 `yaml:"tradeAmount"`
-		MaxLoss     float64 `yaml:"maxLoss"`
+		Pair                    string  `yaml:"pair"`
+		PriceRange              float64 `yaml:"priceRange"`
+		GridSize                int     `yaml:"gridSize"`
+		TradeAmount             float64 `yaml:"tradeAmount"`
+		MaxLoss                 float64 `yaml:"maxLoss"`
+		MaxShifts               int     `yaml:"maxShifts"`
+		PauseDuration           string  `yaml:"pauseDuration"`
+		PriceChangeThreshold    float64 `yaml:"priceChangeThreshold"`
+		ShiftThresholdMultipler float64 `yaml:"shiftThresholdMultiplier"`
 	} `yaml:"trading"`
 }
 
