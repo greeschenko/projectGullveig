@@ -46,18 +46,15 @@ func (m *Manager) SyncOrderStatuses(ctx context.Context) error {
 
 		switch order.Status {
 		case "FILLED":
-			// створити зустрічний ордер
 			counterOrder := o.CreateCounterOrder()
 			newOrder, err := m.client.PlaceOrder(ctx, counterOrder)
 			if err != nil {
-				m.log.Error("Failed to place counter order", "originalID", o.ID, "err", err)
+				m.log.Error("Failed to place counter order, will retry", "originalID", o.ID, "err", err)
 			} else {
 				m.Store.Add(newOrder)
 				m.log.Info("Counter order placed", "originalID", o.ID, "newID", newOrder.ID)
+				m.Store.Delete(o.ID)
 			}
-
-			// видалити старий з Store, бо він завершений
-			m.Store.Delete(o.ID)
 
 		case "CANCELED", "REJECTED", "EXPIRED":
 			m.log.Warn("Removing inactive order", "id", o.ID, "status", order.Status)

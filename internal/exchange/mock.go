@@ -8,11 +8,12 @@ import (
 )
 
 type MockClient struct {
-	mu        sync.RWMutex
-	balances  map[string]*Balance
-	orders    map[string]*Order
-	ticker    *Ticker
-	orderSeq  int64
+	mu              sync.RWMutex
+	balances        map[string]*Balance
+	orders          map[string]*Order
+	ticker          *Ticker
+	orderSeq        int64
+	placeOrderFail  bool
 }
 
 func NewMockClient() *MockClient {
@@ -58,6 +59,10 @@ func (m *MockClient) GetTicker(_ context.Context, _ string) (*Ticker, error) {
 func (m *MockClient) PlaceOrder(_ context.Context, order Order) (*Order, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.placeOrderFail {
+		m.placeOrderFail = false
+		return nil, fmt.Errorf("mock: insufficient balance")
+	}
 	m.orderSeq++
 	id := fmt.Sprintf("mock-%d", m.orderSeq)
 	created := &Order{
@@ -89,6 +94,12 @@ func (m *MockClient) GetOrder(_ context.Context, orderID string, _ string) (*Ord
 		return nil, fmt.Errorf("order %s not found", orderID)
 	}
 	return o, nil
+}
+
+func (m *MockClient) FailNextPlaceOrder(fail bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.placeOrderFail = fail
 }
 
 func (m *MockClient) FillOrder(orderID string) {

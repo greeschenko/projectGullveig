@@ -71,6 +71,13 @@ func (s *Store) Delete(id string) {
 	s.persist()
 }
 
+func (s *Store) ClearAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.orders = make(map[string]*exchange.Order)
+	s.persist()
+}
+
 func (s *Store) load() error {
 	if s.filePath == "" {
 		return nil

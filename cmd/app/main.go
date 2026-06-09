@@ -85,6 +85,11 @@ func main() {
 	orderManager := order.NewManagerWithStore(client, log, orderStore)
 	orderManager.PurgeStaleOrders(ctx)
 
+	if remaining := orderManager.Store.List(); len(remaining) > 0 {
+		log.Warn("Clearing remaining old orders before placing new grid", "count", len(remaining))
+		orderManager.CancelAllOpenOrders(ctx)
+	}
+
 	gridTrader := trader.NewGridTrader(client, log, cfg, orderManager)
 
 	checker := risk.NewChecker(
