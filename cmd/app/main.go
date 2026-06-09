@@ -183,10 +183,15 @@ func main() {
 				"shiftsUsed", fmt.Sprintf("%d/%d", riskManager.ShiftCount(), tradingCfg.MaxShifts),
 			)
 
+			delta := currentPrice - lastGridCenter
+			direction := "🟢"
+			if delta < 0 {
+				direction = "🔴"
+			}
 			log.Info("📊 Price change",
 				"init", fmt.Sprintf("%.2f", lastGridCenter),
 				"current", fmt.Sprintf("%.2f", currentPrice),
-				"delta", fmt.Sprintf("%.2f", currentPrice-lastGridCenter))
+				"delta", fmt.Sprintf("%s %.2f", direction, delta))
 
 			action := riskManager.Evaluate(snap.Profit, snap.MaxProfit, currentPrice, lastGridCenter)
 
