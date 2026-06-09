@@ -33,12 +33,6 @@ func main() {
 		return
 	}
 
-	streamer, err := exchange.NewBinanceStreamer(cfg)
-	if err != nil {
-		log.Error("Failed to init Binance streamer: ", err)
-		return
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -63,7 +57,6 @@ func main() {
 	}
 
 	lastGridCenter := tickerData.Price
-	currentPrice := tickerData.Price
 
 	initialPortfolio := pnl.Portfolio{
 		BaseFree:    baseBal.Free,
@@ -114,34 +107,18 @@ func main() {
 		<-c
 		fmt.Println("\nStopping bot gracefully...")
 		orderManager.CancelAllOpenOrders(ctx)
-		streamer.Close()
 		cancel()
 	}()
-
-	tickerCh, tickerErrCh, err := streamer.StreamTicker(ctx, cfg.Trading.Pair)
-	if err != nil {
-		log.Error("Failed to start ticker stream: ", err)
-		return
-	}
-
-	orderCh, userErrCh, err := streamer.StreamUserData(ctx)
-	if err != nil {
-		log.Error("Failed to start user data stream: ", err)
-		return
-	}
 
 	go gridTrader.Start(ctx)
 
 	time.Sleep(2 * time.Second)
 	if err := orderManager.SyncOrderStatuses(ctx); err != nil {
-		log.Warn("Initial sync failed (non-fatal)", "error", err)
+		log.Warn("Initial sync failed", "error", err)
 	}
 
-	balanceTicker := time.NewTicker(30 * time.Second)
-	defer balanceTicker.Stop()
-
-	safetyTicker := time.NewTicker(5 * time.Minute)
-	defer safetyTicker.Stop()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
 
 	for {
 		select {
@@ -150,72 +127,14 @@ func main() {
 			fmt.Println("Bot stopped.")
 			return
 
-		case ticker, ok := <-tickerCh:
-			if !ok {
-				tickerCh = nil
-				log.Warn("Ticker stream ended")
-				continue
-			}
-			currentPrice = ticker.Price
-
-		case err, ok := <-tickerErrCh:
-			if !ok {
-				tickerErrCh = nil
-				continue
-			}
-			log.Warn("Ticker stream error", "err", err)
-
-		case orderUpdate, ok := <-orderCh:
-			if !ok {
-				orderCh = nil
-				log.Warn("User data stream ended")
-				continue
-			}
-			orderManager.HandleOrderUpdate(ctx, orderUpdate)
-			baseBal, _ = client.GetBalance(ctx, baseAsset)
-			quoteBal, _ = client.GetBalance(ctx, quoteAsset)
-
-		case err, ok := <-userErrCh:
-			if !ok {
-				userErrCh = nil
-				continue
-			}
-			log.Warn("User data stream error", "err", err)
-
-		case <-safetyTicker.C:
-			log.Debug("Safety sync of order statuses")
+		case <-ticker.C:
 			if err := orderManager.SyncOrderStatuses(ctx); err != nil {
-				log.Error("Safety sync failed", "error", err)
+				log.Warn("Failed to sync order statuses", "error", err)
 			}
 
-		case <-balanceTicker.C:
-			if riskManager.State() == risk.StatePaused {
-				portfolio := pnl.Portfolio{
-					BaseFree:    baseBal.Free,
-					BaseLocked:  baseBal.Locked,
-					QuoteFree:   quoteBal.Free,
-					QuoteLocked: quoteBal.Locked,
-					Price:       currentPrice,
-				}
-				netWorth := pnl.CalculateNetWorth(portfolio)
-				snap := pnlTracker.Record(netWorth, initialCapital)
-
-				action := riskManager.Evaluate(snap.Profit, snap.MaxProfit, currentPrice, lastGridCenter)
-
-				log.Info("Price check during pause",
-					"last", fmt.Sprintf("%.2f", riskManager.LastPausePrice()),
-					"now", fmt.Sprintf("%.2f", currentPrice),
-				)
-
-				switch action {
-				case risk.ActionResume:
-					log.Info("Significant price movement. Resuming trading.")
-					gridTrader.ShiftGrid(ctx, currentPrice)
-					lastGridCenter = currentPrice
-					pnlTracker.ResetMaxProfit()
-				case risk.ActionWait:
-					log.Info("Insufficient movement. Continuing pause...")
-				}
+			tickerData, err := client.GetTicker(ctx, cfg.Trading.Pair)
+			if err != nil {
+				log.Warn("Failed to fetch ticker price", "symbol", cfg.Trading.Pair, "error", err)
 				continue
 			}
 
@@ -228,6 +147,8 @@ func main() {
 			if err != nil {
 				log.Error("Failed to get quote asset balance", "asset", quoteAsset, "error", err)
 			}
+
+			currentPrice := tickerData.Price
 
 			portfolio := pnl.Portfolio{
 				BaseFree:    baseBal.Free,
