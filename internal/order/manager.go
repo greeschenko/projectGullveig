@@ -11,6 +11,7 @@ type Manager struct {
 	Store  *Store
 	client exchange.Client
 	log    *logger.Logger
+	paused bool
 }
 
 func NewManager(client exchange.Client, log *logger.Logger) *Manager {
@@ -27,6 +28,10 @@ func NewManagerWithStore(client exchange.Client, log *logger.Logger, store *Stor
 		client: client,
 		log:    log,
 	}
+}
+
+func (m *Manager) SetPaused(paused bool) {
+	m.paused = paused
 }
 
 func (m *Manager) SyncOrderStatuses(ctx context.Context) error {
@@ -46,6 +51,11 @@ func (m *Manager) SyncOrderStatuses(ctx context.Context) error {
 
 		switch order.Status {
 		case "FILLED":
+			if m.paused {
+				m.log.Info("Skipping counter order (paused)", "filledID", o.ID)
+				m.Store.Delete(o.ID)
+				continue
+			}
 			counterOrder := o.CreateCounterOrder()
 			newOrder, err := m.client.PlaceOrder(ctx, counterOrder)
 			if err != nil {

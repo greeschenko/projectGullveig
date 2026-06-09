@@ -10,7 +10,7 @@ import (
 
 func TestSyncOrderStatuses_FilledCounterOrderSuccess(t *testing.T) {
 	mock := exchange.NewMockClient()
-	log := logger.NewLogger()
+	log := logger.NewLogger("", "")
 	store := NewStore()
 	mgr := NewManagerWithStore(mock, log, store)
 
@@ -46,7 +46,7 @@ func TestSyncOrderStatuses_FilledCounterOrderSuccess(t *testing.T) {
 
 func TestSyncOrderStatuses_FilledCounterOrderRetry(t *testing.T) {
 	mock := exchange.NewMockClient()
-	log := logger.NewLogger()
+	log := logger.NewLogger("", "")
 	store := NewStore()
 	mgr := NewManagerWithStore(mock, log, store)
 
@@ -79,9 +79,43 @@ func TestSyncOrderStatuses_FilledCounterOrderRetry(t *testing.T) {
 	}
 }
 
+func TestSyncOrderStatuses_SkipsCounterOrderWhenPaused(t *testing.T) {
+	mock := exchange.NewMockClient()
+	log := logger.NewLogger("", "")
+	store := NewStore()
+	mgr := NewManagerWithStore(mock, log, store)
+
+	ctx := context.Background()
+
+	order := exchange.Order{Symbol: "ETHUSDT", Price: 2000, Quantity: 0.1, Side: exchange.OrderSideBuy, Type: exchange.OrderTypeLimit}
+	created, err := mock.PlaceOrder(ctx, order)
+	if err != nil {
+		t.Fatal("failed to place order on mock")
+	}
+	store.Add(created)
+
+	mgr.SetPaused(true)
+	mock.FillOrder(created.ID)
+
+	err = mgr.SyncOrderStatuses(ctx)
+	if err != nil {
+		t.Fatal("SyncOrderStatuses failed:", err)
+	}
+
+	_, exists := store.Get(created.ID)
+	if exists {
+		t.Error("filled order should be deleted when paused (no retry)")
+	}
+
+	remaining := store.List()
+	if len(remaining) != 0 {
+		t.Fatalf("expected 0 remaining orders (no counter order placed), got %d", len(remaining))
+	}
+}
+
 func TestPurgeStaleOrders_RemovesFilled(t *testing.T) {
 	mock := exchange.NewMockClient()
-	log := logger.NewLogger()
+	log := logger.NewLogger("", "")
 	store := NewStore()
 	mgr := NewManagerWithStore(mock, log, store)
 
@@ -106,7 +140,7 @@ func TestPurgeStaleOrders_RemovesFilled(t *testing.T) {
 
 func TestPurgeStaleOrders_KeepsNew(t *testing.T) {
 	mock := exchange.NewMockClient()
-	log := logger.NewLogger()
+	log := logger.NewLogger("", "")
 	store := NewStore()
 	mgr := NewManagerWithStore(mock, log, store)
 

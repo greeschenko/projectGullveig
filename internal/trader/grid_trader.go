@@ -6,7 +6,6 @@ import (
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/order"
-	"math"
 	"time"
 )
 
@@ -95,20 +94,6 @@ func (g *GridTrader) placeOrder(ctx context.Context, level GridLevel) error {
 	g.orderManager.Store.Add(createdOrder)
 
 	return nil
-}
-
-func (g *GridTrader) ShouldShiftGrid(currentPrice float64, lastGridCenter float64) bool {
-	tradingCfg := g.config.Trading
-	priceRange := tradingCfg.PriceRange
-	multiplier := tradingCfg.ShiftThresholdMultipler
-	if multiplier == 0 {
-		multiplier = 3.0
-	}
-
-	priceDiff := math.Abs(currentPrice - lastGridCenter)
-	threshold := multiplier * priceRange
-
-	return priceDiff > threshold
 }
 
 // ShiftGrid скасовує старі ордери (за бажанням) і створює нову сітку

@@ -9,6 +9,8 @@ const (
 	StatePaused
 )
 
+const minShiftInterval = 60 * time.Second
+
 type Manager struct {
 	checker          *Checker
 	shiftCount       int
@@ -16,6 +18,7 @@ type Manager struct {
 	lastPausePrice   float64
 	pauseStartTime   time.Time
 	pauseDuration    time.Duration
+	lastShiftTime    time.Time
 }
 
 func NewManager(checker *Checker, pauseDuration time.Duration) *Manager {
@@ -25,6 +28,10 @@ func NewManager(checker *Checker, pauseDuration time.Duration) *Manager {
 		state:         StateNormal,
 		pauseDuration: pauseDuration,
 	}
+}
+
+func (m *Manager) RecordShift() {
+	m.lastShiftTime = time.Now()
 }
 
 func (m *Manager) State() State {
@@ -56,8 +63,11 @@ func (m *Manager) Evaluate(currentProfit, maxProfit, currentPrice, lastGridCente
 	case StateNormal:
 		if m.checker.DrawdownExceeded(currentProfit, maxProfit) {
 			if m.checker.ShiftsRemaining(m.shiftCount) {
-				m.shiftCount++
-				return ActionShift
+				if time.Since(m.lastShiftTime) >= minShiftInterval {
+					m.shiftCount++
+					return ActionShift
+				}
+				return ActionNone
 			}
 			m.state = StatePaused
 			m.lastPausePrice = currentPrice

@@ -245,7 +245,7 @@ func (gt *GridTrader) cleanInactiveOrders() {
 		}
 	}
 
-	fmt.Println("ACTIVE ORDERS COUNT ", len(gt.activeOrders))
+	log.Printf("ACTIVE ORDERS COUNT %d", len(gt.activeOrders))
 }
 
 // 🔎 Check if an active order exists at the specified price and type

@@ -8,7 +8,9 @@ import (
 
 // Config structure for reading YAML settings
 type Config struct {
-	Mode string `yaml:"mode"`
+	Mode      string `yaml:"mode"`
+	LogFile   string `yaml:"logFile"`
+	LogFormat string `yaml:"logFormat"`
 	API  struct {
 		Live struct {
 			Key      string `yaml:"key"`

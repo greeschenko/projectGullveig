@@ -28,6 +28,21 @@ func TestManagerEvaluateDrawdownShift(t *testing.T) {
 	}
 }
 
+func TestManagerEvaluateDrawdownShiftCooldown(t *testing.T) {
+	c := NewChecker(20, 3, 3.0, 100, 0.01)
+	m := NewManager(c, time.Minute)
+
+	m.RecordShift()
+	// shift was just recorded, cooldown (60s) should block another shift
+	action := m.Evaluate(50, 100, 2000, 2000)
+	if action != ActionNone {
+		t.Errorf("Expected ActionNone (cooldown), got %v", action)
+	}
+	if m.ShiftCount() != 0 {
+		t.Errorf("ShiftCount should still be 0, got %d", m.ShiftCount())
+	}
+}
+
 func TestManagerEvaluateDrawdownPause(t *testing.T) {
 	c := NewChecker(20, 1, 3.0, 100, 0.01)
 	m := NewManager(c, time.Minute)

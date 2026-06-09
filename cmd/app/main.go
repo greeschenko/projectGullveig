@@ -19,13 +19,13 @@ import (
 )
 
 func main() {
-	log := logger.NewLogger()
-
 	cfg, err := config.LoadConfig("config.yaml")
 	if err != nil {
-		log.Error("Failed to load config: ", err)
+		os.Stderr.WriteString("Failed to load config: " + err.Error() + "\n")
 		return
 	}
+
+	log := logger.NewLogger(cfg.LogFile, cfg.LogFormat)
 
 	client, err := exchange.NewBinanceClient(cfg)
 	if err != nil {
@@ -123,21 +123,24 @@ func main() {
 		if len(orders) > 0 {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cleanupCancel()
-			fmt.Printf("🔻 Force-cleaning %d remaining orders...\n", len(orders))
+			log.Info("Force-cleaning remaining orders", "count", len(orders))
 			orderManager.CancelAllOpenOrders(cleanupCtx)
 		}
+		log.Sync()
+		log.Close()
 	}()
 
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
 		<-c
-		fmt.Println("\n🔻 Stopping bot gracefully...")
+		log.Info("Stopping bot gracefully")
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()
 		count := len(orderManager.Store.List())
 		orderManager.CancelAllOpenOrders(cleanupCtx)
-		fmt.Printf("✅ Cancelled %d orders\n", count)
+		log.Info("Cancelled orders", "count", count)
+		log.Sync()
 		time.Sleep(200 * time.Millisecond)
 		stop()
 	}()
@@ -155,8 +158,7 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Info("Context cancelled, shutting down...")
-			fmt.Println("✅ Bot stopped.")
+			log.Info("Bot stopped")
 			return
 
 		case <-ticker.C:
@@ -235,6 +237,7 @@ func main() {
 					"limit", tradingCfg.MaxShifts)
 
 				gridTrader.ShiftGrid(ctx, currentPrice)
+				riskManager.RecordShift()
 				lastGridCenter = currentPrice
 				snap = pnlTracker.Record(netWorth, initialCapital)
 				pnlTracker.ResetMaxProfit()
@@ -245,7 +248,19 @@ func main() {
 					"allowed", fmt.Sprintf("%.2f", tradingCfg.MaxLoss),
 					"pause", pauseDuration)
 
+				orderManager.SetPaused(true)
 				orderManager.CancelAllOpenOrders(ctx)
+
+			case risk.ActionResume:
+				log.Warn("▶️ Resuming trading after pause")
+				orderManager.SetPaused(false)
+				gridTrader.ShiftGrid(ctx, currentPrice)
+				riskManager.RecordShift()
+				lastGridCenter = currentPrice
+				snap = pnlTracker.Record(netWorth, initialCapital)
+				pnlTracker.ResetMaxProfit()
+
+			case risk.ActionWait:
 			}
 		}
 	}
