@@ -106,7 +106,10 @@ func main() {
 		signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
 		<-c
 		fmt.Println("\n🔻 Stopping bot gracefully...")
+		count := len(orderManager.Store.List())
 		orderManager.CancelAllOpenOrders(ctx)
+		fmt.Printf("✅ Cancelled %d orders\n", count)
+		time.Sleep(200 * time.Millisecond)
 		cancel()
 	}()
 
