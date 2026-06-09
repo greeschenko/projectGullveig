@@ -37,20 +37,19 @@ func (l *Logger) Debug(message string, fields ...interface{}) {
 
 // log форматує повідомлення і виводить в лог
 func (l *Logger) log(level, message string, fields ...interface{}) {
-	// Формуємо повідомлення з полями
 	var logMessage string
 	if len(fields) > 0 {
 		logMessage = fmt.Sprintf("%s - %s: ", level, message)
-		for i := 0; i < len(fields); i += 2 {
-			key := fields[i]
-			value := fields[i+1]
-			logMessage += fmt.Sprintf("%s=%v ", key, value)
+		for i := 0; i < len(fields)-1; i += 2 {
+			logMessage += fmt.Sprintf("%v=%v ", fields[i], fields[i+1])
+		}
+		if len(fields)%2 == 1 {
+			logMessage += fmt.Sprintf("unknown=%v", fields[len(fields)-1])
 		}
 	} else {
 		logMessage = fmt.Sprintf("%s - %s", level, message)
 	}
 
-	// Виведення в консоль або лог файл (за потреби)
 	log.Println(logMessage)
 }
 
