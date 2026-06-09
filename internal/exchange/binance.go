@@ -106,6 +106,28 @@ func (b *BinanceClient) CancelOrder(ctx context.Context, symbol string, orderID 
 	return err
 }
 
+func (b *BinanceClient) ListOpenOrders(ctx context.Context, symbol string) ([]*Order, error) {
+	resp, err := b.client.NewListOpenOrdersService().Symbol(symbol).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	orders := make([]*Order, 0, len(resp))
+	for _, o := range resp {
+		orders = append(orders, &Order{
+			ID:        fmt.Sprintf("%d", o.OrderID),
+			Symbol:    o.Symbol,
+			Price:     parseFloat(o.Price),
+			Quantity:  parseFloat(o.OrigQuantity),
+			Side:      OrderSide(o.Side),
+			Type:      OrderType(o.Type),
+			Status:    OrderStatus(o.Status),
+			CreatedAt: time.Now(),
+		})
+	}
+	return orders, nil
+}
+
 // GetBalance повертає баланс по активу
 func (b *BinanceClient) GetBalance(ctx context.Context, asset string) (*Balance, error) {
 	acc, err := b.client.NewGetAccountService().Do(ctx)

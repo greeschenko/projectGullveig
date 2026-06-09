@@ -69,9 +69,12 @@ func (m *Manager) SyncOrderStatuses(ctx context.Context) error {
 func (m *Manager) PurgeStaleOrders(ctx context.Context) {
 	orders := m.Store.List()
 	for _, o := range orders {
-		_, err := m.client.GetOrder(ctx, o.ID, o.Symbol)
+		order, err := m.client.GetOrder(ctx, o.ID, o.Symbol)
 		if err != nil {
 			m.log.Warn("Removing stale order (not found on exchange)", "id", o.ID, "price", o.Price, "side", o.Side)
+			m.Store.Delete(o.ID)
+		} else if order.Status != exchange.OrderStatusNew {
+			m.log.Warn("Removing stale order (status is not NEW)", "id", o.ID, "status", order.Status)
 			m.Store.Delete(o.ID)
 		}
 	}

@@ -78,3 +78,51 @@ func TestSyncOrderStatuses_FilledCounterOrderRetry(t *testing.T) {
 		t.Fatalf("expected 1 order (original) kept for retry, got %d", len(remaining))
 	}
 }
+
+func TestPurgeStaleOrders_RemovesFilled(t *testing.T) {
+	mock := exchange.NewMockClient()
+	log := logger.NewLogger()
+	store := NewStore()
+	mgr := NewManagerWithStore(mock, log, store)
+
+	ctx := context.Background()
+
+	order := exchange.Order{Symbol: "ETHUSDT", Price: 2000, Quantity: 0.1, Side: exchange.OrderSideBuy, Type: exchange.OrderTypeLimit}
+	created, err := mock.PlaceOrder(ctx, order)
+	if err != nil {
+		t.Fatal("failed to place order on mock")
+	}
+	store.Add(created)
+
+	mock.FillOrder(created.ID)
+
+	mgr.PurgeStaleOrders(ctx)
+
+	_, exists := store.Get(created.ID)
+	if exists {
+		t.Error("filled order should be removed by PurgeStaleOrders")
+	}
+}
+
+func TestPurgeStaleOrders_KeepsNew(t *testing.T) {
+	mock := exchange.NewMockClient()
+	log := logger.NewLogger()
+	store := NewStore()
+	mgr := NewManagerWithStore(mock, log, store)
+
+	ctx := context.Background()
+
+	order := exchange.Order{Symbol: "ETHUSDT", Price: 2000, Quantity: 0.1, Side: exchange.OrderSideBuy, Type: exchange.OrderTypeLimit}
+	created, err := mock.PlaceOrder(ctx, order)
+	if err != nil {
+		t.Fatal("failed to place order on mock")
+	}
+	store.Add(created)
+
+	mgr.PurgeStaleOrders(ctx)
+
+	_, exists := store.Get(created.ID)
+	if !exists {
+		t.Error("NEW order should NOT be removed by PurgeStaleOrders")
+	}
+}

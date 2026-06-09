@@ -96,6 +96,18 @@ func (m *MockClient) GetOrder(_ context.Context, orderID string, _ string) (*Ord
 	return o, nil
 }
 
+func (m *MockClient) ListOpenOrders(_ context.Context, _ string) ([]*Order, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var result []*Order
+	for _, o := range m.orders {
+		if o.Status == OrderStatusNew {
+			result = append(result, o)
+		}
+	}
+	return result, nil
+}
+
 func (m *MockClient) FailNextPlaceOrder(fail bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

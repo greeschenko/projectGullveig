@@ -33,8 +33,8 @@ func main() {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 
 	baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
 
@@ -90,6 +90,18 @@ func main() {
 		orderManager.CancelAllOpenOrders(ctx)
 	}
 
+	openOrders, err := client.ListOpenOrders(ctx, cfg.Trading.Pair)
+	if err != nil {
+		log.Warn("Failed to list open orders on exchange", "error", err)
+	} else if len(openOrders) > 0 {
+		log.Warn("Force-cancelling orphaned orders on exchange", "count", len(openOrders))
+		for _, o := range openOrders {
+			if err := client.CancelOrder(ctx, o.Symbol, o.ID); err != nil {
+				log.Warn("Failed to cancel orphaned order", "id", o.ID, "error", err)
+			}
+		}
+	}
+
 	gridTrader := trader.NewGridTrader(client, log, cfg, orderManager)
 
 	checker := risk.NewChecker(
@@ -106,16 +118,28 @@ func main() {
 	}
 	pnlTracker.Reset()
 
+	defer func() {
+		orders := orderManager.Store.List()
+		if len(orders) > 0 {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cleanupCancel()
+			fmt.Printf("🔻 Force-cleaning %d remaining orders...\n", len(orders))
+			orderManager.CancelAllOpenOrders(cleanupCtx)
+		}
+	}()
+
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
 		<-c
 		fmt.Println("\n🔻 Stopping bot gracefully...")
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
 		count := len(orderManager.Store.List())
-		orderManager.CancelAllOpenOrders(ctx)
+		orderManager.CancelAllOpenOrders(cleanupCtx)
 		fmt.Printf("✅ Cancelled %d orders\n", count)
 		time.Sleep(200 * time.Millisecond)
-		cancel()
+		stop()
 	}()
 
 	go gridTrader.Start(ctx)

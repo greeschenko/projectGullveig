@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -47,5 +48,27 @@ func TestCreateCounterOrderSellToBuy(t *testing.T) {
 	counter := o.CreateCounterOrder()
 	if counter.Side != OrderSideBuy {
 		t.Error("Sell order should create Buy counter-order")
+	}
+}
+
+func TestMockListOpenOrders(t *testing.T) {
+	m := NewMockClient()
+	ctx := context.Background()
+
+	o1, _ := m.PlaceOrder(ctx, Order{Symbol: "ETHUSDT", Price: 2000, Quantity: 0.1, Side: OrderSideBuy, Type: OrderTypeLimit})
+	o2, _ := m.PlaceOrder(ctx, Order{Symbol: "ETHUSDT", Price: 2100, Quantity: 0.1, Side: OrderSideSell, Type: OrderTypeLimit})
+
+	m.FillOrder(o1.ID)
+
+	open, err := m.ListOpenOrders(ctx, "ETHUSDT")
+	if err != nil {
+		t.Fatal("ListOpenOrders failed:", err)
+	}
+
+	if len(open) != 1 {
+		t.Fatalf("expected 1 open order, got %d", len(open))
+	}
+	if open[0].ID != o2.ID {
+		t.Errorf("expected open order %s, got %s", o2.ID, open[0].ID)
 	}
 }
