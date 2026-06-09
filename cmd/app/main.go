@@ -67,7 +67,7 @@ func main() {
 	}
 	initialCapital := pnl.CalculateNetWorth(initialPortfolio)
 
-	log.Info("Initial capital calculated",
+	log.Info("🚀 Initial capital calculated",
 		"base", baseAsset, "quote", quoteAsset,
 		"price", tickerData.Price,
 		"initialCapital", fmt.Sprintf("%.2f", initialCapital))
@@ -105,7 +105,7 @@ func main() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
 		<-c
-		fmt.Println("\nStopping bot gracefully...")
+		fmt.Println("\n🔻 Stopping bot gracefully...")
 		orderManager.CancelAllOpenOrders(ctx)
 		cancel()
 	}()
@@ -124,7 +124,7 @@ func main() {
 		select {
 		case <-ctx.Done():
 			log.Info("Context cancelled, shutting down...")
-			fmt.Println("Bot stopped.")
+			fmt.Println("✅ Bot stopped.")
 			return
 
 		case <-ticker.C:
@@ -134,7 +134,7 @@ func main() {
 
 			tickerData, err := client.GetTicker(ctx, cfg.Trading.Pair)
 			if err != nil {
-				log.Warn("Failed to fetch ticker price", "symbol", cfg.Trading.Pair, "error", err)
+				log.Warn("⚠️ Failed to fetch ticker price", "symbol", cfg.Trading.Pair, "error", err)
 				continue
 			}
 
@@ -161,7 +161,7 @@ func main() {
 			snap := pnlTracker.Record(netWorth, initialCapital)
 			basePct, quotePct := pnl.CalculateAllocation(portfolio)
 
-			log.Info("Portfolio breakdown",
+			log.Info("📦 Portfolio breakdown",
 				"baseAsset", baseAsset,
 				"baseFree", fmt.Sprintf("%.6f", baseBal.Free),
 				"baseLocked", fmt.Sprintf("%.6f", baseBal.Locked),
@@ -175,7 +175,7 @@ func main() {
 				"quotePct", fmt.Sprintf("%.2f%%", quotePct),
 			)
 
-			log.Info("Profit status",
+			log.Info("📊 Profit status",
 				"profitUSD", fmt.Sprintf("%.2f", snap.Profit),
 				"maxProfitUSD", fmt.Sprintf("%.2f", snap.MaxProfit),
 				"drawdownUSD", fmt.Sprintf("%.2f", snap.Drawdown),
@@ -183,7 +183,7 @@ func main() {
 				"shiftsUsed", fmt.Sprintf("%d/%d", riskManager.ShiftCount(), tradingCfg.MaxShifts),
 			)
 
-			log.Info("Price change",
+			log.Info("📊 Price change",
 				"init", fmt.Sprintf("%.2f", lastGridCenter),
 				"current", fmt.Sprintf("%.2f", currentPrice),
 				"delta", fmt.Sprintf("%.2f", currentPrice-lastGridCenter))
@@ -192,7 +192,7 @@ func main() {
 
 			switch action {
 			case risk.ActionShift:
-				log.Warn("Shifting grid.",
+				log.Warn("⚠️ Shifting grid.",
 					"reason", "drawdown or price movement",
 					"shifts", riskManager.ShiftCount(),
 					"limit", tradingCfg.MaxShifts)
@@ -203,7 +203,7 @@ func main() {
 				pnlTracker.ResetMaxProfit()
 
 			case risk.ActionPause:
-				log.Warn("Max loss exceeded. Entering pause mode.",
+				log.Warn("⏸️ Max loss exceeded. Entering pause mode.",
 					"drawdown", fmt.Sprintf("%.2f", snap.Drawdown),
 					"allowed", fmt.Sprintf("%.2f", tradingCfg.MaxLoss),
 					"pause", pauseDuration)
