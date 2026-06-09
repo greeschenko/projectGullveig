@@ -98,3 +98,31 @@ func (m *Manager) CancelAllOpenOrders(ctx context.Context) error {
 
 	return nil
 }
+
+func (m *Manager) HandleOrderUpdate(ctx context.Context, update exchange.OrderUpdate) {
+	o, ok := m.Store.Get(update.OrderID)
+	if !ok {
+		m.log.Debug("Received update for unknown order", "id", update.OrderID)
+		return
+	}
+
+	m.Store.UpdateStatus(update.OrderID, update.Status)
+	m.log.Info("Order status updated via WS", "id", update.OrderID, "status", update.Status)
+
+	switch update.Status {
+	case exchange.OrderStatusFilled:
+		counterOrder := o.CreateCounterOrder()
+		newOrder, err := m.client.PlaceOrder(ctx, counterOrder)
+		if err != nil {
+			m.log.Error("Failed to place counter order from WS", "originalID", update.OrderID, "err", err)
+			return
+		}
+		m.Store.Add(newOrder)
+		m.log.Info("Counter order placed via WS", "originalID", update.OrderID, "newID", newOrder.ID)
+		m.Store.Delete(update.OrderID)
+
+	case exchange.OrderStatusCanceled, exchange.OrderStatusRejected:
+		m.log.Warn("Removing order via WS", "id", update.OrderID, "status", update.Status)
+		m.Store.Delete(update.OrderID)
+	}
+}
