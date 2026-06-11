@@ -25,6 +25,7 @@ go.work.sum
 .env
 
 config.yaml
+config.yaml.exmlp
 gullveig
 bot.log
 *_state.json

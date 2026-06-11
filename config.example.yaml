@@ -1,0 +1,24 @@
+mode: "testnet"  # Options: "live" or "testnet"
+logFile: "bot.log"
+logFormat: "text"  # "text" or "json"
+
+api:
+  live:
+    key: "YOUR_LIVE_API_KEY"
+    secret: "YOUR_LIVE_SECRET_KEY"
+    endpoint: "https://api.binance.com"
+  testnet:
+    key: "YOUR_TESTNET_API_KEY"
+    secret: "YOUR_TESTNET_SECRET_KEY"
+    endpoint: "https://testnet.binance.vision"
+
+trading:
+  pair: "ETHUSDT"
+  priceRange: 600
+  gridSize: 30
+  tradeAmount: 0.02
+  maxLoss: 300
+  maxShifts: 10
+  pauseDuration: "15m"
+  priceChangeThreshold: 0.003
+  shiftThresholdMultiplier: 3.0
