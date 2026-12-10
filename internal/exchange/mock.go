@@ -14,6 +14,7 @@ type MockClient struct {
 	ticker         *Ticker
 	orderSeq       int64
 	placeOrderFail bool
+	tickerErr      error
 }
 
 func NewMockClient() *MockClient {
@@ -53,7 +54,26 @@ func (m *MockClient) GetBalance(_ context.Context, asset string) (*Balance, erro
 func (m *MockClient) GetTicker(_ context.Context, _ string) (*Ticker, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.tickerErr != nil {
+		return nil, m.tickerErr
+	}
 	return &Ticker{Symbol: m.ticker.Symbol, Price: m.ticker.Price, Time: m.ticker.Time}, nil
+}
+
+func (m *MockClient) GetAccount(_ context.Context) (map[string]*Balance, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]*Balance, len(m.balances))
+	for asset, b := range m.balances {
+		out[asset] = &Balance{Asset: b.Asset, Free: b.Free, Locked: b.Locked}
+	}
+	return out, nil
+}
+
+func (m *MockClient) SetTickerError(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tickerErr = err
 }
 
 func (m *MockClient) PlaceOrder(_ context.Context, order Order) (*Order, error) {

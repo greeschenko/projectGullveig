@@ -128,23 +128,32 @@ func (b *BinanceClient) ListOpenOrders(ctx context.Context, symbol string) ([]*O
 	return orders, nil
 }
 
-// GetBalance повертає баланс по активу
-func (b *BinanceClient) GetBalance(ctx context.Context, asset string) (*Balance, error) {
+// GetAccount повертає мапу балансів усіх активів одним запитом.
+func (b *BinanceClient) GetAccount(ctx context.Context) (map[string]*Balance, error) {
 	acc, err := b.client.NewGetAccountService().Do(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	balances := make(map[string]*Balance, len(acc.Balances))
 	for _, bal := range acc.Balances {
-		if bal.Asset == asset {
-			free := parseFloat(bal.Free)
-			locked := parseFloat(bal.Locked)
-			return &Balance{
-				Asset:  asset,
-				Free:   free,
-				Locked: locked,
-			}, nil
+		balances[bal.Asset] = &Balance{
+			Asset:  bal.Asset,
+			Free:   parseFloat(bal.Free),
+			Locked: parseFloat(bal.Locked),
 		}
+	}
+	return balances, nil
+}
+
+// GetBalance повертає баланс по активу
+func (b *BinanceClient) GetBalance(ctx context.Context, asset string) (*Balance, error) {
+	balances, err := b.GetAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if bal, ok := balances[asset]; ok {
+		return bal, nil
 	}
 	return nil, fmt.Errorf("asset %s not found", asset)
 }

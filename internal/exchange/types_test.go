@@ -6,6 +6,20 @@ import (
 	"time"
 )
 
+func TestMockGetAccount(t *testing.T) {
+	m := NewMockClient()
+	acc, err := m.GetAccount(context.Background())
+	if err != nil {
+		t.Fatalf("GetAccount failed: %v", err)
+	}
+	if acc["ETH"] == nil || acc["USDT"] == nil {
+		t.Fatalf("expected ETH and USDT in account, got %v", acc)
+	}
+	if acc["USDT"].Free != 1000 {
+		t.Fatalf("USDT free = %v, want 1000", acc["USDT"].Free)
+	}
+}
+
 func TestCreateCounterOrder(t *testing.T) {
 	o := Order{
 		ID:        "1",

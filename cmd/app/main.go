@@ -139,9 +139,11 @@ func main() {
 		stop()
 	}()
 
-	go gridTrader.Start(ctx)
+	if err := gridTrader.Start(ctx); err != nil {
+		log.Error("Failed to start grid trader", "error", err)
+		return
+	}
 
-	time.Sleep(2 * time.Second)
 	if err := orderManager.SyncOrderStatuses(ctx); err != nil {
 		log.Warn("Initial sync failed", "error", err)
 	}
@@ -256,18 +258,22 @@ func main() {
 	}
 }
 
-// getBalances fetches both base and quote asset balances in one call.
-// It returns an error if either fetch fails, guaranteeing that callers never
-// receive nil balances alongside a nil error (which would panic on field access).
+// getBalances fetches base and quote balances with a single GetAccount call.
+// It returns an error if the fetch fails or either asset is absent, so callers
+// never receive nil balances alongside a nil error.
 func getBalances(ctx context.Context, client exchange.Client, baseAsset, quoteAsset string) (*exchange.Balance, *exchange.Balance, error) {
-	baseBal, err := client.GetBalance(ctx, baseAsset)
+	account, err := client.GetAccount(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get %s balance: %w", baseAsset, err)
+		return nil, nil, fmt.Errorf("failed to get account: %w", err)
 	}
 
-	quoteBal, err := client.GetBalance(ctx, quoteAsset)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get %s balance: %w", quoteAsset, err)
+	baseBal, ok := account[baseAsset]
+	if !ok {
+		return nil, nil, fmt.Errorf("asset %s not found in account", baseAsset)
+	}
+	quoteBal, ok := account[quoteAsset]
+	if !ok {
+		return nil, nil, fmt.Errorf("asset %s not found in account", quoteAsset)
 	}
 
 	return baseBal, quoteBal, nil

@@ -35,10 +35,10 @@ Grid-бот для Binance (Go 1.24). ~1800 LOC, 43 тести, 10MB бінар�
 
 ## Пріоритет 3 — Ефективність API (P3)
 
-- [ ] **P3.1** Один `GetAccount` за тік замість двох (base+quote)
+- [x] **P3.1** Один `GetAccount` за тік замість двох (base+quote)
   - `exchange`: додати `GetAccount()` → мапа активів
   - `main.go`: читати обидва з одного виклику
-- [ ] **P3.2** Замінити `go Start` + `time.Sleep(2s)` на channel-сигнал готовності
+- [x] **P3.2** Замінити `go Start` + `time.Sleep(2s)` на channel-сигнал готовності
 - [ ] **P3.3** (опц.) базовий rate-limit / weight guard
 
 ## Пріоритет 4 — Коректність для live (P4, якщо ціль live)

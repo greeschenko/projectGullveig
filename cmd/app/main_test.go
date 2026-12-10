@@ -8,40 +8,59 @@ import (
 	"greeschenko/projectGullveig/internal/exchange"
 )
 
-// failingClient wraps a Client and fails GetBalance for a specific asset.
-// Used to verify that a balance fetch failure is propagated as an error
-// instead of returning nil balances that would later panic on field access.
-type failingClient struct {
+// failingAccountClient fails GetAccount to verify balance-fetch errors propagate.
+type failingAccountClient struct {
 	exchange.Client
-	failAsset string
 }
 
-func (c *failingClient) GetBalance(_ context.Context, asset string) (*exchange.Balance, error) {
-	if asset == c.failAsset {
-		return nil, errors.New("boom")
-	}
-	return &exchange.Balance{Asset: asset, Free: 1, Locked: 0}, nil
+func (c *failingAccountClient) GetAccount(_ context.Context) (map[string]*exchange.Balance, error) {
+	return nil, errors.New("boom")
 }
 
-func TestGetBalances_ReturnsErrorWhenBaseFails(t *testing.T) {
-	client := &failingClient{failAsset: "ETH"}
+// countingAccountClient counts GetAccount calls and returns a fixed account.
+type countingAccountClient struct {
+	exchange.Client
+	calls int
+}
+
+func (c *countingAccountClient) GetAccount(_ context.Context) (map[string]*exchange.Balance, error) {
+	c.calls++
+	return map[string]*exchange.Balance{
+		"ETH":  {Asset: "ETH", Free: 1, Locked: 0},
+		"USDT": {Asset: "USDT", Free: 2, Locked: 0},
+	}, nil
+}
+
+func TestGetBalances_ReturnsErrorWhenAccountFails(t *testing.T) {
+	client := &failingAccountClient{}
 	base, quote, err := getBalances(context.Background(), client, "ETH", "USDT")
 	if err == nil {
-		t.Fatal("expected error when base balance fetch fails")
+		t.Fatal("expected error when GetAccount fails")
 	}
 	if base != nil || quote != nil {
 		t.Fatal("expected nil balances when fetch fails")
 	}
 }
 
-func TestGetBalances_ReturnsErrorWhenQuoteFails(t *testing.T) {
-	client := &failingClient{failAsset: "USDT"}
-	base, quote, err := getBalances(context.Background(), client, "ETH", "USDT")
+func TestGetBalances_ReturnsErrorWhenAssetMissing(t *testing.T) {
+	client := exchange.NewMockClient() // has ETH + USDT only
+	_, _, err := getBalances(context.Background(), client, "BTC", "USDT")
 	if err == nil {
-		t.Fatal("expected error when quote balance fetch fails")
+		t.Fatal("expected error when base asset is missing")
 	}
-	if base != nil || quote != nil {
-		t.Fatal("expected nil balances when fetch fails")
+}
+
+func TestGetBalances_SingleAccountCall(t *testing.T) {
+	client := &countingAccountClient{}
+	base, quote, err := getBalances(context.Background(), client, "ETH", "USDT")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if client.calls != 1 {
+		t.Fatalf("GetAccount called %d times, want exactly 1", client.calls)
+	}
+	if base == nil || quote == nil {
+		t.Fatal("expected non-nil balances")
 	}
 }
 
@@ -50,9 +69,6 @@ func TestGetBalances_ReturnsBothBalances(t *testing.T) {
 	base, quote, err := getBalances(context.Background(), client, "ETH", "USDT")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	if base == nil || quote == nil {
-		t.Fatal("expected non-nil balances")
 	}
 	if base.Asset != "ETH" || quote.Asset != "USDT" {
 		t.Fatalf("unexpected assets: %s, %s", base.Asset, quote.Asset)

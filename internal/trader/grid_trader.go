@@ -27,7 +27,7 @@ func NewGridTrader(client exchange.Client, logger *logger.Logger, cfg *config.Co
 	}
 }
 
-func (g *GridTrader) Start(ctx context.Context) {
+func (g *GridTrader) Start(ctx context.Context) error {
 	g.startTime = time.Now()
 
 	tradingCfg := g.config.Trading
@@ -39,7 +39,7 @@ func (g *GridTrader) Start(ctx context.Context) {
 	ticker, err := g.client.GetTicker(ctx, pair)
 	if err != nil {
 		g.logger.Error("Failed to fetch ticker", "pair", pair, "error", err)
-		return
+		return err
 	}
 	startPrice := ticker.Price
 
@@ -52,13 +52,13 @@ func (g *GridTrader) Start(ctx context.Context) {
 	}
 
 	for _, level := range levels {
-		err := g.placeOrder(ctx, level)
-		if err != nil {
+		if err := g.placeOrder(ctx, level); err != nil {
 			g.logger.Error("Failed to place order", "price", level.Price, "direction", level.Direction, "error", err)
 		}
 	}
 
 	g.logger.Info("Grid Trader has finished placing orders")
+	return nil
 }
 
 func (g *GridTrader) placeOrder(ctx context.Context, level GridLevel) error {
