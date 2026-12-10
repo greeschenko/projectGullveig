@@ -4,7 +4,42 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestTrackerDebouncesWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pnl.json")
+	tr, err := NewTrackerWithPersistence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock := time.Unix(1000, 0)
+	tr.now = func() time.Time { return clock }
+	tr.lastPersist = clock
+	persists := 0
+	tr.persistHook = func() { persists++ }
+
+	// First record raises maxProfit -> forced persist.
+	tr.Record(2000, 1000)
+	if persists != 1 {
+		t.Fatalf("first record should persist, got %d persists", persists)
+	}
+
+	// Same profit within the interval -> no persist.
+	tr.Record(2000, 1000)
+	if persists != 1 {
+		t.Fatalf("record within interval should not persist, got %d persists", persists)
+	}
+
+	// Advance past the interval -> persist again.
+	clock = clock.Add(3 * time.Second)
+	tr.Record(2000, 1000)
+	if persists != 2 {
+		t.Fatalf("record after interval should persist, got %d persists", persists)
+	}
+}
 
 func TestTrackerHistoryBounded(t *testing.T) {
 	tr := NewTracker()

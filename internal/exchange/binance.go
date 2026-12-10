@@ -11,7 +11,8 @@ import (
 )
 
 type BinanceClient struct {
-	client *binance.Client
+	client  *binance.Client
+	limiter *rateLimiter
 }
 
 // NewBinanceClient створює екземпляр клієнта Binance на основі конфігурації.
@@ -44,10 +45,23 @@ func NewBinanceClient(cfg *config.Config) (*BinanceClient, error) {
 
 	return &BinanceClient{
 		client: client,
+		// Conservative token bucket: burst 30, sustained ~15 req/s.
+		limiter: newRateLimiter(30, 15),
 	}, nil
 }
 
+// throttle blocks until the rate limiter grants a request slot.
+func (b *BinanceClient) throttle(ctx context.Context) error {
+	if b.limiter == nil {
+		return nil
+	}
+	return b.limiter.Wait(ctx)
+}
+
 func (b *BinanceClient) GetTicker(ctx context.Context, symbol string) (*Ticker, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
 	ticker, err := b.client.NewListPricesService().Symbol(symbol).Do(ctx)
 	if err != nil {
 		return nil, err
@@ -70,6 +84,9 @@ func (b *BinanceClient) GetTicker(ctx context.Context, symbol string) (*Ticker, 
 
 // CreateOrder створює лімітний ордер
 func (b *BinanceClient) PlaceOrder(ctx context.Context, order Order) (*Order, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := b.client.NewCreateOrderService().
 		Symbol(order.Symbol).
 		Side(binance.SideType(order.Side)).
@@ -96,6 +113,9 @@ func (b *BinanceClient) PlaceOrder(ctx context.Context, order Order) (*Order, er
 
 // CancelOrder скасовує ордер
 func (b *BinanceClient) CancelOrder(ctx context.Context, symbol string, orderID string) error {
+	if err := b.throttle(ctx); err != nil {
+		return err
+	}
 	id, err := strconv.ParseInt(orderID, 10, 64)
 	if err != nil {
 		return fmt.Errorf("invalid orderID format: %v", err)
@@ -110,6 +130,9 @@ func (b *BinanceClient) CancelOrder(ctx context.Context, symbol string, orderID 
 }
 
 func (b *BinanceClient) ListOpenOrders(ctx context.Context, symbol string) ([]*Order, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := b.client.NewListOpenOrdersService().Symbol(symbol).Do(ctx)
 	if err != nil {
 		return nil, err
@@ -141,6 +164,9 @@ func (b *BinanceClient) ListOpenOrders(ctx context.Context, symbol string) ([]*O
 
 // GetAccount повертає мапу балансів усіх активів одним запитом.
 func (b *BinanceClient) GetAccount(ctx context.Context) (map[string]*Balance, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
 	acc, err := b.client.NewGetAccountService().Do(ctx)
 	if err != nil {
 		return nil, err
@@ -167,6 +193,9 @@ func (b *BinanceClient) GetAccount(ctx context.Context) (map[string]*Balance, er
 
 // GetSymbolFilters завантажує торгові фільтри (tick/step/minNotional) для символу.
 func (b *BinanceClient) GetSymbolFilters(ctx context.Context, symbol string) (*SymbolFilters, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
 	info, err := b.client.NewExchangeInfoService().Symbol(symbol).Do(ctx)
 	if err != nil {
 		return nil, err
@@ -223,6 +252,9 @@ func parseFloat(s string) (float64, error) {
 
 // GetOrder отримує інформацію про ордер по його ID та символу
 func (b *BinanceClient) GetOrder(ctx context.Context, orderID string, symbol string) (*Order, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
 	id, err := strconv.ParseInt(orderID, 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid orderID format: %w", err)

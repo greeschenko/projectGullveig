@@ -13,6 +13,9 @@ import (
 // that persistence stays O(cap) instead of growing without bound.
 const maxHistorySize = 10000
 
+// defaultPersistInterval bounds how often history snapshots are flushed to disk.
+const defaultPersistInterval = 2 * time.Second
+
 type Snapshot struct {
 	Time      time.Time
 	NetWorth  float64
@@ -26,23 +29,38 @@ type Tracker struct {
 	history   []Snapshot
 	maxProfit float64
 	filePath  string
+
+	// Write debouncing: persist at most once per interval, but always when
+	// maxProfit changes (important state) or on an explicit reset.
+	persistInterval time.Duration
+	lastPersist     time.Time
+	mustPersist     bool
+
+	// injectable for tests
+	now         func() time.Time
+	persistHook func()
+}
+
+func newTrackerState() Tracker {
+	return Tracker{
+		history:         make([]Snapshot, 0, 1000),
+		persistInterval: defaultPersistInterval,
+		now:             time.Now,
+	}
 }
 
 func NewTracker() *Tracker {
-	return &Tracker{
-		history: make([]Snapshot, 0, 1000),
-	}
+	t := newTrackerState()
+	return &t
 }
 
 func NewTrackerWithPersistence(filePath string) (*Tracker, error) {
-	t := &Tracker{
-		history:  make([]Snapshot, 0, 1000),
-		filePath: filePath,
-	}
+	t := newTrackerState()
+	t.filePath = filePath
 	if err := t.load(); err != nil {
-		return t, err
+		return &t, err
 	}
-	return t, nil
+	return &t, nil
 }
 
 func (t *Tracker) load() error {
@@ -77,6 +95,9 @@ func (t *Tracker) load() error {
 }
 
 func (t *Tracker) persist() {
+	if t.persistHook != nil {
+		t.persistHook()
+	}
 	if t.filePath == "" {
 		return
 	}
@@ -101,11 +122,12 @@ func (t *Tracker) Record(netWorth, initialCapital float64) Snapshot {
 	profit := CalculateProfit(netWorth, initialCapital)
 	if profit > t.maxProfit {
 		t.maxProfit = profit
+		t.mustPersist = true // max profit is important state; flush immediately
 	}
 	drawdown := CalculateDrawdown(profit, t.maxProfit)
 
 	snap := Snapshot{
-		Time:      time.Now(),
+		Time:      t.now(),
 		NetWorth:  netWorth,
 		Profit:    profit,
 		Drawdown:  drawdown,
@@ -118,7 +140,12 @@ func (t *Tracker) Record(netWorth, initialCapital float64) Snapshot {
 		copy(trimmed, t.history[len(t.history)-maxHistorySize:])
 		t.history = trimmed
 	}
-	t.persist()
+
+	if now := t.now(); t.mustPersist || now.Sub(t.lastPersist) >= t.persistInterval {
+		t.persist()
+		t.lastPersist = now
+		t.mustPersist = false
+	}
 	return snap
 }
 
