@@ -5,7 +5,13 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"greeschenko/projectGullveig/internal/utils"
 )
+
+// maxHistorySize caps the number of snapshots kept in memory and on disk so
+// that persistence stays O(cap) instead of growing without bound.
+const maxHistorySize = 10000
 
 type Snapshot struct {
 	Time      time.Time
@@ -61,6 +67,11 @@ func (t *Tracker) load() error {
 	if t.history == nil {
 		t.history = make([]Snapshot, 0, 1000)
 	}
+	if len(t.history) > maxHistorySize {
+		trimmed := make([]Snapshot, maxHistorySize)
+		copy(trimmed, t.history[len(t.history)-maxHistorySize:])
+		t.history = trimmed
+	}
 	t.maxProfit = state.MaxProfit
 	return nil
 }
@@ -80,7 +91,7 @@ func (t *Tracker) persist() {
 	if err != nil {
 		return
 	}
-	os.WriteFile(t.filePath, data, 0644)
+	_ = utils.WriteFileAtomic(t.filePath, data, 0644)
 }
 
 func (t *Tracker) Record(netWorth, initialCapital float64) Snapshot {
@@ -102,6 +113,11 @@ func (t *Tracker) Record(netWorth, initialCapital float64) Snapshot {
 	}
 
 	t.history = append(t.history, snap)
+	if len(t.history) > maxHistorySize {
+		trimmed := make([]Snapshot, maxHistorySize)
+		copy(trimmed, t.history[len(t.history)-maxHistorySize:])
+		t.history = trimmed
+	}
 	t.persist()
 	return snap
 }

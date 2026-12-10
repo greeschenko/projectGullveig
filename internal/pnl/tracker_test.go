@@ -1,6 +1,51 @@
 package pnl
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestTrackerHistoryBounded(t *testing.T) {
+	tr := NewTracker()
+	n := maxHistorySize + 50
+	for i := 0; i < n; i++ {
+		tr.Record(float64(1000+i), 1000)
+	}
+	h := tr.History()
+	if len(h) != maxHistorySize {
+		t.Fatalf("history len = %d, want cap %d", len(h), maxHistorySize)
+	}
+	latest, ok := tr.Latest()
+	if !ok {
+		t.Fatal("expected a latest snapshot")
+	}
+	if latest.NetWorth != float64(1000+n-1) {
+		t.Fatalf("latest networth = %v, want %v", latest.NetWorth, float64(1000+n-1))
+	}
+}
+
+func TestTrackerPersistenceAtomicNoTempLeftover(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pnl_state.json")
+	tr, err := NewTrackerWithPersistence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Record(2000, 1000)
+
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temp file must not remain, stat err = %v", err)
+	}
+
+	reloaded, err := NewTrackerWithPersistence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.History()) != 1 {
+		t.Fatalf("history not persisted, got %d snapshots", len(reloaded.History()))
+	}
+}
 
 func TestTrackerRecord(t *testing.T) {
 	tr := NewTracker()

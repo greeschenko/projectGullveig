@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/utils"
 )
 
 type Store struct {
@@ -112,5 +113,5 @@ func (s *Store) persist() {
 	if err != nil {
 		return
 	}
-	os.WriteFile(s.filePath, data, 0644)
+	_ = utils.WriteFileAtomic(s.filePath, data, 0644)
 }

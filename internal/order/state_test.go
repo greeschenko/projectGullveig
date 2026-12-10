@@ -1,10 +1,63 @@
 package order
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"greeschenko/projectGullveig/internal/exchange"
 )
+
+func TestStorePersistenceAtomicNoTempLeftover(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orders_state.json")
+	s, err := NewStoreWithPersistence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Add(&exchange.Order{ID: "1", Symbol: "ETHUSDT"})
+	s.Add(&exchange.Order{ID: "2", Symbol: "ETHUSDT"})
+	s.Delete("1")
+
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temp file must not remain, stat err = %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var orders []*exchange.Order
+	if err := json.Unmarshal(data, &orders); err != nil {
+		t.Fatalf("persisted file is not valid JSON: %v", err)
+	}
+	if len(orders) != 1 || orders[0].ID != "2" {
+		t.Fatalf("unexpected persisted orders: %+v", orders)
+	}
+}
+
+func TestStorePersistenceRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orders_state.json")
+	s, err := NewStoreWithPersistence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Add(&exchange.Order{ID: "7", Symbol: "ETHUSDT", Price: 1234})
+
+	reloaded, err := NewStoreWithPersistence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, ok := reloaded.Get("7")
+	if !ok {
+		t.Fatal("order 7 not restored from disk")
+	}
+	if o.Price != 1234 {
+		t.Fatalf("price = %v, want 1234", o.Price)
+	}
+}
 
 func TestStoreAddAndGet(t *testing.T) {
 	s := NewStore()
