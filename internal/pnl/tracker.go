@@ -16,10 +16,10 @@ type Snapshot struct {
 }
 
 type Tracker struct {
-	mu          sync.RWMutex
-	history     []Snapshot
-	maxProfit   float64
-	filePath    string
+	mu        sync.RWMutex
+	history   []Snapshot
+	maxProfit float64
+	filePath  string
 }
 
 func NewTracker() *Tracker {

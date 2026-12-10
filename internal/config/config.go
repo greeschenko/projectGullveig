@@ -11,7 +11,7 @@ type Config struct {
 	Mode      string `yaml:"mode"`
 	LogFile   string `yaml:"logFile"`
 	LogFormat string `yaml:"logFormat"`
-	API  struct {
+	API       struct {
 		Live struct {
 			Key      string `yaml:"key"`
 			Secret   string `yaml:"secret"`

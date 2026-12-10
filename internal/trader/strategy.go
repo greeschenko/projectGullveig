@@ -1,13 +1,9 @@
 package trader
 
-import (
-	"math"
-)
-
 // GridLevel представляє ціновий рівень сітки
 type GridLevel struct {
 	Price     float64
-	Direction string // "buy" або "sell"
+	Direction string // "BUY" або "SELL"
 }
 
 func GenerateGridLevels(centerPrice float64, priceRange float64, gridSize int) []GridLevel {
@@ -29,9 +25,4 @@ func GenerateGridLevels(centerPrice float64, priceRange float64, gridSize int) [
 		})
 	}
 	return levels
-}
-
-// round округлює до 2 знаків після коми
-func round(val float64) float64 {
-	return math.Round(val*100) / 100
 }

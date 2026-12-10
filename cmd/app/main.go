@@ -38,15 +38,9 @@ func main() {
 
 	baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
 
-	baseBal, err := client.GetBalance(ctx, baseAsset)
+	baseBal, quoteBal, err := getBalances(ctx, client, baseAsset, quoteAsset)
 	if err != nil {
-		log.Error("Failed to get base asset balance", "asset", baseAsset, "error", err)
-		return
-	}
-
-	quoteBal, err := client.GetBalance(ctx, quoteAsset)
-	if err != nil {
-		log.Error("Failed to get quote asset balance", "asset", quoteAsset, "error", err)
+		log.Error("Failed to get asset balances", "error", err)
 		return
 	}
 
@@ -172,14 +166,10 @@ func main() {
 				continue
 			}
 
-			baseBal, err = client.GetBalance(ctx, baseAsset)
+			baseBal, quoteBal, err = getBalances(ctx, client, baseAsset, quoteAsset)
 			if err != nil {
-				log.Error("Failed to get base asset balance", "asset", baseAsset, "error", err)
-			}
-
-			quoteBal, err = client.GetBalance(ctx, quoteAsset)
-			if err != nil {
-				log.Error("Failed to get quote asset balance", "asset", quoteAsset, "error", err)
+				log.Error("Failed to get asset balances", "error", err)
+				continue
 			}
 
 			currentPrice := tickerData.Price
@@ -264,4 +254,21 @@ func main() {
 			}
 		}
 	}
+}
+
+// getBalances fetches both base and quote asset balances in one call.
+// It returns an error if either fetch fails, guaranteeing that callers never
+// receive nil balances alongside a nil error (which would panic on field access).
+func getBalances(ctx context.Context, client exchange.Client, baseAsset, quoteAsset string) (*exchange.Balance, *exchange.Balance, error) {
+	baseBal, err := client.GetBalance(ctx, baseAsset)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get %s balance: %w", baseAsset, err)
+	}
+
+	quoteBal, err := client.GetBalance(ctx, quoteAsset)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get %s balance: %w", quoteAsset, err)
+	}
+
+	return baseBal, quoteBal, nil
 }

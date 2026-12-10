@@ -11,11 +11,11 @@ import (
 
 // GridTrader відповідальний за управління трейдингом сітки
 type GridTrader struct {
-	client        exchange.Client // загальний інтерфейс клієнта
-	logger        *logger.Logger
-	config        *config.Config
-	startTime     time.Time
-	orderManager  *order.Manager
+	client       exchange.Client // загальний інтерфейс клієнта
+	logger       *logger.Logger
+	config       *config.Config
+	startTime    time.Time
+	orderManager *order.Manager
 }
 
 func NewGridTrader(client exchange.Client, logger *logger.Logger, cfg *config.Config, orderManager *order.Manager) *GridTrader {
@@ -42,10 +42,6 @@ func (g *GridTrader) Start(ctx context.Context) {
 		return
 	}
 	startPrice := ticker.Price
-	if err != nil {
-		g.logger.Error("Failed to get start price", "error", err)
-		return
-	}
 
 	g.logger.Info("Starting Grid Trader", "pair", pair, "startPrice", startPrice, "priceRange", priceRange, "gridSize", gridSize)
 

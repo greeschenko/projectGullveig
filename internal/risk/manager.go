@@ -12,13 +12,13 @@ const (
 const minShiftInterval = 60 * time.Second
 
 type Manager struct {
-	checker          *Checker
-	shiftCount       int
-	state            State
-	lastPausePrice   float64
-	pauseStartTime   time.Time
-	pauseDuration    time.Duration
-	lastShiftTime    time.Time
+	checker        *Checker
+	shiftCount     int
+	state          State
+	lastPausePrice float64
+	pauseStartTime time.Time
+	pauseDuration  time.Duration
+	lastShiftTime  time.Time
 }
 
 func NewManager(checker *Checker, pauseDuration time.Duration) *Manager {
@@ -95,7 +95,7 @@ func (m *Manager) PauseElapsed() bool {
 type Action int
 
 const (
-	ActionNone   Action = iota
+	ActionNone Action = iota
 	ActionShift
 	ActionPause
 	ActionResume

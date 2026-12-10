@@ -8,18 +8,18 @@ import (
 )
 
 type MockClient struct {
-	mu              sync.RWMutex
-	balances        map[string]*Balance
-	orders          map[string]*Order
-	ticker          *Ticker
-	orderSeq        int64
-	placeOrderFail  bool
+	mu             sync.RWMutex
+	balances       map[string]*Balance
+	orders         map[string]*Order
+	ticker         *Ticker
+	orderSeq       int64
+	placeOrderFail bool
 }
 
 func NewMockClient() *MockClient {
 	return &MockClient{
 		balances: map[string]*Balance{
-			"ETH": {Asset: "ETH", Free: 0.5, Locked: 0},
+			"ETH":  {Asset: "ETH", Free: 0.5, Locked: 0},
 			"USDT": {Asset: "USDT", Free: 1000, Locked: 0},
 		},
 		orders:   make(map[string]*Order),
