@@ -56,7 +56,10 @@ func (b *BinanceClient) GetTicker(ctx context.Context, symbol string) (*Ticker, 
 		return nil, fmt.Errorf("no price found for symbol %s", symbol)
 	}
 
-	price := parseFloat(ticker[0].Price)
+	price, err := parseFloat(ticker[0].Price)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ticker price for %s: %w", symbol, err)
+	}
 
 	return &Ticker{
 		Symbol: symbol,
@@ -114,11 +117,19 @@ func (b *BinanceClient) ListOpenOrders(ctx context.Context, symbol string) ([]*O
 
 	orders := make([]*Order, 0, len(resp))
 	for _, o := range resp {
+		price, err := parseFloat(o.Price)
+		if err != nil {
+			return nil, fmt.Errorf("invalid price for order %d: %w", o.OrderID, err)
+		}
+		qty, err := parseFloat(o.OrigQuantity)
+		if err != nil {
+			return nil, fmt.Errorf("invalid quantity for order %d: %w", o.OrderID, err)
+		}
 		orders = append(orders, &Order{
 			ID:        fmt.Sprintf("%d", o.OrderID),
 			Symbol:    o.Symbol,
-			Price:     parseFloat(o.Price),
-			Quantity:  parseFloat(o.OrigQuantity),
+			Price:     price,
+			Quantity:  qty,
 			Side:      OrderSide(o.Side),
 			Type:      OrderType(o.Type),
 			Status:    OrderStatus(o.Status),
@@ -137,10 +148,18 @@ func (b *BinanceClient) GetAccount(ctx context.Context) (map[string]*Balance, er
 
 	balances := make(map[string]*Balance, len(acc.Balances))
 	for _, bal := range acc.Balances {
+		free, err := parseFloat(bal.Free)
+		if err != nil {
+			return nil, fmt.Errorf("invalid free balance for %s: %w", bal.Asset, err)
+		}
+		locked, err := parseFloat(bal.Locked)
+		if err != nil {
+			return nil, fmt.Errorf("invalid locked balance for %s: %w", bal.Asset, err)
+		}
 		balances[bal.Asset] = &Balance{
 			Asset:  bal.Asset,
-			Free:   parseFloat(bal.Free),
-			Locked: parseFloat(bal.Locked),
+			Free:   free,
+			Locked: locked,
 		}
 	}
 	return balances, nil
@@ -198,12 +217,8 @@ func (b *BinanceClient) GetBalance(ctx context.Context, asset string) (*Balance,
 	return nil, fmt.Errorf("asset %s not found", asset)
 }
 
-func parseFloat(s string) float64 {
-	res, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return -1
-	}
-	return res
+func parseFloat(s string) (float64, error) {
+	return strconv.ParseFloat(s, 64)
 }
 
 // GetOrder отримує інформацію про ордер по його ID та символу
@@ -221,14 +236,23 @@ func (b *BinanceClient) GetOrder(ctx context.Context, orderID string, symbol str
 		return nil, err
 	}
 
+	price, err := parseFloat(resp.Price)
+	if err != nil {
+		return nil, fmt.Errorf("invalid price for order %d: %w", resp.OrderID, err)
+	}
+	qty, err := parseFloat(resp.OrigQuantity)
+	if err != nil {
+		return nil, fmt.Errorf("invalid quantity for order %d: %w", resp.OrderID, err)
+	}
+
 	return &Order{
 		ID:        fmt.Sprintf("%d", resp.OrderID),
 		Symbol:    resp.Symbol,
-		Price:     parseFloat(resp.Price),
-		Quantity:  parseFloat(resp.OrigQuantity), // переконайтеся, що у вас правильне поле для кількості
-		Side:      OrderSide(resp.Side),          // використання правильного типу
-		Type:      OrderType(resp.Type),          // використання правильного типу
-		Status:    OrderStatus(resp.Status),      // використання правильного типу
+		Price:     price,
+		Quantity:  qty,
+		Side:      OrderSide(resp.Side),
+		Type:      OrderType(resp.Type),
+		Status:    OrderStatus(resp.Status),
 		CreatedAt: time.Now(),
 	}, nil
 }

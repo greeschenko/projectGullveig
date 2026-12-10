@@ -43,6 +43,27 @@ func TestManagerEvaluateDrawdownShiftCooldown(t *testing.T) {
 	}
 }
 
+func TestManagerCustomCooldownZeroAllowsShift(t *testing.T) {
+	c := NewChecker(20, 3, 3.0, 100, 0.01)
+	m := NewManagerWithCooldown(c, time.Minute, 0)
+
+	m.RecordShift()
+	// zero cooldown means a shift is always allowed
+	if action := m.Evaluate(50, 100, 2000, 2000); action != ActionShift {
+		t.Errorf("Expected ActionShift with zero cooldown, got %v", action)
+	}
+}
+
+func TestManagerCustomCooldownLongBlocksShift(t *testing.T) {
+	c := NewChecker(20, 3, 3.0, 100, 0.01)
+	m := NewManagerWithCooldown(c, time.Minute, time.Hour)
+
+	m.RecordShift()
+	if action := m.Evaluate(50, 100, 2000, 2000); action != ActionNone {
+		t.Errorf("Expected ActionNone with 1h cooldown, got %v", action)
+	}
+}
+
 func TestManagerEvaluateDrawdownPause(t *testing.T) {
 	c := NewChecker(20, 1, 3.0, 100, 0.01)
 	m := NewManager(c, time.Minute)

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"time"
 
 	"gopkg.in/yaml.v2"
 )
@@ -23,17 +24,73 @@ type Config struct {
 			Endpoint string `yaml:"endpoint"`
 		} `yaml:"testnet"`
 	} `yaml:"api"`
+	State struct {
+		OrdersFile string `yaml:"ordersFile"`
+		PnlFile    string `yaml:"pnlFile"`
+	} `yaml:"state"`
 	Trading struct {
-		Pair                    string  `yaml:"pair"`
-		PriceRange              float64 `yaml:"priceRange"`
-		GridSize                int     `yaml:"gridSize"`
-		TradeAmount             float64 `yaml:"tradeAmount"`
-		MaxLoss                 float64 `yaml:"maxLoss"`
-		MaxShifts               int     `yaml:"maxShifts"`
-		PauseDuration           string  `yaml:"pauseDuration"`
-		PriceChangeThreshold    float64 `yaml:"priceChangeThreshold"`
-		ShiftThresholdMultipler float64 `yaml:"shiftThresholdMultiplier"`
+		Pair                     string  `yaml:"pair"`
+		PriceRange               float64 `yaml:"priceRange"`
+		GridSize                 int     `yaml:"gridSize"`
+		TradeAmount              float64 `yaml:"tradeAmount"`
+		MaxLoss                  float64 `yaml:"maxLoss"`
+		MaxShifts                int     `yaml:"maxShifts"`
+		PauseDuration            string  `yaml:"pauseDuration"`
+		PriceChangeThreshold     float64 `yaml:"priceChangeThreshold"`
+		ShiftThresholdMultiplier float64 `yaml:"shiftThresholdMultiplier"`
+		TickInterval             string  `yaml:"tickInterval"`
+		MinShiftInterval         string  `yaml:"minShiftInterval"`
 	} `yaml:"trading"`
+}
+
+// Default filenames/intervals used when the config leaves them empty.
+const (
+	defaultOrdersFile       = "orders_state.json"
+	defaultPnlFile          = "pnl_state.json"
+	defaultTickInterval     = 15 * time.Second
+	defaultMinShiftInterval = 60 * time.Second
+)
+
+// OrdersStateFile returns the configured orders state path or the default.
+func (c *Config) OrdersStateFile() string {
+	if c.State.OrdersFile != "" {
+		return c.State.OrdersFile
+	}
+	return defaultOrdersFile
+}
+
+// PnlStateFile returns the configured PnL state path or the default.
+func (c *Config) PnlStateFile() string {
+	if c.State.PnlFile != "" {
+		return c.State.PnlFile
+	}
+	return defaultPnlFile
+}
+
+// Tick returns the polling interval, falling back to the default on parse error.
+func (c *Config) Tick() time.Duration {
+	return parseDurationOr(c.Trading.TickInterval, defaultTickInterval)
+}
+
+// MinShiftCooldown returns the minimum interval between shifts.
+func (c *Config) MinShiftCooldown() time.Duration {
+	return parseDurationOr(c.Trading.MinShiftInterval, defaultMinShiftInterval)
+}
+
+// PauseDurationParsed returns the parsed pause duration (default 15m).
+func (c *Config) PauseDurationParsed() time.Duration {
+	return parseDurationOr(c.Trading.PauseDuration, 15*time.Minute)
+}
+
+func parseDurationOr(s string, fallback time.Duration) time.Duration {
+	if s == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return fallback
+	}
+	return d
 }
 
 // LoadConfig loads configuration from a file

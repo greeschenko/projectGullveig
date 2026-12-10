@@ -9,24 +9,32 @@ const (
 	StatePaused
 )
 
-const minShiftInterval = 60 * time.Second
+const defaultMinShiftInterval = 60 * time.Second
 
 type Manager struct {
-	checker        *Checker
-	shiftCount     int
-	state          State
-	lastPausePrice float64
-	pauseStartTime time.Time
-	pauseDuration  time.Duration
-	lastShiftTime  time.Time
+	checker          *Checker
+	shiftCount       int
+	state            State
+	lastPausePrice   float64
+	pauseStartTime   time.Time
+	pauseDuration    time.Duration
+	lastShiftTime    time.Time
+	minShiftInterval time.Duration
 }
 
 func NewManager(checker *Checker, pauseDuration time.Duration) *Manager {
+	return NewManagerWithCooldown(checker, pauseDuration, defaultMinShiftInterval)
+}
+
+// NewManagerWithCooldown creates a manager with a configurable minimum interval
+// between grid shifts.
+func NewManagerWithCooldown(checker *Checker, pauseDuration, minShiftInterval time.Duration) *Manager {
 	return &Manager{
-		checker:       checker,
-		shiftCount:    0,
-		state:         StateNormal,
-		pauseDuration: pauseDuration,
+		checker:          checker,
+		shiftCount:       0,
+		state:            StateNormal,
+		pauseDuration:    pauseDuration,
+		minShiftInterval: minShiftInterval,
 	}
 }
 
@@ -63,7 +71,7 @@ func (m *Manager) Evaluate(currentProfit, maxProfit, currentPrice, lastGridCente
 	case StateNormal:
 		if m.checker.DrawdownExceeded(currentProfit, maxProfit) {
 			if m.checker.ShiftsRemaining(m.shiftCount) {
-				if time.Since(m.lastShiftTime) >= minShiftInterval {
+				if time.Since(m.lastShiftTime) >= m.minShiftInterval {
 					m.shiftCount++
 					return ActionShift
 				}

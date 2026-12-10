@@ -27,6 +27,8 @@ go.work.sum
 config.yaml
 config.yaml.exmlp
 gullveig
+gullveig-check
+gullveig-backtest
 bot.log
 *_state.json
 *.off

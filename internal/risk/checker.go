@@ -3,20 +3,20 @@ package risk
 import "math"
 
 type Checker struct {
-	MaxLoss                 float64
-	MaxShifts               int
-	ShiftThresholdMultipler float64
-	PriceRange              float64
-	PriceChangeThreshold    float64
+	MaxLoss                  float64
+	MaxShifts                int
+	ShiftThresholdMultiplier float64
+	PriceRange               float64
+	PriceChangeThreshold     float64
 }
 
 func NewChecker(maxLoss float64, maxShifts int, shiftThresholdMultiplier, priceRange, priceChangeThreshold float64) *Checker {
 	return &Checker{
-		MaxLoss:                 maxLoss,
-		MaxShifts:               maxShifts,
-		ShiftThresholdMultipler: shiftThresholdMultiplier,
-		PriceRange:              priceRange,
-		PriceChangeThreshold:    priceChangeThreshold,
+		MaxLoss:                  maxLoss,
+		MaxShifts:                maxShifts,
+		ShiftThresholdMultiplier: shiftThresholdMultiplier,
+		PriceRange:               priceRange,
+		PriceChangeThreshold:     priceChangeThreshold,
 	}
 }
 
@@ -34,7 +34,7 @@ func (c *Checker) ShiftsRemaining(shiftCount int) bool {
 
 func (c *Checker) ShouldShiftGrid(currentPrice, lastGridCenter float64) bool {
 	priceDiff := math.Abs(currentPrice - lastGridCenter)
-	threshold := c.ShiftThresholdMultipler * c.PriceRange
+	threshold := c.ShiftThresholdMultiplier * c.PriceRange
 	return priceDiff > threshold
 }
 

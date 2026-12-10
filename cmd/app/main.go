@@ -67,12 +67,9 @@ func main() {
 		"initialCapital", fmt.Sprintf("%.2f", initialCapital))
 
 	tradingCfg := cfg.Trading
-	pauseDuration, err := time.ParseDuration(tradingCfg.PauseDuration)
-	if err != nil {
-		pauseDuration = 15 * time.Minute
-	}
+	pauseDuration := cfg.PauseDurationParsed()
 
-	orderStore, err := order.NewStoreWithPersistence("orders_state.json")
+	orderStore, err := order.NewStoreWithPersistence(cfg.OrdersStateFile())
 	if err != nil {
 		log.Warn("Could not load persisted orders", "error", err)
 	}
@@ -101,12 +98,12 @@ func main() {
 	checker := risk.NewChecker(
 		tradingCfg.MaxLoss,
 		tradingCfg.MaxShifts,
-		tradingCfg.ShiftThresholdMultipler,
+		tradingCfg.ShiftThresholdMultiplier,
 		tradingCfg.PriceRange,
 		tradingCfg.PriceChangeThreshold,
 	)
-	riskManager := risk.NewManager(checker, pauseDuration)
-	pnlTracker, err := pnl.NewTrackerWithPersistence("pnl_state.json")
+	riskManager := risk.NewManagerWithCooldown(checker, pauseDuration, cfg.MinShiftCooldown())
+	pnlTracker, err := pnl.NewTrackerWithPersistence(cfg.PnlStateFile())
 	if err != nil {
 		log.Warn("Could not load persisted PnL", "error", err)
 	}
@@ -148,7 +145,7 @@ func main() {
 		log.Warn("Initial sync failed", "error", err)
 	}
 
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(cfg.Tick())
 	defer ticker.Stop()
 
 	for {

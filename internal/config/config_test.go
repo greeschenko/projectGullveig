@@ -1,0 +1,79 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestConfigDefaults(t *testing.T) {
+	c := &Config{}
+	if got := c.OrdersStateFile(); got != "orders_state.json" {
+		t.Errorf("OrdersStateFile = %q, want default", got)
+	}
+	if got := c.PnlStateFile(); got != "pnl_state.json" {
+		t.Errorf("PnlStateFile = %q, want default", got)
+	}
+	if got := c.Tick(); got != 15*time.Second {
+		t.Errorf("Tick = %v, want 15s", got)
+	}
+	if got := c.MinShiftCooldown(); got != 60*time.Second {
+		t.Errorf("MinShiftCooldown = %v, want 60s", got)
+	}
+	if got := c.PauseDurationParsed(); got != 15*time.Minute {
+		t.Errorf("PauseDurationParsed = %v, want 15m", got)
+	}
+}
+
+func TestConfigOverrides(t *testing.T) {
+	c := &Config{}
+	c.State.OrdersFile = "o.json"
+	c.State.PnlFile = "p.json"
+	c.Trading.TickInterval = "5s"
+	c.Trading.MinShiftInterval = "120s"
+	c.Trading.PauseDuration = "30m"
+
+	if c.OrdersStateFile() != "o.json" {
+		t.Error("OrdersStateFile override not applied")
+	}
+	if c.PnlStateFile() != "p.json" {
+		t.Error("PnlStateFile override not applied")
+	}
+	if c.Tick() != 5*time.Second {
+		t.Error("Tick override not applied")
+	}
+	if c.MinShiftCooldown() != 120*time.Second {
+		t.Error("MinShiftCooldown override not applied")
+	}
+	if c.PauseDurationParsed() != 30*time.Minute {
+		t.Error("PauseDuration override not applied")
+	}
+}
+
+func TestConfigInvalidDurationFallsBack(t *testing.T) {
+	c := &Config{}
+	c.Trading.TickInterval = "not-a-duration"
+	if got := c.Tick(); got != 15*time.Second {
+		t.Errorf("Tick with invalid value = %v, want default 15s", got)
+	}
+}
+
+func TestLoadConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	data := []byte("mode: \"testnet\"\nlogFile: \"x.log\"\nlogFormat: \"json\"\ntrading:\n  pair: \"ETHUSDT\"\n  tickInterval: \"10s\"\n")
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if c.Mode != "testnet" || c.LogFile != "x.log" || c.LogFormat != "json" {
+		t.Errorf("unexpected config: %+v", c)
+	}
+	if c.Trading.Pair != "ETHUSDT" || c.Tick() != 10*time.Second {
+		t.Errorf("unexpected trading config: %+v", c.Trading)
+	}
+}

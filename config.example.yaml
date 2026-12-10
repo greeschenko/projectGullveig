@@ -12,6 +12,11 @@ api:
     secret: "YOUR_TESTNET_SECRET_KEY"
     endpoint: "https://testnet.binance.vision"
 
+# Optional state file paths (defaults shown)
+state:
+  ordersFile: "orders_state.json"
+  pnlFile: "pnl_state.json"
+
 trading:
   pair: "ETHUSDT"
   priceRange: 600
@@ -22,3 +27,5 @@ trading:
   pauseDuration: "15m"
   priceChangeThreshold: 0.003
   shiftThresholdMultiplier: 3.0
+  tickInterval: "15s"         # polling cadence
+  minShiftInterval: "60s"     # minimum time between grid shifts

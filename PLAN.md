@@ -50,17 +50,17 @@ Grid-бот для Binance (Go 1.24). ~1800 LOC, 43 тести, 10MB бінар�
 
 ## Пріоритет 5 — Цінність для портфоліо (P5)
 
-- [ ] **P5.1** Backtest-режим: прогін стратегії на історичних klines
-- [ ] **P5.2** Метрики: win rate, avg profit/cycle, realized vs unrealized, Sharpe
-- [ ] **P5.3** CI GitHub Actions: `go vet` + `go test` + `gofmt` check
-- [ ] **P5.4** Інтеграційний тест головного циклу на mock-клієнті
-- [ ] **P5.5** Config: винести хардкод (файли стану, 15s тік, 60s cooldown) в yaml
+- [x] **P5.1** Backtest-режим: прогін стратегії на історичних klines
+- [x] **P5.2** Метрики: win rate, avg profit/cycle, realized vs unrealized, Sharpe
+- [x] **P5.3** CI GitHub Actions: `go vet` + `go test` + `gofmt` check
+- [x] **P5.4** Інтеграційний тест головного циклу на mock-клієнті
+- [x] **P5.5** Config: винести хардкод (файли стану, 15s тік, 60s cooldown) в yaml
 
 ## Пріоритет 6 — Дрібниці (P6)
 
-- [ ] **P6.1** Виправити друкарську помилку `ShiftThresholdMultipler` → `Multiplier`
-- [ ] **P6.2** `parseFloat`: повертати помилку замість `-1`
-- [ ] **P6.3** README: додати розділ архітектури + діаграму
+- [x] **P6.1** Виправити друкарську помилку `ShiftThresholdMultipler` → `Multiplier`
+- [x] **P6.2** `parseFloat`: повертати помилку замість `-1`
+- [x] **P6.3** README: додати розділ архітектури + діаграму
 
 ---
 
