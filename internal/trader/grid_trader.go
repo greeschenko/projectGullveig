@@ -16,6 +16,7 @@ type GridTrader struct {
 	config       *config.Config
 	startTime    time.Time
 	orderManager *order.Manager
+	filters      exchange.SymbolFilters
 }
 
 func NewGridTrader(client exchange.Client, logger *logger.Logger, cfg *config.Config, orderManager *order.Manager) *GridTrader {
@@ -43,6 +44,13 @@ func (g *GridTrader) Start(ctx context.Context) error {
 	}
 	startPrice := ticker.Price
 
+	// Завантажуємо фільтри біржі (tick/step/minNotional) для коректного округлення.
+	if filters, err := g.client.GetSymbolFilters(ctx, pair); err != nil {
+		g.logger.Warn("Failed to load symbol filters, placing unrounded orders", "error", err)
+	} else {
+		g.filters = *filters
+	}
+
 	g.logger.Info("Starting Grid Trader", "pair", pair, "startPrice", startPrice, "priceRange", priceRange, "gridSize", gridSize)
 
 	levels := GenerateGridLevels(startPrice, priceRange, gridSize)
@@ -64,7 +72,18 @@ func (g *GridTrader) Start(ctx context.Context) error {
 func (g *GridTrader) placeOrder(ctx context.Context, level GridLevel) error {
 	tradingCfg := g.config.Trading
 	pair := tradingCfg.Pair
-	amount := tradingCfg.TradeAmount
+
+	price := g.filters.RoundPrice(level.Price)
+	quantity := g.filters.RoundQuantity(tradingCfg.TradeAmount)
+
+	if quantity <= 0 {
+		g.logger.Warn("Skipping order: quantity rounds to zero", "levelPrice", level.Price, "amount", tradingCfg.TradeAmount)
+		return nil
+	}
+	if !g.filters.NotionalOK(price, quantity) {
+		g.logger.Warn("Skipping order: below minimum notional", "price", price, "quantity", quantity, "minNotional", g.filters.MinNotional)
+		return nil
+	}
 
 	side := exchange.OrderSideBuy
 	if level.Direction == string(exchange.OrderSideSell) {
@@ -75,8 +94,8 @@ func (g *GridTrader) placeOrder(ctx context.Context, level GridLevel) error {
 		Symbol:   pair,
 		Side:     side,
 		Type:     exchange.OrderTypeLimit,
-		Price:    level.Price,
-		Quantity: amount,
+		Price:    price,
+		Quantity: quantity,
 	}
 
 	createdOrder, err := g.client.PlaceOrder(ctx, order)

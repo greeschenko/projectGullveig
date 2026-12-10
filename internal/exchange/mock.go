@@ -76,6 +76,11 @@ func (m *MockClient) SetTickerError(err error) {
 	m.tickerErr = err
 }
 
+// GetSymbolFilters returns simple default filters suitable for tests.
+func (m *MockClient) GetSymbolFilters(_ context.Context, _ string) (*SymbolFilters, error) {
+	return &SymbolFilters{TickSize: 0.01, StepSize: 0.001, MinNotional: 5}, nil
+}
+
 func (m *MockClient) PlaceOrder(_ context.Context, order Order) (*Order, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

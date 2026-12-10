@@ -71,8 +71,8 @@ func (b *BinanceClient) PlaceOrder(ctx context.Context, order Order) (*Order, er
 		Symbol(order.Symbol).
 		Side(binance.SideType(order.Side)).
 		Type(binance.OrderType(order.Type)).
-		Quantity(fmt.Sprintf("%f", order.Quantity)).
-		Price(fmt.Sprintf("%f", order.Price)).
+		Quantity(strconv.FormatFloat(order.Quantity, 'f', -1, 64)).
+		Price(strconv.FormatFloat(order.Price, 'f', -1, 64)).
 		TimeInForce(binance.TimeInForceTypeGTC).
 		Do(ctx)
 	if err != nil {
@@ -144,6 +144,46 @@ func (b *BinanceClient) GetAccount(ctx context.Context) (map[string]*Balance, er
 		}
 	}
 	return balances, nil
+}
+
+// GetSymbolFilters завантажує торгові фільтри (tick/step/minNotional) для символу.
+func (b *BinanceClient) GetSymbolFilters(ctx context.Context, symbol string) (*SymbolFilters, error) {
+	info, err := b.client.NewExchangeInfoService().Symbol(symbol).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(info.Symbols) == 0 {
+		return nil, fmt.Errorf("no exchange info for symbol %s", symbol)
+	}
+
+	f := &SymbolFilters{}
+	for _, filter := range info.Symbols[0].Filters {
+		filterType, _ := filter["filterType"].(string)
+		switch filterType {
+		case "PRICE_FILTER":
+			f.TickSize = filterFloat(filter["tickSize"])
+		case "LOT_SIZE":
+			f.StepSize = filterFloat(filter["stepSize"])
+			f.MinQty = filterFloat(filter["minQty"])
+			f.MaxQty = filterFloat(filter["maxQty"])
+		case "MIN_NOTIONAL", "NOTIONAL":
+			f.MinNotional = filterFloat(filter["minNotional"])
+		}
+	}
+	return f, nil
+}
+
+// filterFloat конвертує значення фільтра exchangeInfo (рядок) у float64.
+func filterFloat(v interface{}) float64 {
+	s, ok := v.(string)
+	if !ok {
+		return 0
+	}
+	res, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0
+	}
+	return res
 }
 
 // GetBalance повертає баланс по активу

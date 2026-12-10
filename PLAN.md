@@ -43,10 +43,10 @@ Grid-бот для Binance (Go 1.24). ~1800 LOC, 43 тести, 10MB бінар�
 
 ## Пріоритет 4 — Коректність для live (P4, якщо ціль live)
 
-- [ ] **P4.1** Завантажити `exchangeInfo`: `tickSize` / `stepSize` / `minNotional` / `LOT_SIZE`
-- [ ] **P4.2** Округлення ціни/кількості за фільтрами перед `PlaceOrder`
-- [ ] **P4.3** Перейти на `decimal` для грошей (`shopspring/decimal` уже в `go.mod`)
-- [ ] **P4.4** Тести округлення на реальних фільтрах ETHUSDT/BTCUSDT
+- [x] **P4.1** Завантажити `exchangeInfo`: `tickSize` / `stepSize` / `minNotional` / `LOT_SIZE`
+- [x] **P4.2** Округлення ціни/кількості за фільтрами перед `PlaceOrder`
+- [x] **P4.3** Прагматично: округлення за step + `FormatFloat(-1)` для точного представлення. Повна міграція на `shopspring/decimal` відкладена (ризик великого рефактору)
+- [x] **P4.4** Тести округлення на реальних фільтрах ETHUSDT/BTCUSDT
 
 ## Пріоритет 5 — Цінність для портфоліо (P5)
 
