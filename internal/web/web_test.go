@@ -210,3 +210,15 @@ func TestWebSocketStreamsEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestAssetsServed(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/assets/htmx.min.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("asset status = %d", resp.StatusCode)
+	}
+}

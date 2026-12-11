@@ -331,3 +331,28 @@ func TestAuditOnActions(t *testing.T) {
 		t.Error("stop should be audited")
 	}
 }
+
+func TestStartWithProvidedIDAndSeqBump(t *testing.T) {
+	m := newMgr(1000, 10)
+	r := req("ETHUSDT", 100, 0)
+	r.ID = "bot-5"
+	id, err := m.Start(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "bot-5" {
+		t.Fatalf("id = %q, want bot-5", id)
+	}
+	if _, ok := m.Get("bot-5"); !ok {
+		t.Fatal("restored bot not tracked")
+	}
+
+	// next auto id must be above the restored one
+	id2, err := m.Start(context.Background(), req("BTCUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id2 != "bot-6" {
+		t.Fatalf("next id = %q, want bot-6", id2)
+	}
+}

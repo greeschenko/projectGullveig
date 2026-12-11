@@ -235,3 +235,10 @@ backtest, коли зупиняти).
 - [ ] per-bot equity-графік у панелі (окрім бюджету)
 - [ ] повний equity/drawdown автобрейкер (зараз kill switch ручний)
 
+### Тестування (розширено)
+- [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест
+- [x] fake-Binance (httptest): GetTicker/Filters/Klines/Account/OpenOrders/Place/GetOrder
+- [x] MCP in-process тест (`tools/list` = 11 інструментів + виклики report_decision/start_bot/list_bots)
+- [x] Playwright e2e (завантаження дашборду, старт бота через HTMX, emergency stop); htmx/uPlot вендорено в `embed`
+- [x] покриття ≈ 61.3%, 192 тести; CI: `go test -race` + окремий Playwright job
+

@@ -31,10 +31,17 @@ vet:
 fmt:
 	gofmt -l .
 
+cover:
+	go test ./... -coverprofile=coverage.out
+	go tool cover -func=coverage.out | tail -1
+
+e2e:
+	cd e2e && npx playwright test
+
 fresh: clean
 	rm -f orders_state.json pnl_state.json
 
 clean:
 	rm -f gullveig gullveig-check gullveig-backtest gullveigd gullveig-mcp orders_state.json pnl_state.json bot.log
 
-.PHONY: build gullveigd mcp run daemon check backtest test lint vet fmt clean fresh
+.PHONY: build gullveigd mcp run daemon check backtest test lint vet fmt cover e2e clean fresh

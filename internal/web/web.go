@@ -3,6 +3,7 @@ package web
 import (
 	"embed"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"time"
@@ -13,6 +14,9 @@ import (
 
 //go:embed templates/*.html
 var templatesFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
 
 // Server serves the dashboard and the WebSocket event stream.
 type Server struct {
@@ -36,6 +40,9 @@ func (s *Server) Hub() *Hub { return s.hub }
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", s.handleDashboard)
 	mux.HandleFunc("GET /ws", s.hub.ServeWS)
+	if sub, err := fs.Sub(staticFS, "static"); err == nil {
+		mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(sub))))
+	}
 	mux.HandleFunc("GET /ui/bots", s.handleUIBots)
 	mux.HandleFunc("POST /ui/bots", s.handleUIStart)
 	mux.HandleFunc("DELETE /ui/bots/{id}", s.handleUIStop)

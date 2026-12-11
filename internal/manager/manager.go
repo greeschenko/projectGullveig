@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +42,7 @@ type StrategyFactory func(name string, broker strategy.Broker) (strategy.Strateg
 
 // StartRequest describes a request to start a bot.
 type StartRequest struct {
+	ID          string // optional; if set, used as-is (for restore)
 	Symbol      string
 	Strategy    string
 	Params      map[string]any
@@ -192,8 +195,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		return "", err
 	}
 
-	m.seq++
-	id := fmt.Sprintf("bot-%d", m.seq)
+	var id string
+	if req.ID != "" {
+		id = req.ID
+		m.bumpSeq(id)
+	} else {
+		m.seq++
+		id = fmt.Sprintf("bot-%d", m.seq)
+	}
 	ledger := wallet.New(req.BudgetQuote, req.BudgetBase, req.StartPrice)
 	market := m.marketFactory(req.Symbol)
 	bot := core.New(id, strat, ledger, req.Interval, market)
@@ -336,6 +345,17 @@ func (m *Manager) persistSink() Persistence {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.persist
+}
+
+// bumpSeq keeps new auto-generated ids above any restored id. Caller holds mu.
+func (m *Manager) bumpSeq(id string) {
+	const prefix = "bot-"
+	if !strings.HasPrefix(id, prefix) {
+		return
+	}
+	if n, err := strconv.Atoi(strings.TrimPrefix(id, prefix)); err == nil && n > m.seq {
+		m.seq = n
+	}
 }
 
 // syncOnce performs a single fill/cancel routing pass over all bots.

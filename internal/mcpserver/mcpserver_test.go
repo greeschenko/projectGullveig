@@ -1,0 +1,166 @@
+package mcpserver
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/core"
+	"greeschenko/projectGullveig/internal/events"
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/mcpbridge"
+	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/wallet"
+)
+
+type noopBroker struct{}
+
+func (noopBroker) PlaceLimit(context.Context, exchange.OrderSide, float64, float64) (string, error) {
+	return "noop", nil
+}
+func (noopBroker) Cancel(context.Context, string) error { return nil }
+func (noopBroker) Filters() exchange.SymbolFilters      { return exchange.SymbolFilters{} }
+
+type testStrategy struct{}
+
+func (testStrategy) Name() string { return "test" }
+func (testStrategy) Init(context.Context, strategy.Market, map[string]any, *wallet.Ledger) error {
+	return nil
+}
+func (testStrategy) OnTick(context.Context, strategy.Market) error { return nil }
+func (testStrategy) OnFill(context.Context, strategy.Fill) error   { return nil }
+func (testStrategy) State() any                                    { return nil }
+
+func newDaemon(t *testing.T) *mcpbridge.Client {
+	t.Helper()
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return testStrategy{}, nil },
+	)
+	srv := api.New(mgr, nil)
+	srv.SetBus(events.NewBus(10))
+	srv.SetSymbols([]string{"ETHUSDT"})
+	srv.SetKlines(func(context.Context, string, string, int) ([]exchange.Kline, error) {
+		return []exchange.Kline{
+			{High: 110, Low: 90, Close: 100},
+			{High: 112, Low: 98, Close: 105},
+			{High: 115, Low: 100, Close: 110},
+		}, nil
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return mcpbridge.New(ts.URL)
+}
+
+func newClient(t *testing.T, cl *mcpbridge.Client) *mcpclient.Client {
+	t.Helper()
+	ic, err := mcpclient.NewInProcessClient(New(cl))
+	if err != nil {
+		t.Fatalf("NewInProcessClient: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ic.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	init := mcp.InitializeRequest{}
+	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	init.Params.ClientInfo = mcp.Implementation{Name: "test", Version: "1.0.0"}
+	if _, err := ic.Initialize(ctx, init); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	t.Cleanup(func() { _ = ic.Close() })
+	return ic
+}
+
+func TestMCPToolsListed(t *testing.T) {
+	cl := newDaemon(t)
+	ic := newClient(t, cl)
+	ctx := context.Background()
+
+	res, err := ic.ListTools(ctx, mcp.ListToolsRequest{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	want := []string{
+		"start_bot", "stop_bot", "list_bots", "get_bot_status", "get_budget",
+		"emergency_stop", "report_decision", "list_symbols", "get_market_stats",
+		"get_klines", "backtest_grid",
+	}
+	names := map[string]bool{}
+	for _, tool := range res.Tools {
+		names[tool.Name] = true
+	}
+	for _, w := range want {
+		if !names[w] {
+			t.Errorf("missing tool %q", w)
+		}
+	}
+}
+
+func TestMCPToolCalls(t *testing.T) {
+	cl := newDaemon(t)
+	ic := newClient(t, cl)
+	ctx := context.Background()
+
+	// report_decision
+	r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{
+		Name:      "report_decision",
+		Arguments: map[string]any{"summary": "hello", "action": "none"},
+	}})
+	if err != nil {
+		t.Fatalf("report_decision: %v", err)
+	}
+	if len(r.Content) == 0 {
+		t.Fatal("report_decision returned no content")
+	}
+
+	// start_bot
+	r, err = ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{
+		Name: "start_bot",
+		Arguments: map[string]any{
+			"symbol": "ETHUSDT", "strategy": "test",
+			"budgetQuote": 100.0, "startPrice": 2000.0, "intervalSeconds": 3600.0,
+		},
+	}})
+	if err != nil {
+		t.Fatalf("start_bot: %v", err)
+	}
+	if len(r.Content) == 0 {
+		t.Fatal("start_bot returned no content")
+	}
+
+	// list_bots -> should include ETHUSDT
+	r, err = ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "list_bots"}})
+	if err != nil {
+		t.Fatalf("list_bots: %v", err)
+	}
+	if len(r.Content) == 0 {
+		t.Fatal("list_bots returned no content")
+	}
+	if txt := contentText(r.Content); !strings.Contains(txt, "ETHUSDT") {
+		t.Fatalf("list_bots content missing symbol: %s", txt)
+	}
+}
+
+func contentText(cs []mcp.Content) string {
+	var b strings.Builder
+	for _, c := range cs {
+		if tc, ok := c.(mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
