@@ -240,16 +240,17 @@ backtest, коли зупиняти).
 - [x] дашборд: net worth / realized / unrealized
 - [x] ендпоінт `GET /bots/{id}/equity` (дані з SQLite `equity`)
 - [x] персистентність лімітів: таблиця `settings` (daemon load/save, API PUT зберігає)
+- [x] dry-run режим (`-dry-run` + `DryRunBroker`, без реальних ордерів); CI крок coverage (інформативний)
 
 ### Ще не зроблено (відкладено)
 - [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
 - [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
 - [ ] per-bot equity-графік у UI (дані-ендпоінт готовий; залишилась візуалізація)
 - [ ] UI-екрани: bot detail, markets, settings-form, backtest
-- [ ] dry-run режим; явний live-confirmation handshake
+- [ ] явний live-confirmation handshake
 - [ ] `/api/*` prefix (зараз кореневі роути)
 - [ ] спред у аналітиці (немає orderbook → rangePct як проксі)
-- [ ] coverage gate, соак-прогін, глибший Playwright
+- [ ] твердий coverage-gate (поріг), соак-прогін, глибший Playwright
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест

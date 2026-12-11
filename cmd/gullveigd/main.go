@@ -57,6 +57,7 @@ func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	allowLive := flag.Bool("allow-live", false, "allow live trading (required when mode=live)")
 	apiToken := flag.String("token", "", "optional bearer token required for API/UI/WS")
+	dryRun := flag.Bool("dry-run", false, "simulate orders without sending them to the exchange")
 	flag.Parse()
 
 	cfg, err := config.LoadConfig("config.yaml")
@@ -101,7 +102,12 @@ func main() {
 	cancelOrphanOrders(ctx, client, cfg.TradableSymbols(), log)
 
 	strategies := exec.Strategies()
-	brokerFactory := func(symbol string) strategy.Broker { return exec.NewExchangeBroker(client, symbol) }
+	brokerFactory := func(symbol string) strategy.Broker {
+		if *dryRun {
+			return exec.NewDryRunBroker()
+		}
+		return exec.NewExchangeBroker(client, symbol)
+	}
 	marketFactory := func(symbol string) core.MarketFunc { return exec.TickerMarket(client, symbol) }
 	strategyFactory := func(name string, broker strategy.Broker) (strategy.Strategy, error) {
 		newFn, ok := strategies[name]

@@ -125,3 +125,20 @@ func TestExchangeBrokerCancelRemovesTracking(t *testing.T) {
 		t.Fatalf("cancelled order should not emit events, got %d", len(events))
 	}
 }
+
+func TestDryRunBroker(t *testing.T) {
+	b := NewDryRunBroker()
+	if b.Filters().TickSize <= 0 {
+		t.Fatal("expected filters")
+	}
+	id, err := b.PlaceLimit(context.Background(), exchange.OrderSideBuy, 100, 0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == "" {
+		t.Fatal("expected id")
+	}
+	if err := b.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+}

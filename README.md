@@ -109,6 +109,10 @@ make gullveigd
 ./gullveigd -addr :8080        # dashboard: http://localhost:8080/
 ```
 
+Flags: `-addr` (listen address), `-token` (optional bearer token for API/UI/WS),
+`-dry-run` (simulate orders, no exchange calls), `-allow-live` (required for
+`mode: live`).
+
 `gullveig-mcp` is a stdio MCP server that bridges an MCP client (e.g. the
 OpenCode agent) to the daemon:
 
