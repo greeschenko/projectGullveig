@@ -203,3 +203,71 @@ func TestKillSwitchAPI(t *testing.T) {
 		t.Fatalf("start after resume should succeed, got %d", resp.StatusCode)
 	}
 }
+
+func TestMarketAndBacktest(t *testing.T) {
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	srv := New(mgr, nil)
+	srv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
+	srv.SetKlines(func(context.Context, string, string, int) ([]exchange.Kline, error) {
+		return []exchange.Kline{
+			{High: 110, Low: 90, Close: 100, Volume: 1},
+			{High: 112, Low: 98, Close: 105, Volume: 1},
+			{High: 115, Low: 100, Close: 110, Volume: 1},
+		}, nil
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, out := doJSON(t, http.MethodGet, ts.URL+"/symbols", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("symbols status = %d", resp.StatusCode)
+	}
+	if syms, _ := out["symbols"].([]any); len(syms) != 2 {
+		t.Fatalf("expected 2 symbols, got %v", out["symbols"])
+	}
+
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/market/stats?symbol=ETHUSDT", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stats status = %d body=%v", resp.StatusCode, out)
+	}
+	if out["bars"].(float64) != 3 {
+		t.Fatalf("bars = %v, want 3", out["bars"])
+	}
+	if out["lastPrice"].(float64) != 110 {
+		t.Fatalf("lastPrice = %v, want 110", out["lastPrice"])
+	}
+
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/klines?symbol=ETHUSDT&limit=2", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("klines status = %d", resp.StatusCode)
+	}
+	if ks, _ := out["klines"].([]any); len(ks) != 3 { // mock ignores limit; returns 3
+		t.Fatalf("klines len = %d", len(ks))
+	}
+
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/backtest", map[string]any{
+		"symbol": "ETHUSDT", "priceRange": 40.0, "gridSize": 4.0, "tradeAmount": 0.01,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("backtest status = %d body=%v", resp.StatusCode, out)
+	}
+	if _, ok := out["RoundTrips"]; !ok {
+		t.Fatalf("backtest result missing RoundTrips: %v", out)
+	}
+}
+
+func TestMarketStatsNoSource(t *testing.T) {
+	ts, _ := testServer(t, 1000, 10)
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/market/stats?symbol=ETHUSDT", nil)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 without klines source, got %d", resp.StatusCode)
+	}
+}

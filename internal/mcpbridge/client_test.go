@@ -47,6 +47,14 @@ func newDaemon(t *testing.T) (*Client, *events.Bus, *manager.Manager) {
 	bus := events.NewBus(20)
 	srv := api.New(mgr, nil)
 	srv.SetBus(bus)
+	srv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
+	srv.SetKlines(func(context.Context, string, string, int) ([]exchange.Kline, error) {
+		return []exchange.Kline{
+			{High: 110, Low: 90, Close: 100, Volume: 1},
+			{High: 112, Low: 98, Close: 105, Volume: 1},
+			{High: 115, Low: 100, Close: 110, Volume: 1},
+		}, nil
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return New(ts.URL), bus, mgr
@@ -151,5 +159,47 @@ func TestStartBotError(t *testing.T) {
 	_, err := c.StartBot(context.Background(), StartBotParams{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 99999, StartPrice: 2000})
 	if err == nil {
 		t.Fatal("expected error for over-budget start")
+	}
+}
+
+func TestSymbolsAndMarket(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	ctx := context.Background()
+
+	syms, err := c.Symbols(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(syms) != 2 {
+		t.Fatalf("symbols = %v", syms)
+	}
+
+	stats, err := c.MarketStats(ctx, "ETHUSDT", "1h", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Bars != 3 || stats.LastPrice != 110 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+
+	ks, err := c.Klines(ctx, "ETHUSDT", "1h", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ks) != 3 {
+		t.Fatalf("klines len = %d", len(ks))
+	}
+}
+
+func TestBacktest(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	res, err := c.Backtest(context.Background(), BacktestParams{
+		Symbol: "ETHUSDT", PriceRange: 40, GridSize: 4, TradeAmount: 0.01,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FinalEquity == 0 && res.RoundTrips == 0 {
+		// flat-ish series may or may not trade; just ensure it decodes
 	}
 }

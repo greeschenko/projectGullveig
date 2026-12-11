@@ -2,6 +2,9 @@ mode: "testnet"  # Options: "live" or "testnet"
 logFile: "bot.log"
 logFormat: "text"  # "text" or "json"
 
+# Symbols available to the agent for analysis/trading (defaults to trading.pair)
+symbols: ["ETHUSDT", "BTCUSDT"]
+
 api:
   live:
     key: "YOUR_LIVE_API_KEY"

@@ -1,0 +1,121 @@
+package market
+
+import (
+	"math"
+
+	"greeschenko/projectGullveig/internal/exchange"
+)
+
+// Stats summarizes a symbol's recent market behavior.
+type Stats struct {
+	Symbol     string  `json:"symbol"`
+	LastPrice  float64 `json:"lastPrice"`
+	Volatility float64 `json:"volatility"` // stdev of simple returns
+	ATR        float64 `json:"atr"`        // average true range
+	TrendPct   float64 `json:"trendPct"`   // (last-first)/first * 100
+	RangePct   float64 `json:"rangePct"`   // (maxHigh-minLow)/lastClose * 100
+	Volume     float64 `json:"volume"`     // summed base volume
+	Bars       int     `json:"bars"`
+}
+
+// Summarize computes Stats from a kline series.
+func Summarize(symbol string, klines []exchange.Kline) Stats {
+	s := Stats{Symbol: symbol, Bars: len(klines)}
+	if len(klines) == 0 {
+		return s
+	}
+	closes := make([]float64, len(klines))
+	for i, k := range klines {
+		closes[i] = k.Close
+		s.Volume += k.Volume
+	}
+	s.LastPrice = closes[len(closes)-1]
+	s.Volatility = Volatility(closes)
+	s.ATR = ATR(klines, 14)
+	s.TrendPct = TrendPct(closes)
+	s.RangePct = RangePct(klines)
+	return s
+}
+
+// Volatility is the population standard deviation of simple returns.
+func Volatility(closes []float64) float64 {
+	if len(closes) < 2 {
+		return 0
+	}
+	returns := make([]float64, 0, len(closes)-1)
+	for i := 1; i < len(closes); i++ {
+		if closes[i-1] == 0 {
+			continue
+		}
+		returns = append(returns, (closes[i]-closes[i-1])/closes[i-1])
+	}
+	if len(returns) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, r := range returns {
+		sum += r
+	}
+	mean := sum / float64(len(returns))
+	var variance float64
+	for _, r := range returns {
+		d := r - mean
+		variance += d * d
+	}
+	variance /= float64(len(returns))
+	return math.Sqrt(variance)
+}
+
+// TrendPct is the percentage change from the first to the last close.
+func TrendPct(closes []float64) float64 {
+	if len(closes) < 2 || closes[0] == 0 {
+		return 0
+	}
+	return (closes[len(closes)-1] - closes[0]) / closes[0] * 100
+}
+
+// RangePct is the high-low range as a percentage of the last close.
+func RangePct(klines []exchange.Kline) float64 {
+	if len(klines) == 0 {
+		return 0
+	}
+	maxHigh, minLow := klines[0].High, klines[0].Low
+	for _, k := range klines {
+		if k.High > maxHigh {
+			maxHigh = k.High
+		}
+		if k.Low < minLow {
+			minLow = k.Low
+		}
+	}
+	last := klines[len(klines)-1].Close
+	if last == 0 {
+		return 0
+	}
+	return (maxHigh - minLow) / last * 100
+}
+
+// ATR computes the average true range over the last `period` bars. A period
+// <= 0 uses all available bars.
+func ATR(klines []exchange.Kline, period int) float64 {
+	if len(klines) < 2 {
+		return 0
+	}
+	trs := make([]float64, 0, len(klines)-1)
+	for i := 1; i < len(klines); i++ {
+		h, l, prevClose := klines[i].High, klines[i].Low, klines[i-1].Close
+		tr := math.Max(h-l, math.Max(math.Abs(h-prevClose), math.Abs(l-prevClose)))
+		trs = append(trs, tr)
+	}
+	if len(trs) == 0 {
+		return 0
+	}
+	if period <= 0 || period > len(trs) {
+		period = len(trs)
+	}
+	var sum float64
+	for _, tr := range trs[len(trs)-period:] {
+		sum += tr
+	}
+	return sum / float64(period)
+}

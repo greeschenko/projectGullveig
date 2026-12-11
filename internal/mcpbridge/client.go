@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -181,4 +182,126 @@ func (c *Client) ReportDecision(ctx context.Context, summary, rationale, action 
 		return apiError(status, data)
 	}
 	return nil
+}
+
+// Market analytics.
+
+type MarketStats struct {
+	Symbol     string  `json:"symbol"`
+	LastPrice  float64 `json:"lastPrice"`
+	Volatility float64 `json:"volatility"`
+	ATR        float64 `json:"atr"`
+	TrendPct   float64 `json:"trendPct"`
+	RangePct   float64 `json:"rangePct"`
+	Volume     float64 `json:"volume"`
+	Bars       int     `json:"bars"`
+}
+
+type Kline struct {
+	OpenTime time.Time `json:"OpenTime"`
+	Open     float64   `json:"Open"`
+	High     float64   `json:"High"`
+	Low      float64   `json:"Low"`
+	Close    float64   `json:"Close"`
+	Volume   float64   `json:"Volume"`
+}
+
+type BacktestParams struct {
+	Symbol      string  `json:"symbol"`
+	Interval    string  `json:"interval,omitempty"`
+	Limit       int     `json:"limit,omitempty"`
+	PriceRange  float64 `json:"priceRange"`
+	GridSize    int     `json:"gridSize"`
+	TradeAmount float64 `json:"tradeAmount"`
+	Fee         float64 `json:"fee,omitempty"`
+}
+
+type BacktestResult struct {
+	RoundTrips  int
+	Wins        int
+	WinRate     float64
+	RealizedPnL float64
+	AvgPerTrip  float64
+	MaxDrawdown float64
+	FinalEquity float64
+}
+
+func (c *Client) Symbols(ctx context.Context) ([]string, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/symbols", nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out struct {
+		Symbols []string `json:"symbols"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out.Symbols, nil
+}
+
+func (c *Client) MarketStats(ctx context.Context, symbol, interval string, limit int) (MarketStats, error) {
+	q := url.Values{}
+	q.Set("symbol", symbol)
+	if interval != "" {
+		q.Set("interval", interval)
+	}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	status, data, err := c.do(ctx, http.MethodGet, "/market/stats?"+q.Encode(), nil)
+	if err != nil {
+		return MarketStats{}, err
+	}
+	if status != http.StatusOK {
+		return MarketStats{}, apiError(status, data)
+	}
+	var out MarketStats
+	if err := json.Unmarshal(data, &out); err != nil {
+		return MarketStats{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) Klines(ctx context.Context, symbol, interval string, limit int) ([]Kline, error) {
+	q := url.Values{}
+	q.Set("symbol", symbol)
+	if interval != "" {
+		q.Set("interval", interval)
+	}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	status, data, err := c.do(ctx, http.MethodGet, "/klines?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out struct {
+		Klines []Kline `json:"klines"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out.Klines, nil
+}
+
+func (c *Client) Backtest(ctx context.Context, p BacktestParams) (BacktestResult, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/backtest", p)
+	if err != nil {
+		return BacktestResult{}, err
+	}
+	if status != http.StatusOK {
+		return BacktestResult{}, apiError(status, data)
+	}
+	var out BacktestResult
+	if err := json.Unmarshal(data, &out); err != nil {
+		return BacktestResult{}, err
+	}
+	return out, nil
 }

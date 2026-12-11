@@ -3,22 +3,34 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
+	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/events"
+	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/market"
 )
+
+var errNoKlines = errors.New("klines source not configured")
 
 // PriceFunc resolves a symbol's current price (used when a start request omits
 // startPrice). May be nil for tests that always provide startPrice.
 type PriceFunc func(ctx context.Context, symbol string) (float64, error)
 
+// KlinesFunc fetches historical candles.
+type KlinesFunc func(ctx context.Context, symbol, interval string, limit int) ([]exchange.Kline, error)
+
 // Server exposes the control plane over HTTP.
 type Server struct {
-	mgr   *manager.Manager
-	price PriceFunc
-	bus   *events.Bus
+	mgr     *manager.Manager
+	price   PriceFunc
+	bus     *events.Bus
+	klines  KlinesFunc
+	symbols []string
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -27,6 +39,12 @@ func New(mgr *manager.Manager, price PriceFunc) *Server {
 
 // SetBus attaches an event bus for live updates.
 func (s *Server) SetBus(bus *events.Bus) { s.bus = bus }
+
+// SetKlines attaches a candle source for analytics/backtests.
+func (s *Server) SetKlines(f KlinesFunc) { s.klines = f }
+
+// SetSymbols sets the tradable symbol whitelist.
+func (s *Server) SetSymbols(syms []string) { s.symbols = syms }
 
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
@@ -52,6 +70,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
 	mux.HandleFunc("POST /resume", s.handleResume)
 	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
+	mux.HandleFunc("GET /symbols", s.handleSymbols)
+	mux.HandleFunc("GET /market/stats", s.handleMarketStats)
+	mux.HandleFunc("GET /klines", s.handleKlines)
+	mux.HandleFunc("POST /backtest", s.handleBacktest)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -192,6 +214,110 @@ func (s *Server) handleAgentDecision(w http.ResponseWriter, r *http.Request) {
 		"action":    d.Action,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "recorded"})
+}
+
+func (s *Server) handleSymbols(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"symbols": s.symbols})
+}
+
+func (s *Server) handleMarketStats(w http.ResponseWriter, r *http.Request) {
+	symbol := r.URL.Query().Get("symbol")
+	if symbol == "" {
+		writeError(w, http.StatusBadRequest, "symbol is required")
+		return
+	}
+	ks, err := s.fetchKlines(r.Context(), symbol, queryDefault(r, "interval", "1h"), queryInt(r, "limit", 200))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, market.Summarize(symbol, ks))
+}
+
+func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
+	symbol := r.URL.Query().Get("symbol")
+	if symbol == "" {
+		writeError(w, http.StatusBadRequest, "symbol is required")
+		return
+	}
+	ks, err := s.fetchKlines(r.Context(), symbol, queryDefault(r, "interval", "1h"), queryInt(r, "limit", 200))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"klines": ks})
+}
+
+type backtestRequest struct {
+	Symbol      string  `json:"symbol"`
+	Interval    string  `json:"interval"`
+	Limit       int     `json:"limit"`
+	PriceRange  float64 `json:"priceRange"`
+	GridSize    int     `json:"gridSize"`
+	TradeAmount float64 `json:"tradeAmount"`
+	Fee         float64 `json:"fee"`
+}
+
+func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
+	var req backtestRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.Symbol == "" {
+		writeError(w, http.StatusBadRequest, "symbol is required")
+		return
+	}
+	interval := req.Interval
+	if interval == "" {
+		interval = "1h"
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	ks, err := s.fetchKlines(r.Context(), req.Symbol, interval, limit)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	closes := make([]float64, len(ks))
+	for i, k := range ks {
+		closes[i] = k.Close
+	}
+	res := backtest.Run(closes, backtest.Config{
+		PriceRange:  req.PriceRange,
+		GridSize:    req.GridSize,
+		TradeAmount: req.TradeAmount,
+		FeeRate:     req.Fee,
+	})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) fetchKlines(ctx context.Context, symbol, interval string, limit int) ([]exchange.Kline, error) {
+	if s.klines == nil {
+		return nil, errNoKlines
+	}
+	return s.klines(ctx, symbol, interval, limit)
+}
+
+func queryDefault(r *http.Request, key, def string) string {
+	if v := r.URL.Query().Get(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func queryInt(r *http.Request, key string, def int) int {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
 }
 
 type botView struct {

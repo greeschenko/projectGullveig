@@ -12,4 +12,5 @@ type Client interface {
 	GetOrder(context.Context, string, string) (*Order, error)
 	CancelOrder(context.Context, string, string) error
 	ListOpenOrders(ctx context.Context, symbol string) ([]*Order, error)
+	GetKlines(ctx context.Context, symbol, interval string, limit int) ([]Kline, error)
 }

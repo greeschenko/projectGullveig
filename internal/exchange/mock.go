@@ -15,6 +15,7 @@ type MockClient struct {
 	orderSeq       int64
 	placeOrderFail bool
 	tickerErr      error
+	klines         []Kline
 }
 
 func NewMockClient() *MockClient {
@@ -74,6 +75,39 @@ func (m *MockClient) SetTickerError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.tickerErr = err
+}
+
+// SetKlines sets the series returned by GetKlines (for tests).
+func (m *MockClient) SetKlines(klines []Kline) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.klines = klines
+}
+
+// GetKlines returns the configured series, or a flat synthetic one at the
+// current ticker price if none was set.
+func (m *MockClient) GetKlines(_ context.Context, _ string, _ string, limit int) ([]Kline, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.klines) > 0 {
+		out := make([]Kline, len(m.klines))
+		copy(out, m.klines)
+		if limit > 0 && len(out) > limit {
+			out = out[len(out)-limit:]
+		}
+		return out, nil
+	}
+	n := limit
+	if n <= 0 {
+		n = 100
+	}
+	base := m.ticker.Price
+	now := time.Now()
+	out := make([]Kline, n)
+	for i := 0; i < n; i++ {
+		out[i] = Kline{OpenTime: now.Add(time.Duration(i-n) * time.Minute), Open: base, High: base, Low: base, Close: base, Volume: 1}
+	}
+	return out, nil
 }
 
 // GetSymbolFilters returns simple default filters suitable for tests.

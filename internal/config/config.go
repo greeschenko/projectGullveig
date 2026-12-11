@@ -34,6 +34,7 @@ type Config struct {
 		MaxPerBotBudget   float64 `yaml:"maxPerBotBudget"`
 		MaxTotalBudgetPct float64 `yaml:"maxTotalBudgetPct"`
 	} `yaml:"risk"`
+	Symbols []string `yaml:"symbols"`
 	Trading struct {
 		Pair                     string  `yaml:"pair"`
 		PriceRange               float64 `yaml:"priceRange"`
@@ -79,6 +80,15 @@ func (c *Config) DBFile() string {
 		return c.State.DBFile
 	}
 	return "gullveig.db"
+}
+
+// TradableSymbols returns the configured symbol whitelist, falling back to the
+// configured trading pair.
+func (c *Config) TradableSymbols() []string {
+	if len(c.Symbols) > 0 {
+		return c.Symbols
+	}
+	return []string{c.Trading.Pair}
 }
 
 // RiskSettings returns global risk limits with sane defaults:

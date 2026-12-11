@@ -89,3 +89,13 @@ type Balance struct {
 	Free   float64
 	Locked float64
 }
+
+// Kline — одна свічка (OHLCV).
+type Kline struct {
+	OpenTime time.Time
+	Open     float64
+	High     float64
+	Low      float64
+	Close    float64
+	Volume   float64
+}

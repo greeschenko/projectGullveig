@@ -224,7 +224,7 @@ backtest, коли зупиняти).
 - [x] `internal/web`: WebSocket hub (стрім JSON подій) + дашборд (server-rendered HTML, embed) + live-фід
 - [x] API публікує `bot.started`/`bot.stopped`/`risk.emergency_stop`; демон публікує `budget` кожні 5с
 - [x] uPlot-графік (reserved/available over time) + HTMX-фрагменти (`/ui/bots` start/stop, `/ui/emergency-stop`) з тестами
-- [ ] `market` analytics (vol/ATR/spread) + real-klines backtest
+- [x] `market` analytics (volatility/ATR/trend/range/volume) + real-klines backtest; exchange `GetKlines`; API `/symbols`, `/market/stats`, `/klines`, `/backtest`; MCP `list_symbols`, `get_market_stats`, `get_klines`, `backtest_grid`
 - [x] `gullveig-mcp` (stdio MCP bridge) + `report_decision` → `/agent/decision`; tools: start_bot, stop_bot, list_bots, get_bot_status, get_budget, emergency_stop, report_decision
 - [x] guardrails (maxBots/maxPerBot/maxTotalPct), kill switch (Halt/Resume/EmergencyStop + /resume + UI button), audit log (SQLite `audit` + manager hooks), live-gate (`--allow-live`)
 

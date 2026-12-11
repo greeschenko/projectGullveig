@@ -221,6 +221,29 @@ func (b *BinanceClient) GetSymbolFilters(ctx context.Context, symbol string) (*S
 	return f, nil
 }
 
+// GetKlines повертає свічки для символу.
+func (b *BinanceClient) GetKlines(ctx context.Context, symbol, interval string, limit int) ([]Kline, error) {
+	if err := b.throttle(ctx); err != nil {
+		return nil, err
+	}
+	ks, err := b.client.NewKlinesService().Symbol(symbol).Interval(interval).Limit(limit).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Kline, 0, len(ks))
+	for _, k := range ks {
+		out = append(out, Kline{
+			OpenTime: time.UnixMilli(k.OpenTime),
+			Open:     filterFloat(k.Open),
+			High:     filterFloat(k.High),
+			Low:      filterFloat(k.Low),
+			Close:    filterFloat(k.Close),
+			Volume:   filterFloat(k.Volume),
+		})
+	}
+	return out, nil
+}
+
 // filterFloat конвертує значення фільтра exchangeInfo (рядок) у float64.
 func filterFloat(v interface{}) float64 {
 	s, ok := v.(string)
