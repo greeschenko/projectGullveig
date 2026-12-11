@@ -1,3 +1,4 @@
+{{define "index"}}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5,67 +6,97 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gullveig — Trading Control</title>
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.27/dist/uPlot.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.27/dist/uPlot.iife.min.js"></script>
   <style>
-    :root { color-scheme: light dark; }
+    :root { color-scheme: dark; }
     body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
-    header { padding: 16px 24px; border-bottom: 1px solid #23262d; display: flex; gap: 24px; align-items: baseline; }
+    header { padding: 14px 24px; border-bottom: 1px solid #23262d; display: flex; gap: 24px; align-items: baseline; }
     header h1 { font-size: 18px; margin: 0; }
     .muted { color: #8b93a1; font-size: 13px; }
-    main { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; padding: 24px; }
+    .spacer { flex: 1; }
+    main { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; padding: 20px; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #23262d; }
+    th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid #23262d; }
     th { color: #8b93a1; font-weight: 500; }
     .card { background: #161a21; border: 1px solid #23262d; border-radius: 10px; padding: 16px; }
-    .card h2 { font-size: 14px; margin: 0 0 12px; color: #8b93a1; font-weight: 600; }
-    #feed { list-style: none; margin: 0; padding: 0; font-family: ui-monospace, monospace; font-size: 12px; max-height: 70vh; overflow: auto; }
+    .card h2 { font-size: 13px; margin: 0 0 12px; color: #8b93a1; font-weight: 600; }
+    #feed { list-style: none; margin: 0; padding: 0; font-family: ui-monospace, monospace; font-size: 12px; max-height: 34vh; overflow: auto; }
     #feed li { padding: 3px 0; border-bottom: 1px dashed #1d2128; color: #b9c2cf; }
-    .running { color: #4ade80; }
-    .stopped { color: #f87171; }
+    .running { color: #4ade80; } .stopped { color: #f87171; }
+    form.start { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+    form.start input { background: #0f1115; border: 1px solid #2a2f38; color: #e6e6e6; border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+    button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+    button.danger { background: #b91c1c; padding: 4px 10px; }
+    .error { color: #fca5a5; margin-bottom: 10px; font-size: 13px; }
+    #chart { width: 100%; height: 200px; }
   </style>
 </head>
 <body>
   <header>
     <h1>⚙️ Gullveig</h1>
-    <span class="muted">Reserved quote: {{printf "%.2f" .ReservedQuote}}</span>
-    <span class="muted">Available quote: {{printf "%.2f" .AvailableQuote}}</span>
+    <span class="muted">Reserved: {{printf "%.2f" .ReservedQuote}}</span>
+    <span class="muted">Available: {{printf "%.2f" .AvailableQuote}}</span>
     <span class="muted">Bots: {{len .Bots}}</span>
+    <span class="spacer"></span>
+    <button class="danger" hx-post="/ui/emergency-stop" hx-target="#bots-table" hx-swap="outerHTML">Emergency stop</button>
   </header>
   <main>
     <section class="card">
+      <h2>Start bot</h2>
+      <form class="start" hx-post="/ui/bots" hx-target="#bots-table" hx-swap="outerHTML">
+        <input name="symbol" value="ETHUSDT" placeholder="symbol">
+        <input name="strategy" value="grid" placeholder="strategy">
+        <input name="startPrice" value="2000" placeholder="startPrice">
+        <input name="budgetQuote" value="500" placeholder="budgetQuote">
+        <input name="budgetBase" value="0.1" placeholder="budgetBase">
+        <input name="priceRange" value="200" placeholder="priceRange">
+        <input name="gridSize" value="4" placeholder="gridSize">
+        <input name="tradeAmount" value="0.01" placeholder="tradeAmount">
+        <button type="submit">Start</button>
+      </form>
       <h2>Bots</h2>
-      <table>
-        <thead>
-          <tr><th>ID</th><th>Symbol</th><th>Strategy</th><th>Status</th><th>Budget</th><th>Realized</th></tr>
-        </thead>
-        <tbody>
-          {{range .Bots}}
-          <tr>
-            <td>{{.ID}}</td>
-            <td>{{.Symbol}}</td>
-            <td>{{.Strategy}}</td>
-            <td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td>
-            <td>{{printf "%.2f" .BudgetQuote}}</td>
-            <td>{{printf "%.4f" .Realized}}</td>
-          </tr>
-          {{else}}
-          <tr><td colspan="6" class="muted">No bots running.</td></tr>
-          {{end}}
-        </tbody>
-      </table>
+      {{template "bots" .}}
     </section>
     <section class="card">
-      <h2>Live events</h2>
+      <h2>Budget over time</h2>
+      <div id="chart"></div>
+      <h2 style="margin-top:16px">Live events</h2>
       <ul id="feed"></ul>
     </section>
   </main>
   <script>
     (function () {
       const feed = document.getElementById('feed');
+      const chartEl = document.getElementById('chart');
+      const xs = [], reserved = [], available = [];
+      let chart = null;
+
+      function ensureChart() {
+        if (chart || !window.uPlot) return;
+        chart = new uPlot({
+          width: chartEl.clientWidth || 400,
+          height: 200,
+          scales: { x: { time: true } },
+          series: [{}, { label: 'reserved', stroke: '#f87171' }, { label: 'available', stroke: '#4ade80' }],
+        }, [xs, reserved, available], chartEl);
+      }
+      window.addEventListener('load', ensureChart);
+
+      function onBudget(d) {
+        xs.push(Date.now() / 1000);
+        reserved.push(d.reservedQuote || 0);
+        available.push(d.availableQuote || 0);
+        if (xs.length > 120) { xs.shift(); reserved.shift(); available.shift(); }
+        ensureChart();
+        if (chart) chart.setData([xs, reserved, available]);
+      }
+
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(proto + '://' + location.host + '/ws');
       ws.onmessage = function (m) {
-        let e;
-        try { e = JSON.parse(m.data); } catch (_) { return; }
+        let e; try { e = JSON.parse(m.data); } catch (_) { return; }
+        if (e.type === 'budget') onBudget(e.data || {});
         const li = document.createElement('li');
         const t = e.time ? new Date(e.time).toLocaleTimeString() : '';
         li.textContent = t + '  ' + e.type + '  ' + JSON.stringify(e.data || {});
@@ -76,3 +107,4 @@
   </script>
 </body>
 </html>
+{{end}}

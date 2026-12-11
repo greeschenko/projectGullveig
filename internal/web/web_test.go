@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,88 @@ func TestDashboardListsBot(t *testing.T) {
 	resp.Body.Close()
 	if !strings.Contains(string(body), "ETHUSDT") {
 		t.Fatal("dashboard should list the bot's symbol")
+	}
+}
+
+func TestUIFragmentStartAndStop(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	form := url.Values{
+		"symbol": {"ETHUSDT"}, "strategy": {"test"}, "startPrice": {"2000"},
+		"budgetQuote": {"500"}, "budgetBase": {"0.1"},
+		"priceRange": {"200"}, "gridSize": {"4"}, "tradeAmount": {"0.01"},
+	}
+	resp, err := http.PostForm(ts.URL+"/ui/bots", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start fragment status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(string(body), "bots-table") || !strings.Contains(string(body), "ETHUSDT") {
+		t.Fatalf("expected bots table fragment with bot, got: %s", body)
+	}
+
+	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/ui/bots/bot-1", nil)
+	dresp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbody, _ := io.ReadAll(dresp.Body)
+	dresp.Body.Close()
+	if dresp.StatusCode != http.StatusOK {
+		t.Fatalf("stop fragment status = %d", dresp.StatusCode)
+	}
+	if !strings.Contains(string(dbody), "No bots running") {
+		t.Fatalf("expected empty table after stop, got: %s", dbody)
+	}
+}
+
+func TestUIStartValidationError(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	resp, err := http.PostForm(ts.URL+"/ui/bots", url.Values{
+		"symbol": {""}, "strategy": {"test"}, "startPrice": {"2000"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "error") {
+		t.Fatalf("expected error in fragment, got: %s", body)
+	}
+}
+
+func TestUIEmergencyStop(t *testing.T) {
+	ts, mgr, _ := newTestServer(t)
+	if _, err := mgr.Start(context.Background(), manager.StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, Interval: time.Hour, StartPrice: 2000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.PostForm(ts.URL+"/ui/emergency-stop", url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if len(mgr.List()) != 0 {
+		t.Fatal("emergency stop should stop all bots")
+	}
+	if !strings.Contains(string(body), "No bots running") {
+		t.Fatalf("expected empty table, got: %s", body)
+	}
+}
+
+func TestDashboardHasChart(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	resp, _ := http.Get(ts.URL + "/")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "uplot") || !strings.Contains(string(body), `id="chart"`) {
+		t.Fatal("dashboard should include uPlot chart container")
 	}
 }
 

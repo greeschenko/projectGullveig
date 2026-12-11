@@ -1,0 +1,23 @@
+{{define "bots"}}
+{{if .Error}}<div class="error">⚠️ {{.Error}}</div>{{end}}
+<table id="bots-table">
+  <thead>
+    <tr><th>ID</th><th>Symbol</th><th>Strategy</th><th>Status</th><th>Budget</th><th>Realized</th><th></th></tr>
+  </thead>
+  <tbody>
+    {{range .Bots}}
+    <tr>
+      <td>{{.ID}}</td>
+      <td>{{.Symbol}}</td>
+      <td>{{.Strategy}}</td>
+      <td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td>
+      <td>{{printf "%.2f" .BudgetQuote}}</td>
+      <td>{{printf "%.4f" .Realized}}</td>
+      <td><button class="danger" hx-delete="/ui/bots/{{.ID}}" hx-target="#bots-table" hx-swap="outerHTML">Stop</button></td>
+    </tr>
+    {{else}}
+    <tr><td colspan="7" class="muted">No bots running.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}

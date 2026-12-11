@@ -223,7 +223,7 @@ backtest, коли зупиняти).
 - [x] `events` pub/sub + ring buffer (TDD)
 - [x] `internal/web`: WebSocket hub (стрім JSON подій) + дашборд (server-rendered HTML, embed) + live-фід
 - [x] API публікує `bot.started`/`bot.stopped`/`risk.emergency_stop`; демон публікує `budget` кожні 5с
-- [ ] uPlot-графіки (equity/PnL) + HTMX-фрагменти для дій (start/stop/backtest)
+- [x] uPlot-графік (reserved/available over time) + HTMX-фрагменти (`/ui/bots` start/stop, `/ui/emergency-stop`) з тестами
 - [ ] `market` analytics (vol/ATR/spread) + real-klines backtest
 - [ ] `gullveig-mcp` + `report_decision`
 - [ ] guardrails/audit/kill switch/testnet-default
