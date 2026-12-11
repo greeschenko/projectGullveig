@@ -58,6 +58,8 @@ type Manager struct {
 
 	bots map[string]*Record
 	seq  int
+
+	rootCtx context.Context
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -68,7 +70,16 @@ func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf S
 		marketFactory:   mf,
 		strategyFactory: sf,
 		bots:            make(map[string]*Record),
+		rootCtx:         context.Background(),
 	}
+}
+
+// SetRootContext sets the lifetime context for bots started via the manager.
+// Bots are bound to this context, not to the (per-request) Start context.
+func (m *Manager) SetRootContext(ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rootCtx = ctx
 }
 
 // Start creates and starts a bot if the requested budget fits.
@@ -96,7 +107,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	bot := core.New(id, strat, ledger, req.Interval, market)
 
 	initial := strategy.Market{Symbol: req.Symbol, Price: req.StartPrice}
-	if err := bot.Start(ctx, initial, req.Params); err != nil {
+	if err := bot.Start(m.rootCtx, initial, req.Params); err != nil {
 		return "", err
 	}
 

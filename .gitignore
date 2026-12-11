@@ -29,6 +29,7 @@ config.yaml.exmlp
 gullveig
 gullveig-check
 gullveig-backtest
+gullveigd
 bot.log
 *_state.json
 *.off

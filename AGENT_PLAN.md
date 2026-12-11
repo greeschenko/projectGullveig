@@ -212,7 +212,16 @@ backtest, коли зупиняти).
 ### Наступне — Фаза B
 - [x] `BotManager` (мульти-бот, резервація бюджетів, Stop/StopAll, List)
 - [x] `internal/api` HTTP control API (health/budget/bots/emergency-stop) + httptest
+- [x] `internal/exec`: `ExchangeBroker`, `TickerMarket`, `SymbolPrice`, реєстр стратегій
+- [x] `cmd/gullveigd`: демон — config→client→manager→API→HTTP, graceful shutdown
+- [x] інтеграційний тест повного стеку (API→manager→core→grid→broker→mock exchange)
 - [ ] SQLite-персистентність (`modernc.org/sqlite`)
-- [ ] `cmd/gullveigd` — зібрати менеджер + API в демон (дійсний broker/market на Binance)
 - [ ] міграція `cmd/app` на `core.Bot` (зберегти back-compat)
+- [ ] вибірка філів з біржі та маршрутизація в стратегію (fill-sync)
+
+### Далі — Фаза B+ (веб) та C/D
+- [ ] `events` pub/sub + WebSocket hub + HTMX-панель (uPlot, embed)
+- [ ] `market` analytics (vol/ATR/spread) + real-klines backtest
+- [ ] `gullveig-mcp` + `report_decision`
+- [ ] guardrails/audit/kill switch/testnet-default
 

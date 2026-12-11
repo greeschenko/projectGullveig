@@ -1,8 +1,14 @@
 build:
 	go build -o gullveig ./cmd/app
 
+gullveigd:
+	go build -o gullveigd ./cmd/gullveigd
+
 run: build
 	./gullveig
+
+daemon: gullveigd
+	./gullveigd
 
 check:
 	go build -o gullveig-check ./cmd/check
@@ -26,6 +32,6 @@ fresh: clean
 	rm -f orders_state.json pnl_state.json
 
 clean:
-	rm -f gullveig gullveig-check gullveig-backtest orders_state.json pnl_state.json bot.log
+	rm -f gullveig gullveig-check gullveig-backtest gullveigd orders_state.json pnl_state.json bot.log
 
-.PHONY: build run check backtest test lint vet fmt clean fresh
+.PHONY: build gullveigd run daemon check backtest test lint vet fmt clean fresh
