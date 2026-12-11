@@ -210,8 +210,9 @@ backtest, коли зупиняти).
 - [x] побічно виправлено float-баг округлення step у `exchange/filters.go`
 
 ### Наступне — Фаза B
-- [ ] `BotManager` (мульти-бот, резервація бюджетів, reconciliation)
-- [ ] `gullveigd` HTTP control API
+- [x] `BotManager` (мульти-бот, резервація бюджетів, Stop/StopAll, List)
+- [x] `internal/api` HTTP control API (health/budget/bots/emergency-stop) + httptest
 - [ ] SQLite-персистентність (`modernc.org/sqlite`)
+- [ ] `cmd/gullveigd` — зібрати менеджер + API в демон (дійсний broker/market на Binance)
 - [ ] міграція `cmd/app` на `core.Bot` (зберегти back-compat)
 

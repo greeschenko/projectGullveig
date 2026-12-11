@@ -1,0 +1,143 @@
+package manager
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"greeschenko/projectGullveig/internal/core"
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/wallet"
+)
+
+type noopBroker struct{}
+
+func (noopBroker) PlaceLimit(context.Context, exchange.OrderSide, float64, float64) (string, error) {
+	return "noop", nil
+}
+func (noopBroker) Cancel(context.Context, string) error { return nil }
+func (noopBroker) Filters() exchange.SymbolFilters      { return exchange.SymbolFilters{} }
+
+type testStrategy struct{ inited bool }
+
+func (t *testStrategy) Name() string { return "test" }
+func (t *testStrategy) Init(context.Context, strategy.Market, map[string]any, *wallet.Ledger) error {
+	t.inited = true
+	return nil
+}
+func (t *testStrategy) OnTick(context.Context, strategy.Market) error { return nil }
+func (t *testStrategy) OnFill(context.Context, strategy.Fill) error   { return nil }
+func (t *testStrategy) State() any                                    { return nil }
+
+func fixedMarket(context.Context) (strategy.Market, error) {
+	return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+}
+
+func newMgr(totalQuote, totalBase float64) *Manager {
+	return New(
+		totalQuote,
+		totalBase,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(_ string, _ strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+}
+
+func req(symbol string, q, b float64) StartRequest {
+	return StartRequest{
+		Symbol:      symbol,
+		Strategy:    "test",
+		Params:      map[string]any{},
+		BudgetQuote: q,
+		BudgetBase:  b,
+		Interval:    time.Hour,
+		StartPrice:  2000,
+	}
+}
+
+func TestStartReservesBudget(t *testing.T) {
+	m := newMgr(1000, 10)
+	_, err := m.Start(context.Background(), req("ETHUSDT", 400, 1))
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if m.ReservedQuote() != 400 || m.ReservedBase() != 1 {
+		t.Errorf("reserved quote=%v base=%v, want 400/1", m.ReservedQuote(), m.ReservedBase())
+	}
+	if len(m.List()) != 1 {
+		t.Errorf("expected 1 bot, got %d", len(m.List()))
+	}
+}
+
+func TestStartBudgetExceeded(t *testing.T) {
+	m := newMgr(1000, 10)
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 400, 0)); err != nil {
+		t.Fatal(err)
+	}
+	// only 600 quote left
+	if _, err := m.Start(context.Background(), req("BTCUSDT", 700, 0)); err == nil {
+		t.Fatal("expected insufficient quote budget error")
+	}
+	// base budget exceeded
+	if _, err := m.Start(context.Background(), req("BTCUSDT", 0, 11)); err == nil {
+		t.Fatal("expected insufficient base budget error")
+	}
+}
+
+func TestStopReleasesBudget(t *testing.T) {
+	m := newMgr(1000, 10)
+	id, err := m.Start(context.Background(), req("ETHUSDT", 400, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(context.Background(), id); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if m.ReservedQuote() != 0 || m.ReservedBase() != 0 {
+		t.Errorf("reservation not released: q=%v b=%v", m.ReservedQuote(), m.ReservedBase())
+	}
+	if len(m.List()) != 0 {
+		t.Error("bot should be removed after stop")
+	}
+}
+
+func TestStopUnknown(t *testing.T) {
+	m := newMgr(1000, 10)
+	if err := m.Stop(context.Background(), "nope"); err == nil {
+		t.Fatal("expected error stopping unknown bot")
+	}
+}
+
+func TestStopAll(t *testing.T) {
+	m := newMgr(1000, 10)
+	_, _ = m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	_, _ = m.Start(context.Background(), req("BTCUSDT", 100, 0))
+	if len(m.List()) != 2 {
+		t.Fatalf("expected 2 bots")
+	}
+	if err := m.StopAll(context.Background()); err != nil {
+		t.Fatalf("StopAll failed: %v", err)
+	}
+	if len(m.List()) != 0 || m.ReservedQuote() != 0 {
+		t.Error("all bots should be stopped and budget released")
+	}
+}
+
+func TestStartUnknownStrategy(t *testing.T) {
+	m := New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return nil, errUnknownStrategy("x") },
+	)
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err == nil {
+		t.Fatal("expected unknown strategy error")
+	}
+	if m.ReservedQuote() != 0 {
+		t.Error("budget must not be reserved on failed start")
+	}
+}
+
+type errUnknownStrategy string
+
+func (e errUnknownStrategy) Error() string { return "unknown strategy: " + string(e) }

@@ -1,0 +1,175 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"greeschenko/projectGullveig/internal/manager"
+)
+
+// PriceFunc resolves a symbol's current price (used when a start request omits
+// startPrice). May be nil for tests that always provide startPrice.
+type PriceFunc func(ctx context.Context, symbol string) (float64, error)
+
+// Server exposes the control plane over HTTP.
+type Server struct {
+	mgr   *manager.Manager
+	price PriceFunc
+}
+
+func New(mgr *manager.Manager, price PriceFunc) *Server {
+	return &Server{mgr: mgr, price: price}
+}
+
+// Handler returns the HTTP handler with all routes registered.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /budget", s.handleBudget)
+	mux.HandleFunc("GET /bots", s.handleListBots)
+	mux.HandleFunc("POST /bots", s.handleStartBot)
+	mux.HandleFunc("GET /bots/{id}", s.handleGetBot)
+	mux.HandleFunc("DELETE /bots/{id}", s.handleStopBot)
+	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
+	return mux
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleBudget(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reservedQuote":  s.mgr.ReservedQuote(),
+		"reservedBase":   s.mgr.ReservedBase(),
+		"availableQuote": s.mgr.AvailableQuote(),
+		"availableBase":  s.mgr.AvailableBase(),
+	})
+}
+
+func (s *Server) handleListBots(w http.ResponseWriter, _ *http.Request) {
+	recs := s.mgr.List()
+	views := make([]botView, 0, len(recs))
+	for _, r := range recs {
+		views = append(views, toView(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bots": views})
+}
+
+func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.mgr.Get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "bot not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, toView(rec))
+}
+
+type startRequest struct {
+	Symbol          string         `json:"symbol"`
+	Strategy        string         `json:"strategy"`
+	Params          map[string]any `json:"params"`
+	BudgetQuote     float64        `json:"budgetQuote"`
+	BudgetBase      float64        `json:"budgetBase"`
+	IntervalSeconds float64        `json:"intervalSeconds"`
+	StartPrice      float64        `json:"startPrice"`
+}
+
+func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
+	var req startRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.Symbol == "" || req.Strategy == "" {
+		writeError(w, http.StatusBadRequest, "symbol and strategy are required")
+		return
+	}
+
+	price := req.StartPrice
+	if price <= 0 {
+		if s.price == nil {
+			writeError(w, http.StatusBadRequest, "startPrice required")
+			return
+		}
+		p, err := s.price(r.Context(), req.Symbol)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "price lookup failed: "+err.Error())
+			return
+		}
+		price = p
+	}
+
+	interval := time.Duration(req.IntervalSeconds * float64(time.Second))
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+
+	id, err := s.mgr.Start(r.Context(), manager.StartRequest{
+		Symbol:      req.Symbol,
+		Strategy:    req.Strategy,
+		Params:      req.Params,
+		BudgetQuote: req.BudgetQuote,
+		BudgetBase:  req.BudgetBase,
+		Interval:    interval,
+		StartPrice:  price,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
+	if err := s.mgr.Stop(r.Context(), r.PathValue("id")); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
+	if err := s.mgr.StopAll(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped"})
+}
+
+type botView struct {
+	ID          string  `json:"id"`
+	Symbol      string  `json:"symbol"`
+	Strategy    string  `json:"strategy"`
+	BudgetQuote float64 `json:"budgetQuote"`
+	BudgetBase  float64 `json:"budgetBase"`
+	Running     bool    `json:"running"`
+	Ticks       int64   `json:"ticks"`
+	LastError   string  `json:"lastError,omitempty"`
+}
+
+func toView(rec manager.Record) botView {
+	st := rec.Bot.Status()
+	return botView{
+		ID:          rec.ID,
+		Symbol:      rec.Symbol,
+		Strategy:    rec.Strategy,
+		BudgetQuote: rec.BudgetQuote,
+		BudgetBase:  rec.BudgetBase,
+		Running:     st.Running,
+		Ticks:       st.Ticks,
+		LastError:   st.LastError,
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
