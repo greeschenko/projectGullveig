@@ -96,6 +96,20 @@ func (g *Grid) State() any {
 	return out
 }
 
+// OnCancel releases the funds reserved for a cancelled/expired order.
+func (g *Grid) OnCancel(_ context.Context, orderID string) {
+	o, ok := g.orders[orderID]
+	if !ok {
+		return
+	}
+	delete(g.orders, orderID)
+	if o.Side == exchange.OrderSideBuy {
+		g.ledger.UnlockQuote(o.Price * o.Qty)
+	} else {
+		g.ledger.UnlockBase(o.Qty)
+	}
+}
+
 func (g *Grid) place(ctx context.Context, side exchange.OrderSide, price, qty float64) error {
 	filters := g.broker.Filters()
 	price = filters.RoundPrice(price)

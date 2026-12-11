@@ -64,3 +64,64 @@ func TestStrategiesRegistry(t *testing.T) {
 		t.Fatal("expected grid strategy registered")
 	}
 }
+
+func TestExchangeBrokerPollEventsFill(t *testing.T) {
+	mock := exchange.NewMockClient()
+	b := NewExchangeBroker(mock, "ETHUSDT")
+
+	id, err := b.PlaceLimit(context.Background(), exchange.OrderSideBuy, 1900, 0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Not filled yet -> no events.
+	events, _ := b.PollEvents(context.Background())
+	if len(events) != 0 {
+		t.Fatalf("expected no events before fill, got %d", len(events))
+	}
+
+	mock.FillOrder(id)
+	events, _ = b.PollEvents(context.Background())
+	if len(events) != 1 {
+		t.Fatalf("expected 1 fill event, got %d", len(events))
+	}
+	ev := events[0]
+	if ev.OrderID != id || ev.Status != exchange.OrderStatusFilled || ev.Side != exchange.OrderSideBuy {
+		t.Fatalf("unexpected event: %+v", ev)
+	}
+	if ev.Price != 1900 || ev.Qty != 0.01 {
+		t.Fatalf("unexpected event price/qty: %+v", ev)
+	}
+
+	// Fill is reported once.
+	events, _ = b.PollEvents(context.Background())
+	if len(events) != 0 {
+		t.Fatalf("fill should not repeat, got %d", len(events))
+	}
+}
+
+func TestExchangeBrokerPollEventsCancel(t *testing.T) {
+	mock := exchange.NewMockClient()
+	b := NewExchangeBroker(mock, "ETHUSDT")
+
+	id, _ := b.PlaceLimit(context.Background(), exchange.OrderSideSell, 2100, 0.01)
+	mock.SetOrderStatus(id, exchange.OrderStatusCanceled)
+
+	events, _ := b.PollEvents(context.Background())
+	if len(events) != 1 || events[0].Status != exchange.OrderStatusCanceled {
+		t.Fatalf("expected cancel event, got %+v", events)
+	}
+}
+
+func TestExchangeBrokerCancelRemovesTracking(t *testing.T) {
+	mock := exchange.NewMockClient()
+	b := NewExchangeBroker(mock, "ETHUSDT")
+	id, _ := b.PlaceLimit(context.Background(), exchange.OrderSideBuy, 1900, 0.01)
+	if err := b.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	events, _ := b.PollEvents(context.Background())
+	if len(events) != 0 {
+		t.Fatalf("cancelled order should not emit events, got %d", len(events))
+	}
+}

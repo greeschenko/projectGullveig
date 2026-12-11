@@ -120,6 +120,14 @@ func (b *Bot) OnFill(ctx context.Context, f strategy.Fill) error {
 	return b.strategy.OnFill(ctx, f)
 }
 
+// OnCancel notifies the strategy (if it supports cancellations) that an order
+// was cancelled/expired/rejected.
+func (b *Bot) OnCancel(ctx context.Context, orderID string) {
+	if ch, ok := b.strategy.(strategy.CancelHandler); ok {
+		ch.OnCancel(ctx, orderID)
+	}
+}
+
 // Stop stops the loop. It is safe to call multiple times.
 func (b *Bot) Stop(ctx context.Context) error {
 	b.mu.Lock()

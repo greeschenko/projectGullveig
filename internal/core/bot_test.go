@@ -19,6 +19,7 @@ type mockStrategy struct {
 	ticks      int64
 	fills      int64
 	tickCh     chan struct{}
+	cancels    int64
 }
 
 func (m *mockStrategy) Name() string { return "mock" }
@@ -43,6 +44,10 @@ func (m *mockStrategy) OnTick(_ context.Context, _ strategy.Market) error {
 func (m *mockStrategy) OnFill(_ context.Context, _ strategy.Fill) error {
 	atomic.AddInt64(&m.fills, 1)
 	return nil
+}
+
+func (m *mockStrategy) OnCancel(_ context.Context, _ string) {
+	atomic.AddInt64(&m.cancels, 1)
 }
 
 func (m *mockStrategy) State() any { return nil }
@@ -153,6 +158,18 @@ func TestBotOnFillRoutes(t *testing.T) {
 	}
 	if atomic.LoadInt64(&ms.fills) != 1 {
 		t.Error("fill not routed to strategy")
+	}
+	_ = b.Stop(context.Background())
+}
+
+func TestBotOnCancelRoutes(t *testing.T) {
+	ms := &mockStrategy{}
+	l := wallet.New(1000, 1, 2000)
+	b := New("bot-1", ms, l, time.Hour, fixedMarket)
+	_ = b.Start(context.Background(), strategy.Market{Price: 2000}, nil)
+	b.OnCancel(context.Background(), "order-1")
+	if atomic.LoadInt64(&ms.cancels) != 1 {
+		t.Error("cancel not routed to strategy")
 	}
 	_ = b.Stop(context.Background())
 }

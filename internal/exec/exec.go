@@ -10,7 +10,8 @@ import (
 )
 
 // ExchangeBroker implements strategy.Broker on top of an exchange.Client for a
-// single symbol. It lazily loads and caches the symbol's trading filters.
+// single symbol. It lazily loads and caches the symbol's trading filters and
+// tracks placed orders so their terminal states can be polled.
 type ExchangeBroker struct {
 	client exchange.Client
 	symbol string
@@ -18,10 +19,17 @@ type ExchangeBroker struct {
 	mu      sync.Mutex
 	filters exchange.SymbolFilters
 	loaded  bool
+	orders  map[string]trackedOrder
+}
+
+type trackedOrder struct {
+	side  exchange.OrderSide
+	price float64
+	qty   float64
 }
 
 func NewExchangeBroker(client exchange.Client, symbol string) *ExchangeBroker {
-	return &ExchangeBroker{client: client, symbol: symbol}
+	return &ExchangeBroker{client: client, symbol: symbol, orders: make(map[string]trackedOrder)}
 }
 
 // Filters returns the cached symbol filters, loading them on first use.
@@ -48,11 +56,65 @@ func (b *ExchangeBroker) PlaceLimit(ctx context.Context, side exchange.OrderSide
 	if err != nil {
 		return "", err
 	}
+	b.mu.Lock()
+	b.orders[o.ID] = trackedOrder{side: side, price: price, qty: qty}
+	b.mu.Unlock()
 	return o.ID, nil
 }
 
 func (b *ExchangeBroker) Cancel(ctx context.Context, orderID string) error {
-	return b.client.CancelOrder(ctx, b.symbol, orderID)
+	if err := b.client.CancelOrder(ctx, b.symbol, orderID); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	delete(b.orders, orderID)
+	b.mu.Unlock()
+	return nil
+}
+
+// PollEvents returns terminal events (fills/cancels) for tracked orders and
+// forgets them. Orders still open or temporarily unavailable are kept for the
+// next poll.
+func (b *ExchangeBroker) PollEvents(ctx context.Context) ([]strategy.OrderEvent, error) {
+	b.mu.Lock()
+	snapshot := make(map[string]trackedOrder, len(b.orders))
+	for id, o := range b.orders {
+		snapshot[id] = o
+	}
+	b.mu.Unlock()
+
+	var events []strategy.OrderEvent
+	var done []string
+
+	for id, t := range snapshot {
+		o, err := b.client.GetOrder(ctx, id, b.symbol)
+		if err != nil {
+			continue // keep for retry
+		}
+		switch o.Status {
+		case exchange.OrderStatusFilled:
+			events = append(events, strategy.OrderEvent{
+				OrderID: id, Status: exchange.OrderStatusFilled,
+				Side: t.side, Price: t.price, Qty: t.qty,
+			})
+			done = append(done, id)
+		case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:
+			events = append(events, strategy.OrderEvent{
+				OrderID: id, Status: o.Status,
+				Side: t.side, Price: t.price, Qty: t.qty,
+			})
+			done = append(done, id)
+		}
+	}
+
+	if len(done) > 0 {
+		b.mu.Lock()
+		for _, id := range done {
+			delete(b.orders, id)
+		}
+		b.mu.Unlock()
+	}
+	return events, nil
 }
 
 // TickerMarket returns a MarketFunc that reads the symbol's current price.

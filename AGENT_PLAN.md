@@ -215,9 +215,9 @@ backtest, коли зупиняти).
 - [x] `internal/exec`: `ExchangeBroker`, `TickerMarket`, `SymbolPrice`, реєстр стратегій
 - [x] `cmd/gullveigd`: демон — config→client→manager→API→HTTP, graceful shutdown
 - [x] інтеграційний тест повного стеку (API→manager→core→grid→broker→mock exchange)
+- [x] fill-sync: `ExchangeBroker` відстежує ордери й полить `PollEvents`; `Manager.RunSync` маршрутизує fill→`OnFill`, cancel→`OnCancel`; grid звільняє кошти на cancel; e2e-тест
 - [ ] SQLite-персистентність (`modernc.org/sqlite`)
 - [ ] міграція `cmd/app` на `core.Bot` (зберегти back-compat)
-- [ ] вибірка філів з біржі та маршрутизація в стратегію (fill-sync)
 
 ### Далі — Фаза B+ (веб) та C/D
 - [ ] `events` pub/sub + WebSocket hub + HTMX-панель (uPlot, embed)

@@ -19,7 +19,11 @@ func (noopBroker) PlaceLimit(context.Context, exchange.OrderSide, float64, float
 func (noopBroker) Cancel(context.Context, string) error { return nil }
 func (noopBroker) Filters() exchange.SymbolFilters      { return exchange.SymbolFilters{} }
 
-type testStrategy struct{ inited bool }
+type testStrategy struct {
+	inited  bool
+	fills   int
+	cancels int
+}
 
 func (t *testStrategy) Name() string { return "test" }
 func (t *testStrategy) Init(context.Context, strategy.Market, map[string]any, *wallet.Ledger) error {
@@ -27,8 +31,21 @@ func (t *testStrategy) Init(context.Context, strategy.Market, map[string]any, *w
 	return nil
 }
 func (t *testStrategy) OnTick(context.Context, strategy.Market) error { return nil }
-func (t *testStrategy) OnFill(context.Context, strategy.Fill) error   { return nil }
+func (t *testStrategy) OnFill(context.Context, strategy.Fill) error   { t.fills++; return nil }
+func (t *testStrategy) OnCancel(context.Context, string)              { t.cancels++ }
 func (t *testStrategy) State() any                                    { return nil }
+
+// fakeFillBroker is a Broker that also implements strategy.FillSource.
+type fakeFillBroker struct {
+	noopBroker
+	events []strategy.OrderEvent
+}
+
+func (f *fakeFillBroker) PollEvents(context.Context) ([]strategy.OrderEvent, error) {
+	ev := f.events
+	f.events = nil
+	return ev, nil
+}
 
 func fixedMarket(context.Context) (strategy.Market, error) {
 	return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
@@ -141,3 +158,31 @@ func TestStartUnknownStrategy(t *testing.T) {
 type errUnknownStrategy string
 
 func (e errUnknownStrategy) Error() string { return "unknown strategy: " + string(e) }
+
+func TestSyncRoutesFillsAndCancels(t *testing.T) {
+	broker := &fakeFillBroker{}
+	strat := &testStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	broker.events = []strategy.OrderEvent{
+		{OrderID: "o1", Status: exchange.OrderStatusFilled, Side: exchange.OrderSideBuy, Price: 2000, Qty: 0.01},
+		{OrderID: "o2", Status: exchange.OrderStatusCanceled},
+		{OrderID: "o3", Status: exchange.OrderStatusExpired},
+	}
+
+	m.syncOnce(context.Background())
+
+	if strat.fills != 1 {
+		t.Errorf("fills routed = %d, want 1", strat.fills)
+	}
+	if strat.cancels != 2 {
+		t.Errorf("cancels routed = %d, want 2", strat.cancels)
+	}
+}

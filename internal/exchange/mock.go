@@ -150,3 +150,12 @@ func (m *MockClient) FillOrder(orderID string) {
 		}
 	}
 }
+
+// SetOrderStatus forcibly sets an order's status (for tests).
+func (m *MockClient) SetOrderStatus(orderID string, status OrderStatus) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o, ok := m.orders[orderID]; ok {
+		o.Status = status
+	}
+}

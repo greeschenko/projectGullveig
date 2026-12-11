@@ -56,3 +56,26 @@ type Strategy interface {
 	// State returns an opaque snapshot for reporting.
 	State() any
 }
+
+// OrderEvent reports a terminal state change for an order discovered by a
+// broker's fill poller.
+type OrderEvent struct {
+	OrderID string
+	Status  exchange.OrderStatus
+	Side    exchange.OrderSide
+	Price   float64
+	Qty     float64
+	Fee     float64
+}
+
+// FillSource is an optional Broker capability: it can poll the exchange for
+// terminal order events (fills and cancellations) since the last poll.
+type FillSource interface {
+	PollEvents(ctx context.Context) ([]OrderEvent, error)
+}
+
+// CancelHandler is an optional Strategy capability: it is notified when one of
+// its orders is cancelled/expired/rejected so it can release reserved funds.
+type CancelHandler interface {
+	OnCancel(ctx context.Context, orderID string)
+}

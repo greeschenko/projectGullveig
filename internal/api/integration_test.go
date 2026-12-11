@@ -58,4 +58,24 @@ func TestIntegration_StartGridBotPlacesOrders(t *testing.T) {
 	if len(open) != 5 {
 		t.Fatalf("expected 5 grid orders placed on exchange, got %d", len(open))
 	}
+
+	// Simulate a fill of one order and run a sync pass: a counter order must
+	// be placed, keeping the number of open orders at 5.
+	filled := open[0]
+	mock.FillOrder(filled.ID)
+	mgr.SyncOnce(context.Background())
+
+	openAfter, _ := mock.ListOpenOrders(context.Background(), "ETHUSDT")
+	if len(openAfter) != 5 {
+		t.Fatalf("expected 5 open orders after fill+counter, got %d", len(openAfter))
+	}
+	hasCounter := false
+	for _, o := range openAfter {
+		if o.Price == filled.Price && o.Side != filled.Side {
+			hasCounter = true
+		}
+	}
+	if !hasCounter {
+		t.Errorf("expected a counter order at price %v opposite to %s", filled.Price, filled.Side)
+	}
 }

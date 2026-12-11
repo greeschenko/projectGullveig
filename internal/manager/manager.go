@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"greeschenko/projectGullveig/internal/core"
+	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
 )
@@ -41,6 +42,7 @@ type Record struct {
 	CreatedAt   time.Time
 	Bot         *core.Bot
 	Ledger      *wallet.Ledger
+	Broker      strategy.Broker
 }
 
 // Manager owns all bots and enforces the total budget across them.
@@ -120,6 +122,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		CreatedAt:   time.Now(),
 		Bot:         bot,
 		Ledger:      ledger,
+		Broker:      broker,
 	}
 	m.reservedQuote += req.BudgetQuote
 	m.reservedBase += req.BudgetBase
@@ -202,4 +205,54 @@ func (m *Manager) AvailableBase() float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.totalBase - m.reservedBase
+}
+
+// RunSync periodically polls each bot's broker for fills/cancellations and
+// routes them to the bot's strategy. It blocks until ctx is done.
+func (m *Manager) RunSync(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.syncOnce(ctx)
+		}
+	}
+}
+
+// SyncOnce performs a single fill/cancel routing pass over all bots.
+func (m *Manager) SyncOnce(ctx context.Context) { m.syncOnce(ctx) }
+
+// syncOnce performs a single fill/cancel routing pass over all bots.
+func (m *Manager) syncOnce(ctx context.Context) {
+	for _, rec := range m.List() {
+		fs, ok := rec.Broker.(strategy.FillSource)
+		if !ok {
+			continue
+		}
+		events, err := fs.PollEvents(ctx)
+		if err != nil {
+			continue
+		}
+		for _, ev := range events {
+			switch ev.Status {
+			case exchange.OrderStatusFilled:
+				_ = rec.Bot.OnFill(ctx, strategy.Fill{
+					OrderID: ev.OrderID,
+					Symbol:  rec.Symbol,
+					Side:    ev.Side,
+					Price:   ev.Price,
+					Qty:     ev.Qty,
+					Fee:     ev.Fee,
+				})
+			case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:
+				rec.Bot.OnCancel(ctx, ev.OrderID)
+			}
+		}
+	}
 }

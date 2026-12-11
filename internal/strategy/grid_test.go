@@ -193,6 +193,31 @@ func TestGridOnFillUnknownIgnored(t *testing.T) {
 	}
 }
 
+func TestGridOnCancelReleasesFunds(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	_ = g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
+
+	qBefore := l.QuoteLocked()
+	bBefore := l.BaseLocked()
+
+	buy := findOrder(t, g, exchange.OrderSideBuy, 1900)
+	sell := findOrder(t, g, exchange.OrderSideSell, 2050)
+
+	g.OnCancel(context.Background(), buy.ID)
+	g.OnCancel(context.Background(), sell.ID)
+
+	if !approx(l.QuoteLocked(), qBefore-19) {
+		t.Errorf("QuoteLocked = %v, want %v", l.QuoteLocked(), qBefore-19)
+	}
+	if !approx(l.BaseLocked(), bBefore-0.01) {
+		t.Errorf("BaseLocked = %v, want %v", l.BaseLocked(), bBefore-0.01)
+	}
+	// cancelling again is a no-op
+	g.OnCancel(context.Background(), buy.ID)
+}
+
 func TestGridOnTickNoop(t *testing.T) {
 	br := newMockBroker()
 	l := wallet.New(10000, 1, 2000)
