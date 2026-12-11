@@ -27,6 +27,7 @@ type Config struct {
 	State struct {
 		OrdersFile string `yaml:"ordersFile"`
 		PnlFile    string `yaml:"pnlFile"`
+		DBFile     string `yaml:"dbFile"`
 	} `yaml:"state"`
 	Trading struct {
 		Pair                     string  `yaml:"pair"`
@@ -65,6 +66,14 @@ func (c *Config) PnlStateFile() string {
 		return c.State.PnlFile
 	}
 	return defaultPnlFile
+}
+
+// DBFile returns the configured SQLite path or the default.
+func (c *Config) DBFile() string {
+	if c.State.DBFile != "" {
+		return c.State.DBFile
+	}
+	return "gullveig.db"
 }
 
 // Tick returns the polling interval, falling back to the default on parse error.

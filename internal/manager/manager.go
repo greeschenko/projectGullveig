@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -11,6 +12,13 @@ import (
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
 )
+
+// Persistence is an optional sink for bot state and trades.
+type Persistence interface {
+	SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error
+	DeleteBot(id string) error
+	SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error
+}
 
 // BrokerFactory creates a broker for a symbol (exchange-backed in production).
 type BrokerFactory func(symbol string) strategy.Broker
@@ -62,6 +70,8 @@ type Manager struct {
 	seq  int
 
 	rootCtx context.Context
+	persist Persistence
+	mode    string
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -82,6 +92,20 @@ func (m *Manager) SetRootContext(ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rootCtx = ctx
+}
+
+// SetPersistence attaches an optional persistence sink.
+func (m *Manager) SetPersistence(p Persistence) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.persist = p
+}
+
+// SetMode records the trading mode (used when persisting bots).
+func (m *Manager) SetMode(mode string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mode = mode
 }
 
 // Start creates and starts a bot if the requested budget fits.
@@ -126,6 +150,13 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	m.reservedQuote += req.BudgetQuote
 	m.reservedBase += req.BudgetBase
+
+	if m.persist != nil {
+		paramsJSON, _ := json.Marshal(req.Params)
+		rec := m.bots[id]
+		_ = m.persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, string(paramsJSON), "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+	}
+
 	return id, nil
 }
 
@@ -140,7 +171,12 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	delete(m.bots, id)
 	m.reservedQuote -= rec.BudgetQuote
 	m.reservedBase -= rec.BudgetBase
+	persist := m.persist
 	m.mu.Unlock()
+
+	if persist != nil {
+		_ = persist.DeleteBot(id)
+	}
 
 	return rec.Bot.Stop(ctx)
 }
@@ -228,6 +264,12 @@ func (m *Manager) RunSync(ctx context.Context, interval time.Duration) {
 // SyncOnce performs a single fill/cancel routing pass over all bots.
 func (m *Manager) SyncOnce(ctx context.Context) { m.syncOnce(ctx) }
 
+func (m *Manager) persistSink() Persistence {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.persist
+}
+
 // syncOnce performs a single fill/cancel routing pass over all bots.
 func (m *Manager) syncOnce(ctx context.Context) {
 	for _, rec := range m.List() {
@@ -250,6 +292,9 @@ func (m *Manager) syncOnce(ctx context.Context) {
 					Qty:     ev.Qty,
 					Fee:     ev.Fee,
 				})
+				if p := m.persistSink(); p != nil {
+					_ = p.SaveTrade(rec.ID, rec.Symbol, string(ev.Side), ev.Price, ev.Qty, ev.Fee, ev.OrderID, time.Now())
+				}
 			case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:
 				rec.Bot.OnCancel(ctx, ev.OrderID)
 			}

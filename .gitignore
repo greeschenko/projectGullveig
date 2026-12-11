@@ -33,3 +33,4 @@ gullveigd
 bot.log
 *_state.json
 *.off
+*.db

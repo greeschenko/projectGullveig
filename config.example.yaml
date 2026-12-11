@@ -16,6 +16,7 @@ api:
 state:
   ordersFile: "orders_state.json"
   pnlFile: "pnl_state.json"
+  dbFile: "gullveig.db"
 
 trading:
   pair: "ETHUSDT"

@@ -1,0 +1,173 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// BotRecord is a persisted bot definition/state.
+type BotRecord struct {
+	ID          string
+	Symbol      string
+	Strategy    string
+	ParamsJSON  string
+	Status      string
+	Mode        string
+	BudgetQuote float64
+	BudgetBase  float64
+	CreatedAt   time.Time
+}
+
+// TradeRecord is a persisted fill.
+type TradeRecord struct {
+	ID      int64
+	BotID   string
+	Symbol  string
+	Side    string
+	Price   float64
+	Qty     float64
+	Fee     float64
+	OrderID string
+	TS      time.Time
+}
+
+// Store is a SQLite-backed persistence layer.
+type Store struct {
+	db *sql.DB
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS bots (
+	id           TEXT PRIMARY KEY,
+	symbol       TEXT NOT NULL,
+	strategy     TEXT NOT NULL,
+	params_json  TEXT NOT NULL DEFAULT '',
+	status       TEXT NOT NULL DEFAULT '',
+	mode         TEXT NOT NULL DEFAULT '',
+	budget_quote REAL NOT NULL DEFAULT 0,
+	budget_base  REAL NOT NULL DEFAULT 0,
+	created_at   TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS trades (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	bot_id   TEXT NOT NULL,
+	symbol   TEXT NOT NULL,
+	side     TEXT NOT NULL,
+	price    REAL NOT NULL,
+	qty      REAL NOT NULL,
+	fee      REAL NOT NULL DEFAULT 0,
+	order_id TEXT NOT NULL DEFAULT '',
+	ts       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trades_bot ON trades(bot_id);
+`
+
+// Open opens (creating if needed) a SQLite database at path and ensures schema.
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	// modernc sqlite is safe with a single writer; keep it simple.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *Store) SaveBot(b BotRecord) error {
+	_, err := s.db.Exec(`
+INSERT INTO bots (id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	symbol=excluded.symbol, strategy=excluded.strategy, params_json=excluded.params_json,
+	status=excluded.status, mode=excluded.mode, budget_quote=excluded.budget_quote,
+	budget_base=excluded.budget_base, created_at=excluded.created_at`,
+		b.ID, b.Symbol, b.Strategy, b.ParamsJSON, b.Status, b.Mode,
+		b.BudgetQuote, b.BudgetBase, b.CreatedAt.UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func (s *Store) DeleteBot(id string) error {
+	_, err := s.db.Exec(`DELETE FROM bots WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) ListBots() ([]BotRecord, error) {
+	rows, err := s.db.Query(`
+SELECT id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at
+FROM bots ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []BotRecord
+	for rows.Next() {
+		var b BotRecord
+		var created string
+		if err := rows.Scan(&b.ID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode,
+			&b.BudgetQuote, &b.BudgetBase, &created); err != nil {
+			return nil, err
+		}
+		b.CreatedAt, _ = time.Parse(time.RFC3339, created)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SaveTrade(t TradeRecord) error {
+	_, err := s.db.Exec(`
+INSERT INTO trades (bot_id, symbol, side, price, qty, fee, order_id, ts)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.BotID, t.Symbol, t.Side, t.Price, t.Qty, t.Fee, t.OrderID, t.TS.UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+// ListTrades returns trades for a bot (or all bots if botID is empty), most
+// recent first, limited to limit (<=0 means no limit).
+func (s *Store) ListTrades(botID string, limit int) ([]TradeRecord, error) {
+	q := `SELECT id, bot_id, symbol, side, price, qty, fee, order_id, ts FROM trades`
+	var args []any
+	if botID != "" {
+		q += ` WHERE bot_id = ?`
+		args = append(args, botID)
+	}
+	q += ` ORDER BY id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TradeRecord
+	for rows.Next() {
+		var t TradeRecord
+		var ts string
+		if err := rows.Scan(&t.ID, &t.BotID, &t.Symbol, &t.Side, &t.Price, &t.Qty, &t.Fee, &t.OrderID, &ts); err != nil {
+			return nil, err
+		}
+		t.TS, _ = time.Parse(time.RFC3339, ts)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

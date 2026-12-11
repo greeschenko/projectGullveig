@@ -186,3 +186,53 @@ func TestSyncRoutesFillsAndCancels(t *testing.T) {
 		t.Errorf("cancels routed = %d, want 2", strat.cancels)
 	}
 }
+
+type fakePersist struct {
+	savedBots   int
+	deletedBots int
+	savedTrades int
+}
+
+func (f *fakePersist) SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error {
+	f.savedBots++
+	return nil
+}
+func (f *fakePersist) DeleteBot(id string) error { f.deletedBots++; return nil }
+func (f *fakePersist) SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error {
+	f.savedTrades++
+	return nil
+}
+
+func TestPersistenceHooks(t *testing.T) {
+	broker := &fakeFillBroker{}
+	strat := &testStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	m.SetMode("testnet")
+
+	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp.savedBots != 1 {
+		t.Errorf("SaveBot called %d times, want 1", fp.savedBots)
+	}
+
+	broker.events = []strategy.OrderEvent{{OrderID: "o1", Status: exchange.OrderStatusFilled}}
+	m.SyncOnce(context.Background())
+	if fp.savedTrades != 1 {
+		t.Errorf("SaveTrade called %d times, want 1", fp.savedTrades)
+	}
+
+	if err := m.Stop(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if fp.deletedBots != 1 {
+		t.Errorf("DeleteBot called %d times, want 1", fp.deletedBots)
+	}
+}

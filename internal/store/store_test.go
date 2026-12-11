@@ -1,0 +1,111 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func TestSaveAndListBots(t *testing.T) {
+	s := newStore(t)
+	b := BotRecord{
+		ID: "bot-1", Symbol: "ETHUSDT", Strategy: "grid",
+		ParamsJSON: `{"gridSize":4}`, Status: "running", Mode: "testnet",
+		BudgetQuote: 500, BudgetBase: 0.1, CreatedAt: time.Unix(1000, 0).UTC(),
+	}
+	if err := s.SaveBot(b); err != nil {
+		t.Fatalf("SaveBot failed: %v", err)
+	}
+	bots, err := s.ListBots()
+	if err != nil {
+		t.Fatalf("ListBots failed: %v", err)
+	}
+	if len(bots) != 1 {
+		t.Fatalf("expected 1 bot, got %d", len(bots))
+	}
+	if bots[0].ID != "bot-1" || bots[0].Symbol != "ETHUSDT" || bots[0].BudgetQuote != 500 {
+		t.Fatalf("unexpected bot: %+v", bots[0])
+	}
+}
+
+func TestSaveBotUpsert(t *testing.T) {
+	s := newStore(t)
+	b := BotRecord{ID: "bot-1", Symbol: "ETHUSDT", Strategy: "grid", Status: "running", Mode: "testnet"}
+	_ = s.SaveBot(b)
+	b.Status = "stopped"
+	if err := s.SaveBot(b); err != nil {
+		t.Fatal(err)
+	}
+	bots, _ := s.ListBots()
+	if len(bots) != 1 || bots[0].Status != "stopped" {
+		t.Fatalf("upsert failed: %+v", bots)
+	}
+}
+
+func TestDeleteBot(t *testing.T) {
+	s := newStore(t)
+	_ = s.SaveBot(BotRecord{ID: "bot-1"})
+	if err := s.DeleteBot("bot-1"); err != nil {
+		t.Fatal(err)
+	}
+	bots, _ := s.ListBots()
+	if len(bots) != 0 {
+		t.Fatalf("expected 0 bots after delete, got %d", len(bots))
+	}
+}
+
+func TestSaveAndListTrades(t *testing.T) {
+	s := newStore(t)
+	for i := 0; i < 3; i++ {
+		err := s.SaveTrade(TradeRecord{
+			BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY",
+			Price: 2000, Qty: 0.01, Fee: 0.01, OrderID: "o",
+			TS: time.Unix(int64(1000+i), 0).UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	trades, err := s.ListTrades("bot-1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trades) != 2 {
+		t.Fatalf("expected 2 trades (limit), got %d", len(trades))
+	}
+	// most recent first
+	if trades[0].TS.Before(trades[1].TS) {
+		t.Error("trades should be most-recent-first")
+	}
+}
+
+func TestPersistenceAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.SaveBot(BotRecord{ID: "bot-x", Symbol: "BTCUSDT", Strategy: "grid"})
+	_ = s.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	t.Cleanup(func() { _ = s2.Close() })
+	bots, _ := s2.ListBots()
+	if len(bots) != 1 || bots[0].ID != "bot-x" {
+		t.Fatalf("data not persisted across reopen: %+v", bots)
+	}
+}
