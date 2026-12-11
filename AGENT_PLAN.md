@@ -227,4 +227,11 @@ backtest, коли зупиняти).
 - [x] `market` analytics (volatility/ATR/trend/range/volume) + real-klines backtest; exchange `GetKlines`; API `/symbols`, `/market/stats`, `/klines`, `/backtest`; MCP `list_symbols`, `get_market_stats`, `get_klines`, `backtest_grid`
 - [x] `gullveig-mcp` (stdio MCP bridge) + `report_decision` → `/agent/decision`; tools: start_bot, stop_bot, list_bots, get_bot_status, get_budget, emergency_stop, report_decision
 - [x] guardrails (maxBots/maxPerBot/maxTotalPct), kill switch (Halt/Resume/EmergencyStop + /resume + UI button), audit log (SQLite `audit` + manager hooks), live-gate (`--allow-live`)
+- [x] `AGENT_PLAYBOOK.md` — операційний плейбук агента (вибір пар через get_market_stats, валідація через backtest_grid, report_decision → start_bot, моніторинг, kill switch)
+
+### Залишок (опційно)
+- [ ] міграція `cmd/app` на `core.Bot` (наразі back-compat працює через старий trader-шлях)
+- [ ] bearer-token авторизація для віддаленого доступу до панелі/API
+- [ ] per-bot equity-графік у панелі (окрім бюджету)
+- [ ] повний equity/drawdown автобрейкер (зараз kill switch ручний)
 
