@@ -225,6 +225,6 @@ backtest, коли зупиняти).
 - [x] API публікує `bot.started`/`bot.stopped`/`risk.emergency_stop`; демон публікує `budget` кожні 5с
 - [x] uPlot-графік (reserved/available over time) + HTMX-фрагменти (`/ui/bots` start/stop, `/ui/emergency-stop`) з тестами
 - [ ] `market` analytics (vol/ATR/spread) + real-klines backtest
-- [ ] `gullveig-mcp` + `report_decision`
+- [x] `gullveig-mcp` (stdio MCP bridge) + `report_decision` → `/agent/decision`; tools: start_bot, stop_bot, list_bots, get_bot_status, get_budget, emergency_stop, report_decision
 - [ ] guardrails/audit/kill switch/testnet-default
 

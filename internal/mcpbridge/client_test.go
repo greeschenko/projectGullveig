@@ -1,0 +1,155 @@
+package mcpbridge
+
+import (
+	"context"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/core"
+	"greeschenko/projectGullveig/internal/events"
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/wallet"
+)
+
+type noopBroker struct{}
+
+func (noopBroker) PlaceLimit(context.Context, exchange.OrderSide, float64, float64) (string, error) {
+	return "noop", nil
+}
+func (noopBroker) Cancel(context.Context, string) error { return nil }
+func (noopBroker) Filters() exchange.SymbolFilters      { return exchange.SymbolFilters{} }
+
+type testStrategy struct{}
+
+func (testStrategy) Name() string { return "test" }
+func (testStrategy) Init(context.Context, strategy.Market, map[string]any, *wallet.Ledger) error {
+	return nil
+}
+func (testStrategy) OnTick(context.Context, strategy.Market) error { return nil }
+func (testStrategy) OnFill(context.Context, strategy.Fill) error   { return nil }
+func (testStrategy) State() any                                    { return nil }
+
+func fixedMarket(context.Context) (strategy.Market, error) {
+	return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+}
+
+func newDaemon(t *testing.T) (*Client, *events.Bus, *manager.Manager) {
+	t.Helper()
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return testStrategy{}, nil },
+	)
+	bus := events.NewBus(20)
+	srv := api.New(mgr, nil)
+	srv.SetBus(bus)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return New(ts.URL), bus, mgr
+}
+
+func TestStartListStop(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	ctx := context.Background()
+
+	id, err := c.StartBot(ctx, StartBotParams{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100,
+		IntervalSeconds: 3600, StartPrice: 2000,
+	})
+	if err != nil {
+		t.Fatalf("StartBot failed: %v", err)
+	}
+	if id != "bot-1" {
+		t.Fatalf("id = %q, want bot-1", id)
+	}
+
+	bots, err := c.ListBots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 1 || bots[0].Symbol != "ETHUSDT" {
+		t.Fatalf("unexpected bots: %+v", bots)
+	}
+
+	got, err := c.GetBot(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != id {
+		t.Fatalf("GetBot id = %q", got.ID)
+	}
+
+	if err := c.StopBot(ctx, id); err != nil {
+		t.Fatalf("StopBot failed: %v", err)
+	}
+	bots, _ = c.ListBots(ctx)
+	if len(bots) != 0 {
+		t.Fatal("expected no bots after stop")
+	}
+}
+
+func TestBudget(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	ctx := context.Background()
+	_, err := c.StartBot(ctx, StartBotParams{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 300, BudgetBase: 2, StartPrice: 2000, IntervalSeconds: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.Budget(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ReservedQuote != 300 || b.ReservedBase != 2 {
+		t.Fatalf("unexpected budget: %+v", b)
+	}
+}
+
+func TestEmergencyStop(t *testing.T) {
+	c, _, mgr := newDaemon(t)
+	ctx := context.Background()
+	_, _ = c.StartBot(ctx, StartBotParams{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, StartPrice: 2000, IntervalSeconds: 3600})
+	if err := c.EmergencyStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(mgr.List()) != 0 {
+		t.Fatal("all bots should be stopped")
+	}
+}
+
+func TestReportDecisionPublishesEvent(t *testing.T) {
+	c, bus, _ := newDaemon(t)
+	ch, unsub := bus.Subscribe()
+	defer unsub()
+
+	if err := c.ReportDecision(context.Background(), "start grid", "low volatility", "start_bot"); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case e := <-ch:
+			if e.Type == "agent.action" {
+				if e.Data["summary"] != "start grid" {
+					t.Errorf("summary = %v", e.Data["summary"])
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("no agent.action event received")
+		}
+	}
+}
+
+func TestStartBotError(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	// over budget -> 400
+	_, err := c.StartBot(context.Background(), StartBotParams{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 99999, StartPrice: 2000})
+	if err == nil {
+		t.Fatal("expected error for over-budget start")
+	}
+}

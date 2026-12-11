@@ -30,6 +30,7 @@ gullveig
 gullveig-check
 gullveig-backtest
 gullveigd
+gullveig-mcp
 bot.log
 *_state.json
 *.off

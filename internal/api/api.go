@@ -50,6 +50,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /bots/{id}", s.handleGetBot)
 	mux.HandleFunc("DELETE /bots/{id}", s.handleStopBot)
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
+	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -157,6 +158,31 @@ func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish("risk.emergency_stop", map[string]any{})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped"})
+}
+
+type decisionRequest struct {
+	Summary   string `json:"summary"`
+	Rationale string `json:"rationale"`
+	Action    string `json:"action"`
+}
+
+// handleAgentDecision records an agent's reasoning and publishes it for the UI.
+func (s *Server) handleAgentDecision(w http.ResponseWriter, r *http.Request) {
+	var d decisionRequest
+	if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if d.Summary == "" {
+		writeError(w, http.StatusBadRequest, "summary is required")
+		return
+	}
+	s.publish("agent.action", map[string]any{
+		"summary":   d.Summary,
+		"rationale": d.Rationale,
+		"action":    d.Action,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "recorded"})
 }
 
 type botView struct {

@@ -99,6 +99,44 @@ and max drawdown.
 > The simulator is a simplified, long-biased grid model intended for relative
 > parameter comparison, not an exact replay of live execution.
 
+## Live control daemon & agent (MCP)
+
+`gullveigd` runs the trading engine, the HTTP control API and a live web
+dashboard (real-time events over WebSocket, uPlot chart, HTMX controls):
+
+```bash
+make gullveigd
+./gullveigd -addr :8080        # dashboard: http://localhost:8080/
+```
+
+`gullveig-mcp` is a stdio MCP server that bridges an MCP client (e.g. the
+OpenCode agent) to the daemon:
+
+```bash
+make mcp
+./gullveig-mcp -daemon http://localhost:8080
+```
+
+Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
+`get_budget`, `emergency_stop`, `report_decision`.
+
+Register it in your OpenCode MCP configuration (schema varies by version):
+
+```json
+{
+  "mcp": {
+    "gullveig": {
+      "type": "local",
+      "command": ["./gullveig-mcp", "-daemon", "http://localhost:8080"],
+      "enabled": true
+    }
+  }
+}
+```
+
+The agent should call `report_decision` before acting so its reasoning appears
+in the dashboard's live feed.
+
 ## Requirements
 
 - Go 1.24+
