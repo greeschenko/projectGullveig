@@ -220,7 +220,10 @@ backtest, коли зупиняти).
 - [ ] міграція `cmd/app` на `core.Bot` (зберегти back-compat)
 
 ### Далі — Фаза B+ (веб) та C/D
-- [ ] `events` pub/sub + WebSocket hub + HTMX-панель (uPlot, embed)
+- [x] `events` pub/sub + ring buffer (TDD)
+- [x] `internal/web`: WebSocket hub (стрім JSON подій) + дашборд (server-rendered HTML, embed) + live-фід
+- [x] API публікує `bot.started`/`bot.stopped`/`risk.emergency_stop`; демон публікує `budget` кожні 5с
+- [ ] uPlot-графіки (equity/PnL) + HTMX-фрагменти для дій (start/stop/backtest)
 - [ ] `market` analytics (vol/ATR/spread) + real-klines backtest
 - [ ] `gullveig-mcp` + `report_decision`
 - [ ] guardrails/audit/kill switch/testnet-default

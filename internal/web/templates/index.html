@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gullveig — Trading Control</title>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
+    header { padding: 16px 24px; border-bottom: 1px solid #23262d; display: flex; gap: 24px; align-items: baseline; }
+    header h1 { font-size: 18px; margin: 0; }
+    .muted { color: #8b93a1; font-size: 13px; }
+    main { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; padding: 24px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #23262d; }
+    th { color: #8b93a1; font-weight: 500; }
+    .card { background: #161a21; border: 1px solid #23262d; border-radius: 10px; padding: 16px; }
+    .card h2 { font-size: 14px; margin: 0 0 12px; color: #8b93a1; font-weight: 600; }
+    #feed { list-style: none; margin: 0; padding: 0; font-family: ui-monospace, monospace; font-size: 12px; max-height: 70vh; overflow: auto; }
+    #feed li { padding: 3px 0; border-bottom: 1px dashed #1d2128; color: #b9c2cf; }
+    .running { color: #4ade80; }
+    .stopped { color: #f87171; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>⚙️ Gullveig</h1>
+    <span class="muted">Reserved quote: {{printf "%.2f" .ReservedQuote}}</span>
+    <span class="muted">Available quote: {{printf "%.2f" .AvailableQuote}}</span>
+    <span class="muted">Bots: {{len .Bots}}</span>
+  </header>
+  <main>
+    <section class="card">
+      <h2>Bots</h2>
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Symbol</th><th>Strategy</th><th>Status</th><th>Budget</th><th>Realized</th></tr>
+        </thead>
+        <tbody>
+          {{range .Bots}}
+          <tr>
+            <td>{{.ID}}</td>
+            <td>{{.Symbol}}</td>
+            <td>{{.Strategy}}</td>
+            <td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td>
+            <td>{{printf "%.2f" .BudgetQuote}}</td>
+            <td>{{printf "%.4f" .Realized}}</td>
+          </tr>
+          {{else}}
+          <tr><td colspan="6" class="muted">No bots running.</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </section>
+    <section class="card">
+      <h2>Live events</h2>
+      <ul id="feed"></ul>
+    </section>
+  </main>
+  <script>
+    (function () {
+      const feed = document.getElementById('feed');
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(proto + '://' + location.host + '/ws');
+      ws.onmessage = function (m) {
+        let e;
+        try { e = JSON.parse(m.data); } catch (_) { return; }
+        const li = document.createElement('li');
+        const t = e.time ? new Date(e.time).toLocaleTimeString() : '';
+        li.textContent = t + '  ' + e.type + '  ' + JSON.stringify(e.data || {});
+        feed.prepend(li);
+        while (feed.children.length > 50) feed.removeChild(feed.lastChild);
+      };
+    })();
+  </script>
+</body>
+</html>

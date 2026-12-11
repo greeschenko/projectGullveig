@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/manager"
 )
 
@@ -17,15 +18,31 @@ type PriceFunc func(ctx context.Context, symbol string) (float64, error)
 type Server struct {
 	mgr   *manager.Manager
 	price PriceFunc
+	bus   *events.Bus
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
 	return &Server{mgr: mgr, price: price}
 }
 
-// Handler returns the HTTP handler with all routes registered.
+// SetBus attaches an event bus for live updates.
+func (s *Server) SetBus(bus *events.Bus) { s.bus = bus }
+
+func (s *Server) publish(eventType string, data map[string]any) {
+	if s.bus != nil {
+		s.bus.Publish(events.Event{Type: eventType, Data: data})
+	}
+}
+
+// Handler returns a standalone HTTP handler with all routes registered.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.Register(mux)
+	return mux
+}
+
+// Register adds API routes to mux.
+func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /budget", s.handleBudget)
 	mux.HandleFunc("GET /bots", s.handleListBots)
@@ -33,7 +50,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /bots/{id}", s.handleGetBot)
 	mux.HandleFunc("DELETE /bots/{id}", s.handleStopBot)
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
-	return mux
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -120,14 +136,17 @@ func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.publish("bot.started", map[string]any{"id": id, "symbol": req.Symbol, "strategy": req.Strategy})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
 func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.Stop(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := s.mgr.Stop(r.Context(), id); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	s.publish("bot.stopped", map[string]any{"id": id})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -136,6 +155,7 @@ func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.publish("risk.emergency_stop", map[string]any{})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped"})
 }
 
