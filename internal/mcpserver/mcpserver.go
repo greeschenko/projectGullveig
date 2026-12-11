@@ -207,6 +207,75 @@ func New(client *mcpbridge.Client) *server.MCPServer {
 		return jsonResult(res)
 	})
 
+	s.AddTool(mcp.NewTool("update_bot_params",
+		mcp.WithDescription("Update a running bot's params (stops and restarts it with the same budget)."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Bot id")),
+		mcp.WithNumber("priceRange", mcp.Description("New grid width")),
+		mcp.WithNumber("gridSize", mcp.Description("New grid steps")),
+		mcp.WithNumber("tradeAmount", mcp.Description("New base qty per order")),
+		mcp.WithNumber("startPrice", mcp.Description("Grid center price (default: current)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		params := map[string]any{}
+		if v := req.GetFloat("priceRange", 0); v > 0 {
+			params["priceRange"] = v
+		}
+		if v := req.GetFloat("gridSize", 0); v > 0 {
+			params["gridSize"] = v
+		}
+		if v := req.GetFloat("tradeAmount", 0); v > 0 {
+			params["tradeAmount"] = v
+		}
+		if err := client.UpdateBot(ctx, id, params, req.GetFloat("startPrice", 0)); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText("updated " + id), nil
+	})
+
+	s.AddTool(mcp.NewTool("get_portfolio",
+		mcp.WithDescription("Get aggregate portfolio: net worth, realized and unrealized PnL."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		p, err := client.Portfolio(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(p)
+	})
+
+	s.AddTool(mcp.NewTool("get_risk_limits",
+		mcp.WithDescription("Get current global risk limits."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		l, err := client.RiskLimits(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(l)
+	})
+
+	s.AddTool(mcp.NewTool("set_risk_limits",
+		mcp.WithDescription("Set global risk limits (guardrails + auto drawdown breaker)."),
+		mcp.WithNumber("maxBots", mcp.Description("Max concurrent bots")),
+		mcp.WithNumber("maxPerBotBudget", mcp.Description("Max quote budget per bot")),
+		mcp.WithNumber("maxTotalBudgetPct", mcp.Description("Max fraction of total quote reserved (0..1)")),
+		mcp.WithNumber("maxPairExposure", mcp.Description("Max total quote budget per symbol")),
+		mcp.WithNumber("globalMaxDrawdownPct", mcp.Description("Auto-stop when aggregate drawdown exceeds %")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		lim := mcpbridge.RiskLimits{
+			MaxBots:              req.GetInt("maxBots", 0),
+			MaxPerBotBudget:      req.GetFloat("maxPerBotBudget", 0),
+			MaxTotalBudgetPct:    req.GetFloat("maxTotalBudgetPct", 0),
+			MaxPairExposure:      req.GetFloat("maxPairExposure", 0),
+			GlobalMaxDrawdownPct: req.GetFloat("globalMaxDrawdownPct", 0),
+		}
+		if err := client.SetRiskLimits(ctx, lim); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(lim)
+	})
+
 	return s
 }
 

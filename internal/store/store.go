@@ -43,6 +43,17 @@ type AuditRecord struct {
 	TS     time.Time
 }
 
+// EquityRecord is a per-bot equity snapshot over time.
+type EquityRecord struct {
+	ID         int64
+	BotID      string
+	TS         time.Time
+	NetWorth   float64
+	Realized   float64
+	Unrealized float64
+	Drawdown   float64
+}
+
 // Store is a SQLite-backed persistence layer.
 type Store struct {
 	db *sql.DB
@@ -79,6 +90,16 @@ CREATE TABLE IF NOT EXISTS audit (
 	detail TEXT NOT NULL DEFAULT '',
 	ts     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS equity (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	bot_id     TEXT NOT NULL,
+	ts         TEXT NOT NULL,
+	net_worth  REAL NOT NULL,
+	realized   REAL NOT NULL DEFAULT 0,
+	unrealized REAL NOT NULL DEFAULT 0,
+	drawdown   REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_equity_bot ON equity(bot_id);
 `
 
 // Open opens (creating if needed) a SQLite database at path and ensures schema.
@@ -186,6 +207,54 @@ func (s *Store) ListAudit(limit int) ([]AuditRecord, error) {
 		}
 		a.TS, _ = time.Parse(time.RFC3339, ts)
 		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ListTrades returns trades for a bot (or all bots if botID is empty), most
+// recent first, limited to limit (<=0 means no limit).
+func (s *Store) SaveEquity(e EquityRecord) error {
+	_, err := s.db.Exec(`
+INSERT INTO equity (bot_id, ts, net_worth, realized, unrealized, drawdown)
+VALUES (?, ?, ?, ?, ?, ?)`,
+		e.BotID, e.TS.UTC().Format(time.RFC3339), e.NetWorth, e.Realized, e.Unrealized, e.Drawdown,
+	)
+	return err
+}
+
+// ListEquity returns a bot's equity snapshots in chronological order, capped to
+// the most recent limit entries (<=0 means all).
+func (s *Store) ListEquity(botID string, limit int) ([]EquityRecord, error) {
+	q := `SELECT id, bot_id, ts, net_worth, realized, unrealized, drawdown FROM equity`
+	var args []any
+	if botID != "" {
+		q += ` WHERE bot_id = ?`
+		args = append(args, botID)
+	}
+	q += ` ORDER BY id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []EquityRecord
+	for rows.Next() {
+		var e EquityRecord
+		var ts string
+		if err := rows.Scan(&e.ID, &e.BotID, &ts, &e.NetWorth, &e.Realized, &e.Unrealized, &e.Drawdown); err != nil {
+			return nil, err
+		}
+		e.TS, _ = time.Parse(time.RFC3339, ts)
+		out = append(out, e)
+	}
+	// reverse to chronological order
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out, rows.Err()
 }

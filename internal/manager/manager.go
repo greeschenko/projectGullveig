@@ -20,15 +20,18 @@ type Persistence interface {
 	SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error
 	DeleteBot(id string) error
 	SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error
+	SaveEquity(botID string, ts time.Time, netWorth, realized, unrealized, drawdown float64) error
 	Audit(actor, action, detail string, ts time.Time) error
 }
 
 // RiskLimits are global guardrails enforced when starting bots. A zero value
 // for any field disables that particular limit.
 type RiskLimits struct {
-	MaxBots           int     // max concurrent bots
-	MaxPerBotBudget   float64 // max quote budget per bot
-	MaxTotalBudgetPct float64 // max fraction (0..1) of total quote that may be reserved
+	MaxBots              int     `json:"maxBots"`
+	MaxPerBotBudget      float64 `json:"maxPerBotBudget"`
+	MaxTotalBudgetPct    float64 `json:"maxTotalBudgetPct"`
+	MaxPairExposure      float64 `json:"maxPairExposure"`
+	GlobalMaxDrawdownPct float64 `json:"globalMaxDrawdownPct"`
 }
 
 // BrokerFactory creates a broker for a symbol (exchange-backed in production).
@@ -86,6 +89,8 @@ type Manager struct {
 	mode    string
 	limits  RiskLimits
 	halted  bool
+
+	peakNetWorth float64
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -127,6 +132,33 @@ func (m *Manager) SetLimits(l RiskLimits) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.limits = l
+}
+
+// Limits returns the current global risk limits.
+func (m *Manager) Limits() RiskLimits {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.limits
+}
+
+// Portfolio aggregates per-bot ledger snapshots at each bot's last price.
+type Portfolio struct {
+	Bots          int     `json:"bots"`
+	TotalNetWorth float64 `json:"totalNetWorth"`
+	Realized      float64 `json:"realized"`
+	Unrealized    float64 `json:"unrealized"`
+}
+
+func (m *Manager) Portfolio() Portfolio {
+	var p Portfolio
+	for _, rec := range m.List() {
+		s := rec.Ledger.Snapshot(rec.Bot.MarketPrice())
+		p.Bots++
+		p.TotalNetWorth += s.NetWorth
+		p.Realized += s.Realized
+		p.Unrealized += s.Unrealized
+	}
+	return p
 }
 
 // Halt engages the kill switch: no new bots can start until Resume is called.
@@ -174,6 +206,17 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	if m.limits.MaxPerBotBudget > 0 && req.BudgetQuote > m.limits.MaxPerBotBudget {
 		return "", fmt.Errorf("per-bot budget %v exceeds limit %v", req.BudgetQuote, m.limits.MaxPerBotBudget)
+	}
+	if m.limits.MaxPairExposure > 0 {
+		var symReserved float64
+		for _, r := range m.bots {
+			if r.Symbol == req.Symbol {
+				symReserved += r.BudgetQuote
+			}
+		}
+		if symReserved+req.BudgetQuote > m.limits.MaxPairExposure {
+			return "", fmt.Errorf("pair exposure %v would exceed limit %v for %s", symReserved+req.BudgetQuote, m.limits.MaxPairExposure, req.Symbol)
+		}
 	}
 	if m.limits.MaxTotalBudgetPct > 0 && m.totalQuote > 0 {
 		cap := m.totalQuote * m.limits.MaxTotalBudgetPct
@@ -276,6 +319,33 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	return firstErr
 }
 
+// Update stops and restarts a bot with new params (same id/symbol/strategy/budget).
+func (m *Manager) Update(ctx context.Context, id string, params map[string]any, startPrice float64, interval time.Duration) error {
+	m.mu.Lock()
+	rec, ok := m.bots[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("unknown bot %s", id)
+	}
+	req := StartRequest{
+		ID:          id,
+		Symbol:      rec.Symbol,
+		Strategy:    rec.Strategy,
+		Params:      params,
+		BudgetQuote: rec.BudgetQuote,
+		BudgetBase:  rec.BudgetBase,
+		Interval:    interval,
+		StartPrice:  startPrice,
+	}
+	m.mu.Unlock()
+
+	if err := m.Stop(ctx, id); err != nil {
+		return err
+	}
+	_, err := m.Start(ctx, req)
+	return err
+}
+
 func (m *Manager) Get(id string) (Record, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -358,34 +428,64 @@ func (m *Manager) bumpSeq(id string) {
 	}
 }
 
-// syncOnce performs a single fill/cancel routing pass over all bots.
+// syncOnce performs a single fill/cancel routing pass over all bots, records
+// equity snapshots, and enforces the global drawdown breaker.
 func (m *Manager) syncOnce(ctx context.Context) {
-	for _, rec := range m.List() {
-		fs, ok := rec.Broker.(strategy.FillSource)
-		if !ok {
-			continue
-		}
-		events, err := fs.PollEvents(ctx)
-		if err != nil {
-			continue
-		}
-		for _, ev := range events {
-			switch ev.Status {
-			case exchange.OrderStatusFilled:
-				_ = rec.Bot.OnFill(ctx, strategy.Fill{
-					OrderID: ev.OrderID,
-					Symbol:  rec.Symbol,
-					Side:    ev.Side,
-					Price:   ev.Price,
-					Qty:     ev.Qty,
-					Fee:     ev.Fee,
-				})
-				if p := m.persistSink(); p != nil {
-					_ = p.SaveTrade(rec.ID, rec.Symbol, string(ev.Side), ev.Price, ev.Qty, ev.Fee, ev.OrderID, time.Now())
+	recs := m.List()
+	var totalNetWorth float64
+
+	for _, rec := range recs {
+		if fs, ok := rec.Broker.(strategy.FillSource); ok {
+			if events, err := fs.PollEvents(ctx); err == nil {
+				for _, ev := range events {
+					switch ev.Status {
+					case exchange.OrderStatusFilled:
+						_ = rec.Bot.OnFill(ctx, strategy.Fill{
+							OrderID: ev.OrderID,
+							Symbol:  rec.Symbol,
+							Side:    ev.Side,
+							Price:   ev.Price,
+							Qty:     ev.Qty,
+							Fee:     ev.Fee,
+						})
+						if p := m.persistSink(); p != nil {
+							_ = p.SaveTrade(rec.ID, rec.Symbol, string(ev.Side), ev.Price, ev.Qty, ev.Fee, ev.OrderID, time.Now())
+						}
+					case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:
+						rec.Bot.OnCancel(ctx, ev.OrderID)
+					}
 				}
-			case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:
-				rec.Bot.OnCancel(ctx, ev.OrderID)
 			}
+		}
+
+		snap := rec.Ledger.Snapshot(rec.Bot.MarketPrice())
+		totalNetWorth += snap.NetWorth
+		if p := m.persistSink(); p != nil {
+			_ = p.SaveEquity(rec.ID, time.Now(), snap.NetWorth, snap.Realized, snap.Unrealized, 0)
+		}
+	}
+
+	if len(recs) == 0 {
+		return
+	}
+
+	m.mu.Lock()
+	limits := m.limits
+	if totalNetWorth > m.peakNetWorth {
+		m.peakNetWorth = totalNetWorth
+	}
+	peak := m.peakNetWorth
+	halted := m.halted
+	m.mu.Unlock()
+
+	if limits.GlobalMaxDrawdownPct > 0 && peak > 0 && !halted {
+		ddPct := (peak - totalNetWorth) / peak * 100
+		if ddPct > limits.GlobalMaxDrawdownPct {
+			m.Halt()
+			if p := m.persistSink(); p != nil {
+				_ = p.Audit("system", "risk.auto_stop", fmt.Sprintf("%.2f%%", ddPct), time.Now())
+			}
+			_ = m.StopAll(ctx)
 		}
 	}
 }

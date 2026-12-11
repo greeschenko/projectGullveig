@@ -139,3 +139,26 @@ func TestAudit(t *testing.T) {
 		t.Fatalf("limit=1 should return 1 entry, got %d", len(limited))
 	}
 }
+
+func TestEquity(t *testing.T) {
+	s := newStore(t)
+	for i := 0; i < 3; i++ {
+		if err := s.SaveEquity(EquityRecord{
+			BotID: "bot-1", TS: time.Unix(int64(1000+i), 0).UTC(),
+			NetWorth: float64(100 + i), Realized: float64(i), Unrealized: 1, Drawdown: 0.5,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eq, err := s.ListEquity("bot-1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eq) != 2 {
+		t.Fatalf("expected 2 equity rows, got %d", len(eq))
+	}
+	// chronological: last two are netWorth 101 then 102
+	if eq[0].NetWorth != 101 || eq[1].NetWorth != 102 {
+		t.Fatalf("unexpected order/values: %+v", eq)
+	}
+}

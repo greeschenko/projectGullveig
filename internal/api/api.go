@@ -74,6 +74,11 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /market/stats", s.handleMarketStats)
 	mux.HandleFunc("GET /klines", s.handleKlines)
 	mux.HandleFunc("POST /backtest", s.handleBacktest)
+	mux.HandleFunc("PATCH /bots/{id}", s.handleUpdateBot)
+	mux.HandleFunc("GET /portfolio", s.handlePortfolio)
+	mux.HandleFunc("GET /pnl", s.handlePnL)
+	mux.HandleFunc("GET /settings/risk", s.handleGetRisk)
+	mux.HandleFunc("PUT /settings/risk", s.handlePutRisk)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -218,6 +223,77 @@ func (s *Server) handleAgentDecision(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSymbols(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"symbols": s.symbols})
+}
+
+func (s *Server) handlePortfolio(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.Portfolio())
+}
+
+func (s *Server) handlePnL(w http.ResponseWriter, _ *http.Request) {
+	p := s.mgr.Portfolio()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"realized":      p.Realized,
+		"unrealized":    p.Unrealized,
+		"totalNetWorth": p.TotalNetWorth,
+	})
+}
+
+func (s *Server) handleGetRisk(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.Limits())
+}
+
+func (s *Server) handlePutRisk(w http.ResponseWriter, r *http.Request) {
+	var l manager.RiskLimits
+	if err := json.NewDecoder(r.Body).Decode(&l); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	s.mgr.SetLimits(l)
+	s.publish("settings.risk", map[string]any{})
+	writeJSON(w, http.StatusOK, l)
+}
+
+type updateBotRequest struct {
+	Params          map[string]any `json:"params"`
+	StartPrice      float64        `json:"startPrice"`
+	IntervalSeconds float64        `json:"intervalSeconds"`
+}
+
+func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, ok := s.mgr.Get(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "bot not found")
+		return
+	}
+	var req updateBotRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	price := req.StartPrice
+	if price <= 0 {
+		if s.price == nil {
+			writeError(w, http.StatusBadRequest, "startPrice required")
+			return
+		}
+		p, err := s.price(r.Context(), rec.Symbol)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "price lookup failed: "+err.Error())
+			return
+		}
+		price = p
+	}
+	interval := time.Duration(req.IntervalSeconds * float64(time.Second))
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	if err := s.mgr.Update(r.Context(), id, req.Params, price, interval); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.publish("bot.updated", map[string]any{"id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
 func (s *Server) handleMarketStats(w http.ResponseWriter, r *http.Request) {

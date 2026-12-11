@@ -229,11 +229,26 @@ backtest, коли зупиняти).
 - [x] guardrails (maxBots/maxPerBot/maxTotalPct), kill switch (Halt/Resume/EmergencyStop + /resume + UI button), audit log (SQLite `audit` + manager hooks), live-gate (`--allow-live`)
 - [x] `AGENT_PLAYBOOK.md` — операційний плейбук агента (вибір пар через get_market_stats, валідація через backtest_grid, report_decision → start_bot, моніторинг, kill switch)
 
-### Залишок (опційно)
-- [ ] міграція `cmd/app` на `core.Bot` (наразі back-compat працює через старий trader-шлях)
-- [ ] bearer-token авторизація для віддаленого доступу до панелі/API
-- [ ] per-bot equity-графік у панелі (окрім бюджету)
-- [ ] повний equity/drawdown автобрейкер (зараз kill switch ручний)
+### Розширення (виконано)
+- [x] SQLite `equity`: таблиця + `SaveEquity/ListEquity`; періодичні снапшоти в `syncOnce`
+- [x] авто-drawdown breaker (`globalMaxDrawdownPct`) → Halt + StopAll + audit
+- [x] `maxPairExposure` guardrail
+- [x] `PATCH /bots/{id}` + `manager.Update` + MCP `update_bot_params`
+- [x] `GET /portfolio`, `GET /pnl` + MCP `get_portfolio`
+- [x] `GET/PUT /settings/risk` + MCP `get_risk_limits`/`set_risk_limits`
+- [x] bearer-token auth (`RequireToken` middleware, `-token`, токен у WS/HTMX через `?token=`)
+- [x] дашборд: net worth / realized / unrealized
+
+### Ще не зроблено (відкладено)
+- [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
+- [ ] reconciliation Σledger vs реальні баланси + відкриті ордери
+- [ ] per-bot equity-графік у UI (+ ендпоінт `/bots/{id}/equity`)
+- [ ] UI-екрани: bot detail, markets, settings-form, backtest
+- [ ] dry-run режим; явний live-confirmation handshake
+- [ ] `/api/*` prefix (зараз кореневі роути)
+- [ ] персистентність лімітів (`settings` таблиця; зараз in-memory з конфігу)
+- [ ] спред у аналітиці (немає orderbook → rangePct як проксі)
+- [ ] coverage gate, соак-прогін, глибший Playwright
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест

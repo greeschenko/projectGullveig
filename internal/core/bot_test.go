@@ -207,3 +207,21 @@ func TestBotStopCancelsAllOrders(t *testing.T) {
 		t.Fatalf("CancelAll called %d times, want 1", ms.cancelAlls)
 	}
 }
+
+func TestBotTracksMarketPrice(t *testing.T) {
+	ms := &mockStrategy{}
+	l := wallet.New(1000, 1, 2000)
+	b := New("bot-1", ms, l, time.Hour, func(context.Context) (strategy.Market, error) {
+		return strategy.Market{Symbol: "ETHUSDT", Price: 1234}, nil
+	})
+	if err := b.Start(context.Background(), strategy.Market{Price: 2000}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.TickOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.MarketPrice() != 1234 {
+		t.Fatalf("market price = %v, want 1234", b.MarketPrice())
+	}
+	_ = b.Stop(context.Background())
+}

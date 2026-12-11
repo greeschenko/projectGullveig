@@ -34,6 +34,7 @@ type Bot struct {
 	running bool
 	ticks   int64
 	lastErr error
+	price   float64
 
 	stop chan struct{}
 	done chan struct{}
@@ -88,6 +89,7 @@ func (b *Bot) runTick(ctx context.Context) {
 		b.setError(err)
 		return
 	}
+	b.setPrice(m.Price)
 	if err := b.strategy.OnTick(ctx, m); err != nil {
 		b.setError(err)
 		return
@@ -105,6 +107,7 @@ func (b *Bot) TickOnce(ctx context.Context) error {
 		b.setError(err)
 		return err
 	}
+	b.setPrice(m.Price)
 	if err := b.strategy.OnTick(ctx, m); err != nil {
 		b.setError(err)
 		return err
@@ -167,6 +170,21 @@ func (b *Bot) setError(err error) {
 	b.mu.Lock()
 	b.lastErr = err
 	b.mu.Unlock()
+}
+
+func (b *Bot) setPrice(p float64) {
+	b.mu.Lock()
+	if p > 0 {
+		b.price = p
+	}
+	b.mu.Unlock()
+}
+
+// MarketPrice returns the last observed market price (0 if none yet).
+func (b *Bot) MarketPrice() float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.price
 }
 
 // Ledger exposes the bot's isolated ledger (read-only use recommended).

@@ -64,6 +64,9 @@ type dashboardData struct {
 	Bots           []botRow
 	ReservedQuote  float64
 	AvailableQuote float64
+	NetWorth       float64
+	Realized       float64
+	Unrealized     float64
 	Error          string
 }
 
@@ -82,10 +85,14 @@ func (s *Server) buildData(errMsg string) dashboardData {
 			Realized:    r.Ledger.Realized(),
 		})
 	}
+	p := s.mgr.Portfolio()
 	return dashboardData{
 		Bots:           rows,
 		ReservedQuote:  s.mgr.ReservedQuote(),
 		AvailableQuote: s.mgr.AvailableQuote(),
+		NetWorth:       p.TotalNetWorth,
+		Realized:       p.Realized,
+		Unrealized:     p.Unrealized,
 		Error:          errMsg,
 	}
 }

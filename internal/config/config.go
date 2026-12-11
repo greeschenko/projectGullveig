@@ -30,9 +30,11 @@ type Config struct {
 		DBFile     string `yaml:"dbFile"`
 	} `yaml:"state"`
 	Risk struct {
-		MaxBots           int     `yaml:"maxBots"`
-		MaxPerBotBudget   float64 `yaml:"maxPerBotBudget"`
-		MaxTotalBudgetPct float64 `yaml:"maxTotalBudgetPct"`
+		MaxBots              int     `yaml:"maxBots"`
+		MaxPerBotBudget      float64 `yaml:"maxPerBotBudget"`
+		MaxTotalBudgetPct    float64 `yaml:"maxTotalBudgetPct"`
+		MaxPairExposure      float64 `yaml:"maxPairExposure"`
+		GlobalMaxDrawdownPct float64 `yaml:"globalMaxDrawdownPct"`
 	} `yaml:"risk"`
 	Symbols []string `yaml:"symbols"`
 	Trading struct {
@@ -92,17 +94,19 @@ func (c *Config) TradableSymbols() []string {
 }
 
 // RiskSettings returns global risk limits with sane defaults:
-// maxBots=10, maxTotalBudgetPct=0.9, per-bot budget unlimited (0).
-func (c *Config) RiskSettings() (maxBots int, maxPerBotBudget, maxTotalBudgetPct float64) {
+// maxBots=10, maxTotalBudgetPct=0.9, others unlimited (0).
+func (c *Config) RiskSettings() (maxBots int, maxPerBotBudget, maxTotalBudgetPct, maxPairExposure, globalMaxDrawdownPct float64) {
 	maxBots = c.Risk.MaxBots
 	if maxBots <= 0 {
 		maxBots = 10
 	}
-	maxPerBotBudget = c.Risk.MaxPerBotBudget // 0 = unlimited
+	maxPerBotBudget = c.Risk.MaxPerBotBudget
 	maxTotalBudgetPct = c.Risk.MaxTotalBudgetPct
 	if maxTotalBudgetPct <= 0 {
 		maxTotalBudgetPct = 0.9
 	}
+	maxPairExposure = c.Risk.MaxPairExposure
+	globalMaxDrawdownPct = c.Risk.GlobalMaxDrawdownPct
 	return
 }
 

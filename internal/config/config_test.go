@@ -80,15 +80,17 @@ func TestLoadConfig(t *testing.T) {
 
 func TestRiskSettings(t *testing.T) {
 	c := &Config{}
-	mb, mpb, mtp := c.RiskSettings()
-	if mb != 10 || mpb != 0 || mtp != 0.9 {
-		t.Fatalf("defaults = %d/%v/%v, want 10/0/0.9", mb, mpb, mtp)
+	mb, mpb, mtp, mpe, gdd := c.RiskSettings()
+	if mb != 10 || mpb != 0 || mtp != 0.9 || mpe != 0 || gdd != 0 {
+		t.Fatalf("defaults = %d/%v/%v/%v/%v", mb, mpb, mtp, mpe, gdd)
 	}
 	c.Risk.MaxBots = 3
 	c.Risk.MaxPerBotBudget = 500
 	c.Risk.MaxTotalBudgetPct = 0.5
-	mb, mpb, mtp = c.RiskSettings()
-	if mb != 3 || mpb != 500 || mtp != 0.5 {
-		t.Fatalf("overrides = %d/%v/%v", mb, mpb, mtp)
+	c.Risk.MaxPairExposure = 400
+	c.Risk.GlobalMaxDrawdownPct = 12
+	mb, mpb, mtp, mpe, gdd = c.RiskSettings()
+	if mb != 3 || mpb != 500 || mtp != 0.5 || mpe != 400 || gdd != 12 {
+		t.Fatalf("overrides = %d/%v/%v/%v/%v", mb, mpb, mtp, mpe, gdd)
 	}
 }

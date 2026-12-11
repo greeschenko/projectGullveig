@@ -47,9 +47,16 @@ func (p storePersister) Audit(actor, action, detail string, ts time.Time) error 
 	return p.s.RecordAudit(actor, action, detail, ts)
 }
 
+func (p storePersister) SaveEquity(botID string, ts time.Time, netWorth, realized, unrealized, drawdown float64) error {
+	return p.s.SaveEquity(store.EquityRecord{
+		BotID: botID, TS: ts, NetWorth: netWorth, Realized: realized, Unrealized: unrealized, Drawdown: drawdown,
+	})
+}
+
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	allowLive := flag.Bool("allow-live", false, "allow live trading (required when mode=live)")
+	apiToken := flag.String("token", "", "optional bearer token required for API/UI/WS")
 	flag.Parse()
 
 	cfg, err := config.LoadConfig("config.yaml")
@@ -108,9 +115,15 @@ func main() {
 	mgr.SetRootContext(ctx)
 	mgr.SetMode(cfg.Mode)
 
-	maxBots, maxPerBot, maxPct := cfg.RiskSettings()
-	mgr.SetLimits(manager.RiskLimits{MaxBots: maxBots, MaxPerBotBudget: maxPerBot, MaxTotalBudgetPct: maxPct})
-	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "mode", cfg.Mode)
+	maxBots, maxPerBot, maxPct, maxPair, maxDD := cfg.RiskSettings()
+	mgr.SetLimits(manager.RiskLimits{
+		MaxBots:              maxBots,
+		MaxPerBotBudget:      maxPerBot,
+		MaxTotalBudgetPct:    maxPct,
+		MaxPairExposure:      maxPair,
+		GlobalMaxDrawdownPct: maxDD,
+	})
+	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "maxPairExposure", maxPair, "globalMaxDrawdownPct", maxDD, "mode", cfg.Mode)
 
 	if st, err := store.Open(cfg.DBFile()); err != nil {
 		log.Warn("Could not open state DB; running without persistence", "error", err)
@@ -134,7 +147,7 @@ func main() {
 	apiServer.Register(root)
 	webServer.Register(root)
 
-	httpServer := &http.Server{Addr: *addr, Handler: root}
+	httpServer := &http.Server{Addr: *addr, Handler: api.RequireToken(root, *apiToken)}
 
 	// Publish a periodic budget snapshot for the live dashboard feed.
 	go func() {

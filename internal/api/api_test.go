@@ -271,3 +271,60 @@ func TestMarketStatsNoSource(t *testing.T) {
 		t.Fatalf("expected 502 without klines source, got %d", resp.StatusCode)
 	}
 }
+
+func TestPortfolioAndPnl(t *testing.T) {
+	ts, _ := testServer(t, 1000, 10)
+	req := map[string]any{"symbol": "ETHUSDT", "strategy": "test", "budgetQuote": 400.0, "budgetBase": 2.0, "startPrice": 2000.0}
+	if resp, _ := doJSON(t, http.MethodPost, ts.URL+"/bots", req); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start status = %d", resp.StatusCode)
+	}
+	resp, out := doJSON(t, http.MethodGet, ts.URL+"/portfolio", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("portfolio status = %d", resp.StatusCode)
+	}
+	if out["bots"].(float64) != 1 {
+		t.Fatalf("portfolio bots = %v", out["bots"])
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/pnl", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pnl status = %d", resp.StatusCode)
+	}
+	if _, ok := out["realized"]; !ok {
+		t.Fatalf("pnl missing realized: %v", out)
+	}
+}
+
+func TestSettingsRisk(t *testing.T) {
+	ts, _ := testServer(t, 1000, 10)
+	resp, out := doJSON(t, http.MethodPut, ts.URL+"/settings/risk", map[string]any{
+		"maxBots": 5, "maxPerBotBudget": 250, "globalMaxDrawdownPct": 20,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put risk status = %d", resp.StatusCode)
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/settings/risk", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get risk status = %d", resp.StatusCode)
+	}
+	if out["maxBots"].(float64) != 5 || out["maxPerBotBudget"].(float64) != 250 {
+		t.Fatalf("unexpected limits: %v", out)
+	}
+}
+
+func TestUpdateBot(t *testing.T) {
+	ts, _ := testServer(t, 1000, 10)
+	req := map[string]any{"symbol": "ETHUSDT", "strategy": "test", "budgetQuote": 100.0, "startPrice": 2000.0}
+	_, out := doJSON(t, http.MethodPost, ts.URL+"/bots", req)
+	id, _ := out["id"].(string)
+	resp, _ := doJSON(t, http.MethodPatch, ts.URL+"/bots/"+id, map[string]any{
+		"params": map[string]any{"priceRange": 50.0}, "startPrice": 2000.0,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch status = %d", resp.StatusCode)
+	}
+	_, out = doJSON(t, http.MethodGet, ts.URL+"/bots", nil)
+	bots, _ := out["bots"].([]any)
+	if len(bots) != 1 {
+		t.Fatalf("bot should still exist after update, got %d", len(bots))
+	}
+}

@@ -26,6 +26,8 @@ risk:
   maxBots: 10
   maxPerBotBudget: 500
   maxTotalBudgetPct: 0.9
+  maxPairExposure: 500
+  globalMaxDrawdownPct: 15
 
 trading:
   pair: "ETHUSDT"

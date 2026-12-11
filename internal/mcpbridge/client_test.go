@@ -203,3 +203,36 @@ func TestBacktest(t *testing.T) {
 		// flat-ish series may or may not trade; just ensure it decodes
 	}
 }
+
+func TestUpdatePortfolioRisk(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	ctx := context.Background()
+
+	id, err := c.StartBot(ctx, StartBotParams{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, StartPrice: 2000, IntervalSeconds: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.UpdateBot(ctx, id, map[string]any{"priceRange": 50.0}, 2000); err != nil {
+		t.Fatalf("UpdateBot: %v", err)
+	}
+
+	p, err := c.Portfolio(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Bots != 1 {
+		t.Fatalf("portfolio bots = %d", p.Bots)
+	}
+
+	if err := c.SetRiskLimits(ctx, RiskLimits{MaxBots: 3, MaxPerBotBudget: 200, GlobalMaxDrawdownPct: 15}); err != nil {
+		t.Fatalf("SetRiskLimits: %v", err)
+	}
+	l, err := c.RiskLimits(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.MaxBots != 3 || l.MaxPerBotBudget != 200 || l.GlobalMaxDrawdownPct != 15 {
+		t.Fatalf("unexpected limits: %+v", l)
+	}
+}

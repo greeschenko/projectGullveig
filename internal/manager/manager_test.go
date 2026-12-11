@@ -192,6 +192,7 @@ type fakePersist struct {
 	deletedBots int
 	savedTrades int
 	audits      int
+	equities    int
 }
 
 func (f *fakePersist) SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error {
@@ -205,6 +206,10 @@ func (f *fakePersist) SaveTrade(botID, symbol, side string, price, qty, fee floa
 }
 func (f *fakePersist) Audit(actor, action, detail string, ts time.Time) error {
 	f.audits++
+	return nil
+}
+func (f *fakePersist) SaveEquity(botID string, ts time.Time, netWorth, realized, unrealized, drawdown float64) error {
+	f.equities++
 	return nil
 }
 
@@ -354,5 +359,100 @@ func TestStartWithProvidedIDAndSeqBump(t *testing.T) {
 	}
 	if id2 != "bot-6" {
 		t.Fatalf("next id = %q, want bot-6", id2)
+	}
+}
+
+func TestGuardrailPairExposure(t *testing.T) {
+	m := newMgr(1000, 10)
+	m.SetLimits(RiskLimits{MaxPairExposure: 150})
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err == nil {
+		t.Fatal("expected pair-exposure limit error")
+	}
+	// different symbol is fine
+	if _, err := m.Start(context.Background(), req("BTCUSDT", 100, 0)); err != nil {
+		t.Fatalf("other symbol should be allowed: %v", err)
+	}
+}
+
+func TestEquitySnapshotsWritten(t *testing.T) {
+	broker := &fakeFillBroker{}
+	strat := &testStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncOnce(context.Background())
+	if fp.equities < 1 {
+		t.Fatalf("expected equity snapshot, got %d", fp.equities)
+	}
+}
+
+func TestGlobalDrawdownBreaker(t *testing.T) {
+	broker := &fakeFillBroker{}
+	strat := &testStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	m.SetLimits(RiskLimits{GlobalMaxDrawdownPct: 10})
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	// Force a high peak so current net worth looks like a big drawdown.
+	m.mu.Lock()
+	m.peakNetWorth = 1e9
+	m.mu.Unlock()
+
+	m.SyncOnce(context.Background())
+
+	if !m.Halted() {
+		t.Fatal("expected breaker to halt trading")
+	}
+	if len(m.List()) != 0 {
+		t.Fatal("expected breaker to stop all bots")
+	}
+}
+
+func TestUpdateBotParams(t *testing.T) {
+	broker := &fakeFillBroker{}
+	strat := &testStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Update(context.Background(), id, map[string]any{"priceRange": 50.0}, 2000, time.Hour); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if _, ok := m.Get(id); !ok {
+		t.Fatal("bot should still exist after update")
+	}
+}
+
+func TestPortfolio(t *testing.T) {
+	m := newMgr(1000, 10)
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 500, 1)); err != nil {
+		t.Fatal(err)
+	}
+	p := m.Portfolio()
+	if p.Bots != 1 {
+		t.Fatalf("bots = %d, want 1", p.Bots)
+	}
+	if p.TotalNetWorth <= 0 {
+		t.Fatalf("net worth = %v", p.TotalNetWorth)
 	}
 }

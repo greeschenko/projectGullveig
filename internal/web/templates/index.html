@@ -37,6 +37,9 @@
     <h1>⚙️ Gullveig</h1>
     <span class="muted">Reserved: {{printf "%.2f" .ReservedQuote}}</span>
     <span class="muted">Available: {{printf "%.2f" .AvailableQuote}}</span>
+    <span class="muted">Net worth: {{printf "%.2f" .NetWorth}}</span>
+    <span class="muted">Realized: {{printf "%.4f" .Realized}}</span>
+    <span class="muted">Unrealized: {{printf "%.4f" .Unrealized}}</span>
     <span class="muted">Bots: {{len .Bots}}</span>
     <span class="spacer"></span>
     <button hx-post="/ui/resume" hx-target="#bots-table" hx-swap="outerHTML">Resume</button>
@@ -94,7 +97,12 @@
       }
 
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(proto + '://' + location.host + '/ws');
+      const token = new URLSearchParams(location.search).get('token') || '';
+      if (token) {
+        document.body.setAttribute('hx-headers', JSON.stringify({ Authorization: 'Bearer ' + token }));
+      }
+      const wsURL = proto + '://' + location.host + '/ws' + (token ? '?token=' + encodeURIComponent(token) : '');
+      const ws = new WebSocket(wsURL);
       ws.onmessage = function (m) {
         let e; try { e = JSON.parse(m.data); } catch (_) { return; }
         if (e.type === 'budget') onBudget(e.data || {});

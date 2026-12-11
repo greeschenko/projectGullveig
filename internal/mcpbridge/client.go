@@ -305,3 +305,72 @@ func (c *Client) Backtest(ctx context.Context, p BacktestParams) (BacktestResult
 	}
 	return out, nil
 }
+
+type Portfolio struct {
+	Bots          int     `json:"bots"`
+	TotalNetWorth float64 `json:"totalNetWorth"`
+	Realized      float64 `json:"realized"`
+	Unrealized    float64 `json:"unrealized"`
+}
+
+type RiskLimits struct {
+	MaxBots              int     `json:"maxBots"`
+	MaxPerBotBudget      float64 `json:"maxPerBotBudget"`
+	MaxTotalBudgetPct    float64 `json:"maxTotalBudgetPct"`
+	MaxPairExposure      float64 `json:"maxPairExposure"`
+	GlobalMaxDrawdownPct float64 `json:"globalMaxDrawdownPct"`
+}
+
+func (c *Client) UpdateBot(ctx context.Context, id string, params map[string]any, startPrice float64) error {
+	status, data, err := c.do(ctx, http.MethodPatch, "/bots/"+id, map[string]any{
+		"params": params, "startPrice": startPrice,
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return apiError(status, data)
+	}
+	return nil
+}
+
+func (c *Client) Portfolio(ctx context.Context) (Portfolio, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/portfolio", nil)
+	if err != nil {
+		return Portfolio{}, err
+	}
+	if status != http.StatusOK {
+		return Portfolio{}, apiError(status, data)
+	}
+	var out Portfolio
+	if err := json.Unmarshal(data, &out); err != nil {
+		return Portfolio{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) RiskLimits(ctx context.Context) (RiskLimits, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/settings/risk", nil)
+	if err != nil {
+		return RiskLimits{}, err
+	}
+	if status != http.StatusOK {
+		return RiskLimits{}, apiError(status, data)
+	}
+	var out RiskLimits
+	if err := json.Unmarshal(data, &out); err != nil {
+		return RiskLimits{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetRiskLimits(ctx context.Context, l RiskLimits) error {
+	status, data, err := c.do(ctx, http.MethodPut, "/settings/risk", l)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return apiError(status, data)
+	}
+	return nil
+}
