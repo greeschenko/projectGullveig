@@ -26,11 +26,11 @@ go.work.sum
 
 config.yaml
 config.yaml.exmlp
-gullveig
-gullveig-check
-gullveig-backtest
-gullveigd
-gullveig-mcp
+/gullveig
+/gullveig-check
+/gullveig-backtest
+/gullveigd
+/gullveig-mcp
 bot.log
 *_state.json
 *.off

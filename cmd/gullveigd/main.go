@@ -1,0 +1,248 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/config"
+	"greeschenko/projectGullveig/internal/core"
+	"greeschenko/projectGullveig/internal/events"
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/exec"
+	"greeschenko/projectGullveig/internal/logger"
+	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/store"
+	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/utils"
+	"greeschenko/projectGullveig/internal/web"
+)
+
+// storePersister adapts store.Store to manager.Persistence.
+type storePersister struct{ s *store.Store }
+
+func (p storePersister) SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error {
+	return p.s.SaveBot(store.BotRecord{
+		ID: id, Symbol: symbol, Strategy: strategyName, ParamsJSON: paramsJSON,
+		Status: status, Mode: mode, BudgetQuote: budgetQuote, BudgetBase: budgetBase, CreatedAt: createdAt,
+	})
+}
+
+func (p storePersister) DeleteBot(id string) error { return p.s.DeleteBot(id) }
+
+func (p storePersister) SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error {
+	return p.s.SaveTrade(store.TradeRecord{
+		BotID: botID, Symbol: symbol, Side: side, Price: price, Qty: qty, Fee: fee, OrderID: orderID, TS: ts,
+	})
+}
+
+func (p storePersister) Audit(actor, action, detail string, ts time.Time) error {
+	return p.s.RecordAudit(actor, action, detail, ts)
+}
+
+func main() {
+	addr := flag.String("addr", ":8080", "HTTP listen address")
+	allowLive := flag.Bool("allow-live", false, "allow live trading (required when mode=live)")
+	flag.Parse()
+
+	cfg, err := config.LoadConfig("config.yaml")
+	if err != nil {
+		os.Stderr.WriteString("Failed to load config: " + err.Error() + "\n")
+		os.Exit(1)
+	}
+
+	log := logger.NewLogger(cfg.LogFile, cfg.LogFormat)
+
+	if cfg.Mode == "live" && !*allowLive {
+		log.Error("Refusing to start in live mode without --allow-live")
+		return
+	}
+
+	client, err := exchange.NewBinanceClient(cfg)
+	if err != nil {
+		log.Error("Failed to init Binance client: ", err)
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
+	acc, err := client.GetAccount(ctx)
+	if err != nil {
+		log.Error("Failed to fetch account for budget", "error", err)
+		return
+	}
+	var quoteFree, baseFree float64
+	if bal, ok := acc[quoteAsset]; ok {
+		quoteFree = bal.Free
+	}
+	if bal, ok := acc[baseAsset]; ok {
+		baseFree = bal.Free
+	}
+	log.Info("Budget from account", "quoteAsset", quoteAsset, "quoteFree", quoteFree, "baseAsset", baseAsset, "baseFree", baseFree)
+
+	// Clean slate: cancel any orders left on the exchange (e.g. after a crash)
+	// before restoring bots, so we never double up exposure.
+	cancelOrphanOrders(ctx, client, cfg.TradableSymbols(), log)
+
+	strategies := exec.Strategies()
+	brokerFactory := func(symbol string) strategy.Broker { return exec.NewExchangeBroker(client, symbol) }
+	marketFactory := func(symbol string) core.MarketFunc { return exec.TickerMarket(client, symbol) }
+	strategyFactory := func(name string, broker strategy.Broker) (strategy.Strategy, error) {
+		newFn, ok := strategies[name]
+		if !ok {
+			return nil, fmt.Errorf("unknown strategy %q", name)
+		}
+		return newFn(broker), nil
+	}
+
+	mgr := manager.New(quoteFree, baseFree, brokerFactory, marketFactory, strategyFactory)
+	mgr.SetRootContext(ctx)
+	mgr.SetMode(cfg.Mode)
+
+	maxBots, maxPerBot, maxPct := cfg.RiskSettings()
+	mgr.SetLimits(manager.RiskLimits{MaxBots: maxBots, MaxPerBotBudget: maxPerBot, MaxTotalBudgetPct: maxPct})
+	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "mode", cfg.Mode)
+
+	if st, err := store.Open(cfg.DBFile()); err != nil {
+		log.Warn("Could not open state DB; running without persistence", "error", err)
+	} else {
+		defer st.Close()
+		mgr.SetPersistence(storePersister{st})
+		log.Info("State DB opened", "path", cfg.DBFile())
+		restoreBots(ctx, mgr, st, client, cfg, log)
+	}
+
+	go mgr.RunSync(ctx, 5*time.Second)
+
+	apiServer := api.New(mgr, exec.SymbolPrice(client))
+	apiServer.SetKlines(client.GetKlines)
+	apiServer.SetSymbols(cfg.TradableSymbols())
+	bus := events.NewBus(200)
+	apiServer.SetBus(bus)
+	webServer := web.New(mgr, bus)
+
+	root := http.NewServeMux()
+	apiServer.Register(root)
+	webServer.Register(root)
+
+	httpServer := &http.Server{Addr: *addr, Handler: root}
+
+	// Publish a periodic budget snapshot for the live dashboard feed.
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				bus.Publish(events.Event{Type: "budget", Data: map[string]any{
+					"reservedQuote":  mgr.ReservedQuote(),
+					"availableQuote": mgr.AvailableQuote(),
+					"bots":           len(mgr.List()),
+				}})
+			}
+		}
+	}()
+
+	go func() {
+		log.Info("gullveigd listening", "addr", *addr)
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Error("HTTP server error", "error", err)
+		}
+	}()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
+	log.Info("Shutting down gullveigd")
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer shutdownCancel()
+
+	if err := mgr.StopAll(shutdownCtx); err != nil {
+		log.Warn("Error stopping bots during shutdown", "error", err)
+	}
+	webServer.Hub().Close()
+	bus.Publish(events.Event{Type: "daemon.stopped", Data: map[string]any{}})
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Warn("HTTP server shutdown error", "error", err)
+	}
+	cancel()
+	log.Sync()
+	log.Close()
+}
+
+// cancelOrphanOrders cancels every open order for the given symbols.
+func cancelOrphanOrders(ctx context.Context, client exchange.Client, symbols []string, log *logger.Logger) {
+	for _, symbol := range symbols {
+		orders, err := client.ListOpenOrders(ctx, symbol)
+		if err != nil {
+			log.Warn("Orphan cleanup: cannot list orders", "symbol", symbol, "error", err)
+			continue
+		}
+		cancelled := 0
+		for _, o := range orders {
+			if err := client.CancelOrder(ctx, o.Symbol, o.ID); err != nil {
+				log.Warn("Orphan cleanup: cancel failed", "id", o.ID, "error", err)
+				continue
+			}
+			cancelled++
+		}
+		if cancelled > 0 {
+			log.Info("Cancelled orphan orders on startup", "symbol", symbol, "count", cancelled)
+		}
+	}
+}
+
+// restoreBots restarts bots that were running when the daemon last stopped.
+func restoreBots(ctx context.Context, mgr *manager.Manager, st *store.Store, client exchange.Client, cfg *config.Config, log *logger.Logger) {
+	recs, err := st.ListBots()
+	if err != nil {
+		log.Warn("Could not read bots for restore", "error", err)
+		return
+	}
+	restored := 0
+	for _, b := range recs {
+		if b.Status != "running" {
+			continue
+		}
+		var params map[string]any
+		if b.ParamsJSON != "" {
+			_ = json.Unmarshal([]byte(b.ParamsJSON), &params)
+		}
+		tk, err := client.GetTicker(ctx, b.Symbol)
+		if err != nil {
+			log.Warn("Restore: price unavailable", "id", b.ID, "symbol", b.Symbol, "error", err)
+			continue
+		}
+		_, err = mgr.Start(ctx, manager.StartRequest{
+			ID:          b.ID,
+			Symbol:      b.Symbol,
+			Strategy:    b.Strategy,
+			Params:      params,
+			BudgetQuote: b.BudgetQuote,
+			BudgetBase:  b.BudgetBase,
+			Interval:    cfg.Tick(),
+			StartPrice:  tk.Price,
+		})
+		if err != nil {
+			log.Warn("Restore failed", "id", b.ID, "error", err)
+			continue
+		}
+		restored++
+		log.Info("Restored bot", "id", b.ID, "symbol", b.Symbol)
+	}
+	if restored > 0 {
+		log.Info("Restore complete", "count", restored)
+	}
+}
