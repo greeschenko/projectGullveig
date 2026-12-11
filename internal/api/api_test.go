@@ -328,3 +328,55 @@ func TestUpdateBot(t *testing.T) {
 		t.Fatalf("bot should still exist after update, got %d", len(bots))
 	}
 }
+
+func TestBotEquityEndpoint(t *testing.T) {
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	srv := New(mgr, nil)
+	srv.SetEquity(func(botID string, limit int) (any, error) {
+		return []map[string]any{{"botID": botID, "netWorth": 123.0}}, nil
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, out := doJSON(t, http.MethodGet, ts.URL+"/bots/bot-1/equity", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	eq, _ := out["equity"].([]any)
+	if len(eq) != 1 {
+		t.Fatalf("equity len = %d", len(eq))
+	}
+}
+
+func TestSettingsPersistHook(t *testing.T) {
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	srv := New(mgr, nil)
+	var saved *manager.RiskLimits
+	srv.SetSettingsSaver(func(l manager.RiskLimits) error { saved = &l; return nil })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, _ := doJSON(t, http.MethodPut, ts.URL+"/settings/risk", map[string]any{"maxBots": 4})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if saved == nil || saved.MaxBots != 4 {
+		t.Fatalf("settings saver not called correctly: %+v", saved)
+	}
+}

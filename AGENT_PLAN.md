@@ -238,15 +238,16 @@ backtest, коли зупиняти).
 - [x] `GET/PUT /settings/risk` + MCP `get_risk_limits`/`set_risk_limits`
 - [x] bearer-token auth (`RequireToken` middleware, `-token`, токен у WS/HTMX через `?token=`)
 - [x] дашборд: net worth / realized / unrealized
+- [x] ендпоінт `GET /bots/{id}/equity` (дані з SQLite `equity`)
+- [x] персистентність лімітів: таблиця `settings` (daemon load/save, API PUT зберігає)
 
 ### Ще не зроблено (відкладено)
 - [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
-- [ ] reconciliation Σledger vs реальні баланси + відкриті ордери
-- [ ] per-bot equity-графік у UI (+ ендпоінт `/bots/{id}/equity`)
+- [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
+- [ ] per-bot equity-графік у UI (дані-ендпоінт готовий; залишилась візуалізація)
 - [ ] UI-екрани: bot detail, markets, settings-form, backtest
 - [ ] dry-run режим; явний live-confirmation handshake
 - [ ] `/api/*` prefix (зараз кореневі роути)
-- [ ] персистентність лімітів (`settings` таблиця; зараз in-memory з конфігу)
 - [ ] спред у аналітиці (немає orderbook → rangePct як проксі)
 - [ ] coverage gate, соак-прогін, глибший Playwright
 

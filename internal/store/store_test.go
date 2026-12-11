@@ -162,3 +162,16 @@ func TestEquity(t *testing.T) {
 		t.Fatalf("unexpected order/values: %+v", eq)
 	}
 }
+
+func TestSettings(t *testing.T) {
+	s := newStore(t)
+	if _, ok, _ := s.GetSetting("risk"); ok {
+		t.Fatal("setting should be empty initially")
+	}
+	_ = s.SetSetting("risk", "a")
+	_ = s.SetSetting("risk", "b")
+	v, ok, err := s.GetSetting("risk")
+	if err != nil || !ok || v != "b" {
+		t.Fatalf("GetSetting = %q,%v,%v", v, ok, err)
+	}
+}

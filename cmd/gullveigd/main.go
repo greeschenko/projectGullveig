@@ -125,12 +125,21 @@ func main() {
 	})
 	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "maxPairExposure", maxPair, "globalMaxDrawdownPct", maxDD, "mode", cfg.Mode)
 
-	if st, err := store.Open(cfg.DBFile()); err != nil {
+	var st *store.Store
+	if opened, err := store.Open(cfg.DBFile()); err != nil {
 		log.Warn("Could not open state DB; running without persistence", "error", err)
 	} else {
+		st = opened
 		defer st.Close()
 		mgr.SetPersistence(storePersister{st})
 		log.Info("State DB opened", "path", cfg.DBFile())
+		if raw, ok, _ := st.GetSetting("risk"); ok {
+			var l manager.RiskLimits
+			if err := json.Unmarshal([]byte(raw), &l); err == nil {
+				mgr.SetLimits(l)
+				log.Info("Loaded risk limits from DB")
+			}
+		}
 		restoreBots(ctx, mgr, st, client, cfg, log)
 	}
 
@@ -139,6 +148,18 @@ func main() {
 	apiServer := api.New(mgr, exec.SymbolPrice(client))
 	apiServer.SetKlines(client.GetKlines)
 	apiServer.SetSymbols(cfg.TradableSymbols())
+	if st != nil {
+		apiServer.SetEquity(func(botID string, limit int) (any, error) {
+			return st.ListEquity(botID, limit)
+		})
+		apiServer.SetSettingsSaver(func(l manager.RiskLimits) error {
+			b, err := json.Marshal(l)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("risk", string(b))
+		})
+	}
 	bus := events.NewBus(200)
 	apiServer.SetBus(bus)
 	webServer := web.New(mgr, bus)

@@ -100,6 +100,10 @@ CREATE TABLE IF NOT EXISTS equity (
 	drawdown   REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_equity_bot ON equity(bot_id);
+CREATE TABLE IF NOT EXISTS settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 `
 
 // Open opens (creating if needed) a SQLite database at path and ensures schema.
@@ -211,8 +215,6 @@ func (s *Store) ListAudit(limit int) ([]AuditRecord, error) {
 	return out, rows.Err()
 }
 
-// ListTrades returns trades for a bot (or all bots if botID is empty), most
-// recent first, limited to limit (<=0 means no limit).
 func (s *Store) SaveEquity(e EquityRecord) error {
 	_, err := s.db.Exec(`
 INSERT INTO equity (bot_id, ts, net_worth, realized, unrealized, drawdown)
@@ -257,6 +259,27 @@ func (s *Store) ListEquity(botID string, limit int) ([]EquityRecord, error) {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, rows.Err()
+}
+
+// SetSetting upserts a key/value setting.
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(`
+INSERT INTO settings (key, value) VALUES (?, ?)
+ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// GetSetting returns a stored setting value.
+func (s *Store) GetSetting(key string) (string, bool, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return v, true, nil
 }
 
 // ListTrades returns trades for a bot (or all bots if botID is empty), most

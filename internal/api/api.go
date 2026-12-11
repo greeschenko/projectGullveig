@@ -24,6 +24,9 @@ type PriceFunc func(ctx context.Context, symbol string) (float64, error)
 // KlinesFunc fetches historical candles.
 type KlinesFunc func(ctx context.Context, symbol, interval string, limit int) ([]exchange.Kline, error)
 
+// EquityFunc returns a bot's equity history.
+type EquityFunc func(botID string, limit int) (any, error)
+
 // Server exposes the control plane over HTTP.
 type Server struct {
 	mgr     *manager.Manager
@@ -31,6 +34,9 @@ type Server struct {
 	bus     *events.Bus
 	klines  KlinesFunc
 	symbols []string
+	equity  EquityFunc
+
+	settingsSaver func(manager.RiskLimits) error
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -45,6 +51,12 @@ func (s *Server) SetKlines(f KlinesFunc) { s.klines = f }
 
 // SetSymbols sets the tradable symbol whitelist.
 func (s *Server) SetSymbols(syms []string) { s.symbols = syms }
+
+// SetEquity attaches an equity-history source.
+func (s *Server) SetEquity(f EquityFunc) { s.equity = f }
+
+// SetSettingsSaver attaches a hook to persist risk-limit changes.
+func (s *Server) SetSettingsSaver(f func(manager.RiskLimits) error) { s.settingsSaver = f }
 
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
@@ -79,6 +91,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /pnl", s.handlePnL)
 	mux.HandleFunc("GET /settings/risk", s.handleGetRisk)
 	mux.HandleFunc("PUT /settings/risk", s.handlePutRisk)
+	mux.HandleFunc("GET /bots/{id}/equity", s.handleBotEquity)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -242,6 +255,19 @@ func (s *Server) handleGetRisk(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.mgr.Limits())
 }
 
+func (s *Server) handleBotEquity(w http.ResponseWriter, r *http.Request) {
+	if s.equity == nil {
+		writeError(w, http.StatusNotImplemented, "equity source not configured")
+		return
+	}
+	data, err := s.equity(r.PathValue("id"), queryInt(r, "limit", 200))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"equity": data})
+}
+
 func (s *Server) handlePutRisk(w http.ResponseWriter, r *http.Request) {
 	var l manager.RiskLimits
 	if err := json.NewDecoder(r.Body).Decode(&l); err != nil {
@@ -249,6 +275,9 @@ func (s *Server) handlePutRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mgr.SetLimits(l)
+	if s.settingsSaver != nil {
+		_ = s.settingsSaver(l)
+	}
 	s.publish("settings.risk", map[string]any{})
 	writeJSON(w, http.StatusOK, l)
 }
