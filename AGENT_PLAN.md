@@ -242,3 +242,19 @@ backtest, коли зупиняти).
 - [x] Playwright e2e (завантаження дашборду, старт бота через HTMX, emergency stop); htmx/uPlot вендорено в `embed`
 - [x] покриття ≈ 61.3%, 192 тести; CI: `go test -race` + окремий Playwright job
 
+### Приймання на реальному Binance testnet (пройдено)
+Дата: 2026-12-11. Акаунт testnet: 10000 USDT + 1 ETH.
+- [x] bootstrap акаунта, `/health`, `/budget`, `/symbols`
+- [x] реальні klines: `/market/stats` (ETH ~1445, ATR ~14), `/backtest`
+- [x] `start_bot` → **5 реальних ордерів** на біржі; DB `bots` + `audit bot.started`
+- [x] fill-sync → рядки в `trades` (SQLite)
+- [x] `emergency-stop` → halted, бюджет звільнено, **0 ордерів**, `audit bot.stopped`; `/resume` працює
+- [x] crash-restore (kill -9 → restart): orphan-очищення + відновлення бота без дублювання
+- [x] graceful shutdown → усі ордери скасовано, DB очищено
+- [x] live-gate: `mode: live` без `--allow-live` → відмова старту
+
+**Знайдені й виправлені під час приймання баги:**
+- [x] `Bot.Stop` не скасовував ордери на біржі → додано `Strategy.CancelAll` (grid), виклик у `Bot.Stop`
+- [x] несинхронізована мапа `Grid.orders` + гонка `RunSync`↔`CancelAll` (лишався orphan) → мʼютекс + `stopped`-флаг
+- [x] startup orphan-очищення ордерів перед restore (уникнення подвійної експозиції)
+

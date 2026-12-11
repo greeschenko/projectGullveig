@@ -79,3 +79,10 @@ type FillSource interface {
 type CancelHandler interface {
 	OnCancel(ctx context.Context, orderID string)
 }
+
+// CancelAller is an optional Strategy capability: it cancels all of its open
+// orders (releasing reserved funds). The bot runtime calls it on Stop so that
+// no orders are left orphaned on the exchange.
+type CancelAller interface {
+	CancelAll(ctx context.Context) error
+}

@@ -248,3 +248,42 @@ func TestParseGridParams(t *testing.T) {
 		t.Error("expected error for missing params")
 	}
 }
+
+func TestGridCancelAll(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	_ = g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
+
+	if err := g.CancelAll(context.Background()); err != nil {
+		t.Fatalf("CancelAll failed: %v", err)
+	}
+	if len(br.orders) != 0 {
+		t.Errorf("broker still has %d orders", len(br.orders))
+	}
+	if !approx(l.QuoteLocked(), 0) || !approx(l.BaseLocked(), 0) {
+		t.Errorf("funds not released: quote=%v base=%v", l.QuoteLocked(), l.BaseLocked())
+	}
+	if got := len(g.State().([]OrderView)); got != 0 {
+		t.Errorf("grid still tracks %d orders", got)
+	}
+}
+
+func TestGridStoppedAfterCancelAll(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	_ = g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
+
+	buy := findOrder(t, g, exchange.OrderSideBuy, 1900)
+	if err := g.CancelAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// A late fill arriving after cancel must be ignored (no counter order).
+	if err := g.OnFill(context.Background(), Fill{OrderID: buy.ID, Side: exchange.OrderSideBuy, Price: 1900, Qty: 0.01}); err != nil {
+		t.Fatal(err)
+	}
+	if len(br.orders) != 0 {
+		t.Fatalf("grid placed %d orders after stop", len(br.orders))
+	}
+}

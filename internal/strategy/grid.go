@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/wallet"
@@ -23,7 +24,10 @@ type Grid struct {
 	broker Broker
 	ledger *wallet.Ledger
 	params GridParams
-	orders map[string]*OrderView
+
+	mu      sync.Mutex
+	orders  map[string]*OrderView
+	stopped bool
 }
 
 type gridLevel struct {
@@ -45,9 +49,12 @@ func (g *Grid) Init(ctx context.Context, m Market, params map[string]any, ledger
 	if err != nil {
 		return err
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.params = p
 	g.ledger = ledger
 	g.orders = make(map[string]*OrderView)
+	g.stopped = false
 
 	for _, lvl := range generateLevels(m.Price, p.PriceRange, p.GridSize) {
 		if err := g.place(ctx, lvl.side, lvl.price, p.TradeAmount); err != nil {
@@ -65,6 +72,11 @@ func (g *Grid) OnTick(_ context.Context, _ Market) error {
 
 // OnFill settles a fill against the ledger and places the counter order.
 func (g *Grid) OnFill(ctx context.Context, f Fill) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return nil
+	}
 	o, ok := g.orders[f.OrderID]
 	if !ok {
 		return nil // unknown order, ignore
@@ -76,19 +88,19 @@ func (g *Grid) OnFill(ctx context.Context, f Fill) error {
 		if err := g.ledger.FillBuy(o.Price, o.Qty, f.Fee); err != nil {
 			return err
 		}
-		// counter sell at the same price
 		return g.place(ctx, exchange.OrderSideSell, o.Price, o.Qty)
 	case exchange.OrderSideSell:
 		if err := g.ledger.FillSell(o.Price, o.Qty, f.Fee); err != nil {
 			return err
 		}
-		// counter buy at the same price
 		return g.place(ctx, exchange.OrderSideBuy, o.Price, o.Qty)
 	}
 	return nil
 }
 
 func (g *Grid) State() any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	out := make([]OrderView, 0, len(g.orders))
 	for _, o := range g.orders {
 		out = append(out, *o)
@@ -98,6 +110,8 @@ func (g *Grid) State() any {
 
 // OnCancel releases the funds reserved for a cancelled/expired order.
 func (g *Grid) OnCancel(_ context.Context, orderID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	o, ok := g.orders[orderID]
 	if !ok {
 		return
@@ -108,6 +122,32 @@ func (g *Grid) OnCancel(_ context.Context, orderID string) {
 	} else {
 		g.ledger.UnlockBase(o.Qty)
 	}
+}
+
+// CancelAll cancels every open order and releases reserved funds. After this,
+// the grid is stopped and will ignore any further fills so no counter orders
+// can be placed post-shutdown.
+func (g *Grid) CancelAll(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stopped = true
+
+	var firstErr error
+	for id, o := range g.orders {
+		if err := g.broker.Cancel(ctx, id); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if o.Side == exchange.OrderSideBuy {
+			g.ledger.UnlockQuote(o.Price * o.Qty)
+		} else {
+			g.ledger.UnlockBase(o.Qty)
+		}
+		delete(g.orders, id)
+	}
+	return firstErr
 }
 
 func (g *Grid) place(ctx context.Context, side exchange.OrderSide, price, qty float64) error {

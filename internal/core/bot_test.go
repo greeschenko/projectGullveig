@@ -20,6 +20,7 @@ type mockStrategy struct {
 	fills      int64
 	tickCh     chan struct{}
 	cancels    int64
+	cancelAlls int64
 }
 
 func (m *mockStrategy) Name() string { return "mock" }
@@ -48,6 +49,11 @@ func (m *mockStrategy) OnFill(_ context.Context, _ strategy.Fill) error {
 
 func (m *mockStrategy) OnCancel(_ context.Context, _ string) {
 	atomic.AddInt64(&m.cancels, 1)
+}
+
+func (m *mockStrategy) CancelAll(_ context.Context) error {
+	atomic.AddInt64(&m.cancelAlls, 1)
+	return nil
 }
 
 func (m *mockStrategy) State() any { return nil }
@@ -185,4 +191,19 @@ func TestBotDoubleStart(t *testing.T) {
 		t.Fatal("expected error on double start")
 	}
 	_ = b.Stop(context.Background())
+}
+
+func TestBotStopCancelsAllOrders(t *testing.T) {
+	ms := &mockStrategy{}
+	l := wallet.New(1000, 1, 2000)
+	b := New("bot-1", ms, l, time.Hour, fixedMarket)
+	if err := b.Start(context.Background(), strategy.Market{Price: 2000}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt64(&ms.cancelAlls) != 1 {
+		t.Fatalf("CancelAll called %d times, want 1", ms.cancelAlls)
+	}
 }

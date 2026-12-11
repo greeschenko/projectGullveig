@@ -145,6 +145,11 @@ func (b *Bot) Stop(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+
+	// Cancel any orders the strategy still has open so nothing is left orphaned.
+	if ca, ok := b.strategy.(strategy.CancelAller); ok {
+		_ = ca.CancelAll(ctx)
+	}
 	return nil
 }
 
