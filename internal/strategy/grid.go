@@ -1,0 +1,178 @@
+package strategy
+
+import (
+	"context"
+	"fmt"
+
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/wallet"
+)
+
+// GridParams controls the grid strategy.
+type GridParams struct {
+	PriceRange  float64
+	GridSize    int
+	TradeAmount float64
+}
+
+// Grid is a symmetric limit-order grid strategy. It places buy orders at and
+// below a center price and sell orders above it, and places a counter order on
+// the opposite side whenever one fills. All cash/inventory movements are
+// settled against the bot's isolated ledger.
+type Grid struct {
+	broker Broker
+	ledger *wallet.Ledger
+	params GridParams
+	orders map[string]*OrderView
+}
+
+type gridLevel struct {
+	price float64
+	side  exchange.OrderSide
+}
+
+func NewGrid(broker Broker) *Grid {
+	return &Grid{
+		broker: broker,
+		orders: make(map[string]*OrderView),
+	}
+}
+
+func (g *Grid) Name() string { return "grid" }
+
+func (g *Grid) Init(ctx context.Context, m Market, params map[string]any, ledger *wallet.Ledger) error {
+	p, err := parseGridParams(params)
+	if err != nil {
+		return err
+	}
+	g.params = p
+	g.ledger = ledger
+	g.orders = make(map[string]*OrderView)
+
+	for _, lvl := range generateLevels(m.Price, p.PriceRange, p.GridSize) {
+		if err := g.place(ctx, lvl.side, lvl.price, p.TradeAmount); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OnTick currently does nothing; re-centering (shift) is handled by the bot
+// runtime in a later phase.
+func (g *Grid) OnTick(_ context.Context, _ Market) error {
+	return nil
+}
+
+// OnFill settles a fill against the ledger and places the counter order.
+func (g *Grid) OnFill(ctx context.Context, f Fill) error {
+	o, ok := g.orders[f.OrderID]
+	if !ok {
+		return nil // unknown order, ignore
+	}
+	delete(g.orders, f.OrderID)
+
+	switch o.Side {
+	case exchange.OrderSideBuy:
+		if err := g.ledger.FillBuy(o.Price, o.Qty, f.Fee); err != nil {
+			return err
+		}
+		// counter sell at the same price
+		return g.place(ctx, exchange.OrderSideSell, o.Price, o.Qty)
+	case exchange.OrderSideSell:
+		if err := g.ledger.FillSell(o.Price, o.Qty, f.Fee); err != nil {
+			return err
+		}
+		// counter buy at the same price
+		return g.place(ctx, exchange.OrderSideBuy, o.Price, o.Qty)
+	}
+	return nil
+}
+
+func (g *Grid) State() any {
+	out := make([]OrderView, 0, len(g.orders))
+	for _, o := range g.orders {
+		out = append(out, *o)
+	}
+	return out
+}
+
+func (g *Grid) place(ctx context.Context, side exchange.OrderSide, price, qty float64) error {
+	filters := g.broker.Filters()
+	price = filters.RoundPrice(price)
+	qty = filters.RoundQuantity(qty)
+	if qty <= 0 {
+		return nil
+	}
+
+	if side == exchange.OrderSideBuy {
+		if err := g.ledger.LockQuote(price * qty); err != nil {
+			return err
+		}
+	} else {
+		if err := g.ledger.LockBase(qty); err != nil {
+			return err
+		}
+	}
+
+	id, err := g.broker.PlaceLimit(ctx, side, price, qty)
+	if err != nil {
+		if side == exchange.OrderSideBuy {
+			g.ledger.UnlockQuote(price * qty)
+		} else {
+			g.ledger.UnlockBase(qty)
+		}
+		return err
+	}
+
+	g.orders[id] = &OrderView{ID: id, Side: side, Price: price, Qty: qty}
+	return nil
+}
+
+func generateLevels(centerPrice, priceRange float64, gridSize int) []gridLevel {
+	step := priceRange / float64(gridSize)
+	levels := make([]gridLevel, 0, gridSize+1)
+	for i := 0; i <= gridSize; i++ {
+		shifted := i - gridSize/2
+		price := centerPrice + float64(shifted)*step
+		side := exchange.OrderSideBuy
+		if shifted > 0 {
+			side = exchange.OrderSideSell
+		}
+		levels = append(levels, gridLevel{price: price, side: side})
+	}
+	return levels
+}
+
+func parseGridParams(p map[string]any) (GridParams, error) {
+	priceRange, ok := toFloat(p["priceRange"])
+	if !ok {
+		return GridParams{}, fmt.Errorf("missing or invalid priceRange")
+	}
+	gridSize, ok := toFloat(p["gridSize"])
+	if !ok {
+		return GridParams{}, fmt.Errorf("missing or invalid gridSize")
+	}
+	tradeAmount, ok := toFloat(p["tradeAmount"])
+	if !ok {
+		return GridParams{}, fmt.Errorf("missing or invalid tradeAmount")
+	}
+	if priceRange <= 0 || gridSize <= 0 || tradeAmount <= 0 {
+		return GridParams{}, fmt.Errorf("grid params must be positive")
+	}
+	return GridParams{PriceRange: priceRange, GridSize: int(gridSize), TradeAmount: tradeAmount}, nil
+}
+
+func toFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
+}

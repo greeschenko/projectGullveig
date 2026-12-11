@@ -1,0 +1,217 @@
+# ProjectGullveig — План: торговий агент + веб-панель
+
+## Бачення
+Перетворити наявного grid-бота на **платформу, якою керує OpenCode-агент**:
+агент сам обирає пари та параметри, запускає/зупиняє боти, а детермінований
+рушій виконує угоди. Додатково — **веб-панель** для ручного керування й
+реального часу моніторингу агента та ботів.
+
+Головний принцип: **агент вирішує ЩО і ЯК, рушій виконує УГОДИ.** LLM не в
+гарячому шляху розміщення ордерів; агент працює як менеджер ботів.
+
+## Зафіксовані рішення
+| Аспект | Рішення |
+|---|---|
+| Інтеграція з OpenCode | `gullveigd` (довгоживучий демон) + `gullveig-mcp` (stdio→HTTP) |
+| Автономія на старті | testnet-автономія; live — з підтвердженням |
+| Капітал | віртуальні суб-бюджети на бота + reconciliation |
+| Стратегії | grid зараз + інтерфейс `Strategy` для майбутніх |
+| UI | HTMX + Go-шаблони (embed.FS) |
+| Реальний час | WebSocket |
+| Доступ | 127.0.0.1 за замовчуванням + bearer-токен; live → токен обов'язковий |
+| Фід агента | MCP-tool `report_decision(summary, rationale, action)` |
+| Back-compat | лишаємо `cmd/app` тонкою обгорткою |
+| Графіки | вендоримо uPlot в `embed` |
+| Pair universe | whitelist у конфізі + `list_symbols` для всіх |
+| Залежності | `mark3labs/mcp-go`, `modernc.org/sqlite`, `gorilla/websocket` (підняти з indirect) |
+
+## Ключовий рефактор — ізоляція капіталу
+Зараз бот прив'язаний до всього акаунта (`netWorth` по всіх активах), один
+процес = одна пара. Для мульти-бот це не працює.
+
+- кожен `BotInstance` має **віртуальний бюджет** (виділені quote/base);
+- трейди й PnL рахуються в межах бюджету бота;
+- `BotManager` гарантує `Σ reserved ≤ реальний доступний баланс`;
+- періодична **reconciliation** (report-only): порівняння Σledger з реальними
+  балансами + відкритими ордерами, drift показується у статусі.
+
+## Архітектура
+```
+        OpenCode agent (LLM)
+               │  MCP tools
+        ┌──────▼───────┐
+        │ gullveig-mcp │  stdio → HTTP
+        └──────┬───────┘
+               │ HTTP /api/*
+        ┌──────▼──────────────────────────────┐
+        │ gullveigd (демон)                    │
+        │  ├─ Control API (/api/*)             │
+        │  ├─ Web UI (HTMX, embed) + /ws       │
+        │  ├─ EventBus (pub/sub + ring)        │
+        │  ├─ BotManager (multi-pair)          │
+        │  ├─ Market analytics + Backtester    │
+        │  ├─ Guardrails + audit + kill switch │
+        │  └─ BotInstance × N (grid engine)    │
+        └────────┬────────────────────────────┘
+                 │ Binance REST (rate-limited)
+             Exchange
+```
+Окремий демон тому, що торги мають тривати незалежно від сесії/перезапуску
+агента; `gullveig-mcp` — лише міст.
+
+## Структура пакетів
+```
+cmd/
+  gullveigd/     # engine + HTTP API + WebSocket + вбудована панель
+  gullveig-mcp/  # MCP stdio → HTTP
+  gullveig/      # back-compat: один бот (тонка обгортка)
+  check/ backtest/
+internal/
+  core/          # BotInstance: стратегія-агностичний рантайм
+  strategy/      # Strategy interface + grid-реалізація
+  wallet/        # per-bot ledger (бюджет, інвентар, realized/unrealized)
+  manager/       # BotManager: lifecycle, резервація, reconciliation
+  store/         # SQLite: bots, trades, equity, audit, settings
+  api/           # HTTP control/read handlers
+  web/           # templates, статика (embed), WebSocket hub
+  events/        # pub/sub + ring buffer
+  mcp/           # MCP tool-контракти + мапінг на API
+  market/        # analytics: volatility/ATR/spread/klines
+  backtest/      # + завантаження реальних klines
+  exchange/ config/ logger/ risk/ utils/
+```
+
+## Інтерфейс стратегії
+```go
+type Strategy interface {
+    Name() string
+    Init(ctx context.Context, m market.Snapshot, p map[string]any, w *wallet.Ledger) error
+    OnTick(ctx context.Context, m market.Snapshot) error   // ставить/скасовує ордери
+    OnFill(ctx context.Context, f Fill) error
+    State() any
+}
+```
+Стратегія ходить у біржу лише через `Broker` (фільтри, rate-limit, облік у
+`Ledger`) — чисті тести й ізоляція.
+
+## Wallet / бюджети
+`wallet.Ledger`: `QuoteFree`, `BaseFree`, realized PnL, cost basis;
+`ApplyFill(buy/sell)`; `Snapshot()`.
+`manager.BotManager`: на `start_bot` перевіряє `available = realBalance −
+Σreserved`, резервує `budget`; на `stop` — звільняє й фіксує результат;
+reconciliation — report-only.
+
+## Персистентність — SQLite (`modernc.org/sqlite`, без CGO)
+| Таблиця | Поля |
+|---|---|
+| `bots` | id, symbol, strategy, params_json, budget_quote, status, mode, created_at, stopped_at |
+| `trades` | id, bot_id, symbol, side, price, qty, fee, order_id, ts |
+| `equity` | bot_id, ts, net_worth, realized, unrealized, drawdown |
+| `audit` | id, ts, actor, action, payload_json, result |
+| `settings` | key, value (глобальні ліміти) |
+
+## HTTP control API (демон)
+| Метод | Endpoint | Призначення |
+|---|---|---|
+| GET | `/health` | живість |
+| GET | `/api/symbols` | доступні пари + метрики |
+| GET | `/api/market/stats?symbol&window` | vol/ATR/trend/spread |
+| GET | `/api/klines?symbol&interval&limit` | свічки |
+| POST | `/api/backtest` | прогін параметрів на реальних klines |
+| POST | `/api/bots` | створити/запустити бота |
+| GET | `/api/bots` `/api/bots/{id}` | список / статус |
+| PATCH | `/api/bots/{id}` | змінити параметри |
+| DELETE | `/api/bots/{id}` | зупинити |
+| GET | `/api/portfolio` `/api/pnl` | агреговано |
+| POST | `/api/emergency-stop` | kill switch |
+| GET/PUT | `/api/settings/risk` | глобальні ліміти |
+| GET | `/ws` | WebSocket стрім подій |
+| GET | `/` + `/assets/*` | веб-панель (embed) |
+
+## Веб-панель (HTMX + WebSocket + uPlot)
+- **HTMX** — дії (форми/кнопки: start_bot, stop, backtest, emergency):
+  сервер віддає HTML-фрагмент, `hx-swap` його вставляє.
+- **WebSocket** — живі оновлення: сервер пушить JSON `{type, botId, ts, data}`,
+  малий JS-модуль оновлює плитки/рядки/графіки (uPlot).
+- Перший рендер — server-side шаблон; далі WS тримає сторінку актуальною.
+
+Екрани:
+- **Dashboard** — портфель, realized/unrealized PnL, drawdown, equity-графік, алерти
+- **Bots** — список: пара, стратегія, параметри, бюджет, PnL, спарклайн; start/stop/edit
+- **Bot detail** — угоди, equity, відкриті ордери, лог
+- **Markets** — таблиця пар (vol/ATR/spread) → backtest → start
+- **Agent activity** — стрім tool-calls агента + `report_decision` (обґрунтування)
+- **Settings** — ліміти, emergency-stop, testnet/live
+- **Backtest** — запуск параметрів, метрики + графік
+
+Ручне керування = той самий API, що й MCP → однакові валідації й запобіжники;
+обидва актори (людина/агент) пишуться в `audit`.
+
+### EventBus + WebSocket
+`internal/events`: pub/sub + кільцевий буфер. Типи подій: `equity.tick`,
+`bot.started`, `bot.stopped`, `bot.pnl`, `trade`, `risk.alert`, `agent.action`,
+`audit`. `internal/web/ws`: hub з клієнтами, broadcast, drop-slow-client, auth.
+Формат повідомлення: `{type, botId, ts, data}`.
+
+## MCP-інструменти
+1:1 до API: `list_symbols`, `get_market_stats`, `get_klines`, `backtest_grid`,
+`start_bot`, `stop_bot`, `list_bots`, `get_bot_status`, `update_bot_params`,
+`get_portfolio`, `emergency_stop`, `set_risk_limits`, `report_decision`.
+
+Підключення в OpenCode — секція `mcp` (local, `command: gullveig-mcp`). Окремо
+— **skill/плейбук** (системний промпт: як обирати пари, валідувати через
+backtest, коли зупиняти).
+
+## Безпека (testnet-автономія)
+- демон стартує в `testnet`; `live` — лише з `--allow-live` + підтвердження;
+- глобальні ліміти: `max_bots`, `max_total_budget_pct`, `max_per_bot_budget`,
+  `max_pair_exposure`, `global_max_drawdown_pct` → авто `emergency_stop`;
+- `start_bot` валідує: символ, фільтри, `budget ≥ minNotional·grid`, параметри;
+- **dry-run** режим (логи без реальних ордерів) для розробки агента;
+- **audit log** кожної мутації (actor/payload/result);
+- агент **не може** слати сирі ордери — лише керувати ботами.
+
+## Аналітика для вибору пар
+`get_market_stats(symbol, window)` → σ дохідностей (volatility), ATR, тренд
+(нахил EMA/лінійна регресія), 24h volume, спред. Перевірка параметрів —
+`backtest_grid` на тих самих klines.
+
+## Дорожня карта (TDD)
+| # | Deliverable | Definition of Done |
+|---|---|---|
+| A | `wallet.Ledger` + `core.Bot` (ізоляція капіталу) | ledger/bot тести; один бот = як зараз |
+| B | `BotManager` + `gullveigd` HTTP + SQLite | 2+ боти одночасно; manager/httptest/sqlite зелені |
+| B+ | `events` + WS hub + HTMX-панель (embed) | живі оновлення; ручне керування працює |
+| C | `market` analytics + real-klines backtest | /market/stats, /klines, /backtest |
+| D | `gullveig-mcp` + `report_decision` | агент бачить tools; дії у фіді |
+| E | Guardrails + audit + kill switch + testnet-default | відмови за бюджет/ліміти/live |
+| F | Agent skill/playbook + testnet autonomy loop | e2e: пара→backtest→start_bot |
+
+Кожен етап: `go build`, `go vet`, `go test -race`, `gofmt` чисті; тести спершу.
+
+## Тестування веб-шару
+- `events` bus: доставка, ring buffer, відкидання повільного клієнта
+- `ws` hub: broadcast, disconnect, auth
+- web handlers: `httptest` + рендер шаблонів
+- e2e-smoke: Go-WS-клієнт до `httptest`-сервера, подія після `POST /api/bots`
+
+## Дрібні відкриті питання
+1. Back-compat `cmd/app` — лишаємо (підтверджено).
+2. Графіки — uPlot в `embed` (підтверджено).
+3. Pair universe — whitelist + `list_symbols` (підтверджено).
+
+## Статус виконання
+
+### Фаза A — ізоляція капіталу (база) — ВИКОНАНО
+- [x] `internal/wallet`: `Ledger` з free/locked, cost basis, realized/unrealized, fees; конкурентно-безпечний; TDD
+- [x] `internal/strategy`: інтерфейс `Strategy`, типи `Market/Fill/OrderView`, `Broker`
+- [x] `internal/strategy/grid`: grid-стратегія на базі `Ledger`, counter-ордери, округлення за фільтрами; TDD
+- [x] `internal/core`: `Bot` — життєвий цикл, tick-loop, `TickOnce`, `OnFill`, `Status`; TDD (+race)
+- [x] побічно виправлено float-баг округлення step у `exchange/filters.go`
+
+### Наступне — Фаза B
+- [ ] `BotManager` (мульти-бот, резервація бюджетів, reconciliation)
+- [ ] `gullveigd` HTTP control API
+- [ ] SQLite-персистентність (`modernc.org/sqlite`)
+- [ ] міграція `cmd/app` на `core.Bot` (зберегти back-compat)
+

@@ -35,12 +35,19 @@ func roundToStep(value, step float64) float64 {
 	if step <= 0 {
 		return value
 	}
-	return math.Round(value/step) * step
+	return normalize(math.Round(value/step) * step)
 }
 
 func floorToStep(value, step float64) float64 {
 	if step <= 0 {
 		return value
 	}
-	return math.Floor(value/step) * step
+	// +epsilon guards against float division landing just below an integer
+	// (e.g. 0.01/0.00001 = 999.9999... flooring to 0.00999 instead of 0.01).
+	return normalize(math.Floor(value/step+1e-9) * step)
+}
+
+// normalize removes floating-point noise introduced by step multiplication.
+func normalize(v float64) float64 {
+	return math.Round(v*1e8) / 1e8
 }

@@ -1,0 +1,58 @@
+package strategy
+
+import (
+	"context"
+	"time"
+
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/wallet"
+)
+
+// Market is a point-in-time view of a trading symbol.
+type Market struct {
+	Symbol string
+	Price  float64
+	Time   time.Time
+}
+
+// OrderView describes an active order as seen by a strategy.
+type OrderView struct {
+	ID    string
+	Side  exchange.OrderSide
+	Price float64
+	Qty   float64
+}
+
+// Broker is the execution interface a strategy uses to place and cancel
+// orders. It hides the exchange client, applies filters and (in the real
+// implementation) records fills against the bot's ledger.
+type Broker interface {
+	PlaceLimit(ctx context.Context, side exchange.OrderSide, price, qty float64) (string, error)
+	Cancel(ctx context.Context, orderID string) error
+	Filters() exchange.SymbolFilters
+}
+
+// Fill is a completed order event delivered to a strategy.
+type Fill struct {
+	OrderID string
+	Symbol  string
+	Side    exchange.OrderSide
+	Price   float64
+	Qty     float64
+	Fee     float64
+}
+
+// Strategy is a pluggable trading strategy. Implementations must be safe to
+// drive from a single bot loop.
+type Strategy interface {
+	Name() string
+	// Init is called once with the initial market snapshot, strategy params and
+	// the bot's isolated ledger.
+	Init(ctx context.Context, m Market, params map[string]any, ledger *wallet.Ledger) error
+	// OnTick is called periodically with the latest market snapshot.
+	OnTick(ctx context.Context, m Market) error
+	// OnFill is called when one of the strategy's orders fills.
+	OnFill(ctx context.Context, f Fill) error
+	// State returns an opaque snapshot for reporting.
+	State() any
+}
