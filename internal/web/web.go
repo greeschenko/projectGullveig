@@ -40,6 +40,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/bots", s.handleUIStart)
 	mux.HandleFunc("DELETE /ui/bots/{id}", s.handleUIStop)
 	mux.HandleFunc("POST /ui/emergency-stop", s.handleUIEmergencyStop)
+	mux.HandleFunc("POST /ui/resume", s.handleUIResume)
 }
 
 type botRow struct {
@@ -133,11 +134,16 @@ func (s *Server) handleUIStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUIEmergencyStop(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.StopAll(r.Context()); err != nil {
+	if err := s.mgr.EmergencyStop(r.Context()); err != nil {
 		s.render(w, "bots", s.buildData(err.Error()))
 		return
 	}
-	s.render(w, "bots", s.buildData(""))
+	s.render(w, "bots", s.buildData("Trading halted (kill switch engaged)."))
+}
+
+func (s *Server) handleUIResume(w http.ResponseWriter, _ *http.Request) {
+	s.mgr.Resume()
+	s.render(w, "bots", s.buildData("Trading resumed."))
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data dashboardData) {

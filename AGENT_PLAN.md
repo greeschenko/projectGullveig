@@ -226,5 +226,5 @@ backtest, коли зупиняти).
 - [x] uPlot-графік (reserved/available over time) + HTMX-фрагменти (`/ui/bots` start/stop, `/ui/emergency-stop`) з тестами
 - [ ] `market` analytics (vol/ATR/spread) + real-klines backtest
 - [x] `gullveig-mcp` (stdio MCP bridge) + `report_decision` → `/agent/decision`; tools: start_bot, stop_bot, list_bots, get_bot_status, get_budget, emergency_stop, report_decision
-- [ ] guardrails/audit/kill switch/testnet-default
+- [x] guardrails (maxBots/maxPerBot/maxTotalPct), kill switch (Halt/Resume/EmergencyStop + /resume + UI button), audit log (SQLite `audit` + manager hooks), live-gate (`--allow-live`)
 

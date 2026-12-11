@@ -34,6 +34,15 @@ type TradeRecord struct {
 	TS      time.Time
 }
 
+// AuditRecord is one entry in the audit log.
+type AuditRecord struct {
+	ID     int64
+	Actor  string
+	Action string
+	Detail string
+	TS     time.Time
+}
+
 // Store is a SQLite-backed persistence layer.
 type Store struct {
 	db *sql.DB
@@ -63,6 +72,13 @@ CREATE TABLE IF NOT EXISTS trades (
 	ts       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trades_bot ON trades(bot_id);
+CREATE TABLE IF NOT EXISTS audit (
+	id     INTEGER PRIMARY KEY AUTOINCREMENT,
+	actor  TEXT NOT NULL,
+	action TEXT NOT NULL,
+	detail TEXT NOT NULL DEFAULT '',
+	ts     TEXT NOT NULL
+);
 `
 
 // Open opens (creating if needed) a SQLite database at path and ensures schema.
@@ -136,6 +152,42 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.BotID, t.Symbol, t.Side, t.Price, t.Qty, t.Fee, t.OrderID, t.TS.UTC().Format(time.RFC3339),
 	)
 	return err
+}
+
+// RecordAudit appends an entry to the audit log.
+func (s *Store) RecordAudit(actor, action, detail string, ts time.Time) error {
+	_, err := s.db.Exec(`
+INSERT INTO audit (actor, action, detail, ts) VALUES (?, ?, ?, ?)`,
+		actor, action, detail, ts.UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+// ListAudit returns audit entries, most recent first (limit <= 0 = no limit).
+func (s *Store) ListAudit(limit int) ([]AuditRecord, error) {
+	q := `SELECT id, actor, action, detail, ts FROM audit ORDER BY id DESC`
+	var args []any
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AuditRecord
+	for rows.Next() {
+		var a AuditRecord
+		var ts string
+		if err := rows.Scan(&a.ID, &a.Actor, &a.Action, &a.Detail, &ts); err != nil {
+			return nil, err
+		}
+		a.TS, _ = time.Parse(time.RFC3339, ts)
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ListTrades returns trades for a bot (or all bots if botID is empty), most

@@ -172,3 +172,34 @@ func TestBudget(t *testing.T) {
 		t.Errorf("availableQuote = %v, want 700", out["availableQuote"])
 	}
 }
+
+func TestKillSwitchAPI(t *testing.T) {
+	ts, mgr := testServer(t, 1000, 10)
+	req := map[string]any{"symbol": "ETHUSDT", "strategy": "test", "budgetQuote": 100.0, "startPrice": 2000.0}
+
+	if resp, _ := doJSON(t, http.MethodPost, ts.URL+"/bots", req); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start status = %d", resp.StatusCode)
+	}
+
+	if resp, _ := doJSON(t, http.MethodPost, ts.URL+"/emergency-stop", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("emergency status = %d", resp.StatusCode)
+	}
+	if !mgr.Halted() {
+		t.Fatal("emergency stop should halt trading")
+	}
+
+	// New starts are blocked while halted.
+	if resp, _ := doJSON(t, http.MethodPost, ts.URL+"/bots", req); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("start while halted should be 400, got %d", resp.StatusCode)
+	}
+
+	if resp, _ := doJSON(t, http.MethodPost, ts.URL+"/resume", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("resume status = %d", resp.StatusCode)
+	}
+	if mgr.Halted() {
+		t.Fatal("resume should disengage halt")
+	}
+	if resp, _ := doJSON(t, http.MethodPost, ts.URL+"/bots", req); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start after resume should succeed, got %d", resp.StatusCode)
+	}
+}

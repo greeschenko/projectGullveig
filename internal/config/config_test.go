@@ -77,3 +77,18 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("unexpected trading config: %+v", c.Trading)
 	}
 }
+
+func TestRiskSettings(t *testing.T) {
+	c := &Config{}
+	mb, mpb, mtp := c.RiskSettings()
+	if mb != 10 || mpb != 0 || mtp != 0.9 {
+		t.Fatalf("defaults = %d/%v/%v, want 10/0/0.9", mb, mpb, mtp)
+	}
+	c.Risk.MaxBots = 3
+	c.Risk.MaxPerBotBudget = 500
+	c.Risk.MaxTotalBudgetPct = 0.5
+	mb, mpb, mtp = c.RiskSettings()
+	if mb != 3 || mpb != 500 || mtp != 0.5 {
+		t.Fatalf("overrides = %d/%v/%v", mb, mpb, mtp)
+	}
+}

@@ -18,6 +18,12 @@ state:
   pnlFile: "pnl_state.json"
   dbFile: "gullveig.db"
 
+# Global guardrails (kill switch + limits)
+risk:
+  maxBots: 10
+  maxPerBotBudget: 500
+  maxTotalBudgetPct: 0.9
+
 trading:
   pair: "ETHUSDT"
   priceRange: 600

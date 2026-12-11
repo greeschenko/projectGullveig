@@ -191,6 +191,7 @@ type fakePersist struct {
 	savedBots   int
 	deletedBots int
 	savedTrades int
+	audits      int
 }
 
 func (f *fakePersist) SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error {
@@ -200,6 +201,10 @@ func (f *fakePersist) SaveBot(id, symbol, strategyName, paramsJSON, status, mode
 func (f *fakePersist) DeleteBot(id string) error { f.deletedBots++; return nil }
 func (f *fakePersist) SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error {
 	f.savedTrades++
+	return nil
+}
+func (f *fakePersist) Audit(actor, action, detail string, ts time.Time) error {
+	f.audits++
 	return nil
 }
 
@@ -234,5 +239,95 @@ func TestPersistenceHooks(t *testing.T) {
 	}
 	if fp.deletedBots != 1 {
 		t.Errorf("DeleteBot called %d times, want 1", fp.deletedBots)
+	}
+}
+
+func TestGuardrailMaxBots(t *testing.T) {
+	m := newMgr(1000, 10)
+	m.SetLimits(RiskLimits{MaxBots: 1})
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), req("BTCUSDT", 100, 0)); err == nil {
+		t.Fatal("expected max-bots guardrail error")
+	}
+}
+
+func TestGuardrailPerBotBudget(t *testing.T) {
+	m := newMgr(1000, 10)
+	m.SetLimits(RiskLimits{MaxPerBotBudget: 200})
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 300, 0)); err == nil {
+		t.Fatal("expected per-bot budget guardrail error")
+	}
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatalf("budget within limit should be allowed: %v", err)
+	}
+}
+
+func TestGuardrailTotalPct(t *testing.T) {
+	m := newMgr(1000, 10)
+	m.SetLimits(RiskLimits{MaxTotalBudgetPct: 0.5}) // cap 500
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 400, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), req("BTCUSDT", 200, 0)); err == nil {
+		t.Fatal("expected total-pct guardrail error")
+	}
+}
+
+func TestKillSwitch(t *testing.T) {
+	m := newMgr(1000, 10)
+	m.Halt()
+	if !m.Halted() {
+		t.Fatal("expected halted")
+	}
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err == nil {
+		t.Fatal("start should be blocked while halted")
+	}
+	m.Resume()
+	if m.Halted() {
+		t.Fatal("expected resumed")
+	}
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatalf("start should be allowed after resume: %v", err)
+	}
+}
+
+func TestEmergencyStopHalts(t *testing.T) {
+	m := newMgr(1000, 10)
+	_, _ = m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err := m.EmergencyStop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Halted() || len(m.List()) != 0 {
+		t.Fatalf("emergency stop must halt and stop all: halted=%v bots=%d", m.Halted(), len(m.List()))
+	}
+}
+
+func TestAuditOnActions(t *testing.T) {
+	broker := &fakeFillBroker{}
+	strat := &testStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+
+	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp.audits < 1 {
+		t.Error("start should be audited")
+	}
+	m.Halt()
+	if fp.audits < 2 {
+		t.Error("halt should be audited")
+	}
+	_ = m.Stop(context.Background(), id)
+	if fp.audits < 3 {
+		t.Error("stop should be audited")
 	}
 }

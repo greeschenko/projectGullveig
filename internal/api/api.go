@@ -50,6 +50,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /bots/{id}", s.handleGetBot)
 	mux.HandleFunc("DELETE /bots/{id}", s.handleStopBot)
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
+	mux.HandleFunc("POST /resume", s.handleResume)
 	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
 }
 
@@ -63,6 +64,7 @@ func (s *Server) handleBudget(w http.ResponseWriter, _ *http.Request) {
 		"reservedBase":   s.mgr.ReservedBase(),
 		"availableQuote": s.mgr.AvailableQuote(),
 		"availableBase":  s.mgr.AvailableBase(),
+		"halted":         s.mgr.Halted(),
 	})
 }
 
@@ -152,12 +154,19 @@ func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.StopAll(r.Context()); err != nil {
+	if err := s.mgr.EmergencyStop(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.publish("risk.emergency_stop", map[string]any{})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped"})
+}
+
+// handleResume disengages the kill switch so new bots may start.
+func (s *Server) handleResume(w http.ResponseWriter, _ *http.Request) {
+	s.mgr.Resume()
+	s.publish("risk.resume", map[string]any{})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "resumed"})
 }
 
 type decisionRequest struct {

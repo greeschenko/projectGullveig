@@ -109,3 +109,33 @@ func TestPersistenceAcrossReopen(t *testing.T) {
 		t.Fatalf("data not persisted across reopen: %+v", bots)
 	}
 }
+
+func TestAudit(t *testing.T) {
+	s := newStore(t)
+	if err := s.RecordAudit("system", "bot.started", "bot-1", time.Unix(1000, 0).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordAudit("agent", "risk.halt", "", time.Unix(1001, 0).UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := s.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 audit entries, got %d", len(entries))
+	}
+	// most recent first
+	if entries[0].Action != "risk.halt" || entries[0].Actor != "agent" {
+		t.Fatalf("unexpected newest: %+v", entries[0])
+	}
+	if entries[1].Action != "bot.started" || entries[1].Detail != "bot-1" {
+		t.Fatalf("unexpected oldest: %+v", entries[1])
+	}
+
+	limited, _ := s.ListAudit(1)
+	if len(limited) != 1 {
+		t.Fatalf("limit=1 should return 1 entry, got %d", len(limited))
+	}
+}

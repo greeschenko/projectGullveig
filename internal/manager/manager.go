@@ -18,6 +18,15 @@ type Persistence interface {
 	SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error
 	DeleteBot(id string) error
 	SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error
+	Audit(actor, action, detail string, ts time.Time) error
+}
+
+// RiskLimits are global guardrails enforced when starting bots. A zero value
+// for any field disables that particular limit.
+type RiskLimits struct {
+	MaxBots           int     // max concurrent bots
+	MaxPerBotBudget   float64 // max quote budget per bot
+	MaxTotalBudgetPct float64 // max fraction (0..1) of total quote that may be reserved
 }
 
 // BrokerFactory creates a broker for a symbol (exchange-backed in production).
@@ -72,6 +81,8 @@ type Manager struct {
 	rootCtx context.Context
 	persist Persistence
 	mode    string
+	limits  RiskLimits
+	halted  bool
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -108,10 +119,65 @@ func (m *Manager) SetMode(mode string) {
 	m.mode = mode
 }
 
+// SetLimits configures global guardrails enforced on Start.
+func (m *Manager) SetLimits(l RiskLimits) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.limits = l
+}
+
+// Halt engages the kill switch: no new bots can start until Resume is called.
+func (m *Manager) Halt() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.halted = true
+	if m.persist != nil {
+		_ = m.persist.Audit("system", "risk.halt", "", time.Now())
+	}
+}
+
+// Resume disengages the kill switch.
+func (m *Manager) Resume() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.halted = false
+	if m.persist != nil {
+		_ = m.persist.Audit("system", "risk.resume", "", time.Now())
+	}
+}
+
+func (m *Manager) Halted() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.halted
+}
+
+// EmergencyStop halts trading and stops all bots (kill switch).
+func (m *Manager) EmergencyStop(ctx context.Context) error {
+	m.Halt()
+	return m.StopAll(ctx)
+}
+
 // Start creates and starts a bot if the requested budget fits.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.halted {
+		return "", fmt.Errorf("trading halted (kill switch engaged)")
+	}
+	if m.limits.MaxBots > 0 && len(m.bots) >= m.limits.MaxBots {
+		return "", fmt.Errorf("max bots reached: %d", m.limits.MaxBots)
+	}
+	if m.limits.MaxPerBotBudget > 0 && req.BudgetQuote > m.limits.MaxPerBotBudget {
+		return "", fmt.Errorf("per-bot budget %v exceeds limit %v", req.BudgetQuote, m.limits.MaxPerBotBudget)
+	}
+	if m.limits.MaxTotalBudgetPct > 0 && m.totalQuote > 0 {
+		cap := m.totalQuote * m.limits.MaxTotalBudgetPct
+		if m.reservedQuote+req.BudgetQuote > cap {
+			return "", fmt.Errorf("total reserved budget would exceed %.0f%% of quote (cap %v)", m.limits.MaxTotalBudgetPct*100, cap)
+		}
+	}
 
 	if req.BudgetQuote > m.totalQuote-m.reservedQuote {
 		return "", fmt.Errorf("insufficient quote budget: requested %v, available %v", req.BudgetQuote, m.totalQuote-m.reservedQuote)
@@ -155,6 +221,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		paramsJSON, _ := json.Marshal(req.Params)
 		rec := m.bots[id]
 		_ = m.persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, string(paramsJSON), "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+		_ = m.persist.Audit("system", "bot.started", id, time.Now())
 	}
 
 	return id, nil
@@ -176,6 +243,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 
 	if persist != nil {
 		_ = persist.DeleteBot(id)
+		_ = persist.Audit("system", "bot.stopped", id, time.Now())
 	}
 
 	return rec.Bot.Stop(ctx)

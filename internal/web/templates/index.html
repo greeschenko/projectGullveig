@@ -39,6 +39,7 @@
     <span class="muted">Available: {{printf "%.2f" .AvailableQuote}}</span>
     <span class="muted">Bots: {{len .Bots}}</span>
     <span class="spacer"></span>
+    <button hx-post="/ui/resume" hx-target="#bots-table" hx-swap="outerHTML">Resume</button>
     <button class="danger" hx-post="/ui/emergency-stop" hx-target="#bots-table" hx-swap="outerHTML">Emergency stop</button>
   </header>
   <main>
