@@ -21,39 +21,12 @@ import (
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/persist"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/utils"
 	"greeschenko/projectGullveig/internal/web"
 )
-
-// storePersister adapts store.Store to manager.Persistence.
-type storePersister struct{ s *store.Store }
-
-func (p storePersister) SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error {
-	return p.s.SaveBot(store.BotRecord{
-		ID: id, Symbol: symbol, Strategy: strategyName, ParamsJSON: paramsJSON,
-		Status: status, Mode: mode, BudgetQuote: budgetQuote, BudgetBase: budgetBase, CreatedAt: createdAt,
-	})
-}
-
-func (p storePersister) DeleteBot(id string) error { return p.s.DeleteBot(id) }
-
-func (p storePersister) SaveTrade(botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error {
-	return p.s.SaveTrade(store.TradeRecord{
-		BotID: botID, Symbol: symbol, Side: side, Price: price, Qty: qty, Fee: fee, OrderID: orderID, TS: ts,
-	})
-}
-
-func (p storePersister) Audit(actor, action, detail string, ts time.Time) error {
-	return p.s.RecordAudit(actor, action, detail, ts)
-}
-
-func (p storePersister) SaveEquity(botID string, ts time.Time, netWorth, realized, unrealized, drawdown float64) error {
-	return p.s.SaveEquity(store.EquityRecord{
-		BotID: botID, TS: ts, NetWorth: netWorth, Realized: realized, Unrealized: unrealized, Drawdown: drawdown,
-	})
-}
 
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
@@ -145,7 +118,7 @@ func main() {
 	} else {
 		st = opened
 		defer st.Close()
-		mgr.SetPersistence(storePersister{st})
+		mgr.SetPersistence(persist.New(st))
 		log.Info("State DB opened", "path", cfg.DBFile())
 		if raw, ok, _ := st.GetSetting("risk"); ok {
 			var l manager.RiskLimits

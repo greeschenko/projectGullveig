@@ -22,25 +22,35 @@ backtester.
 
 ## Architecture
 
+One deterministic engine drives everything (CLI, daemon, agent):
+
 ```
 cmd/
-  app/        main bot loop (grid placement, polling, risk decisions)
-  check/      account / volatility inspection utility
-  backtest/   CLI that runs the grid simulator over a prices file
+  app/        thin single-bot CLI over the engine
+  gullveigd/  long-running daemon: engine + HTTP API + web UI + console
+  gullveig-mcp/  MCP stdio bridge (agent tools -> daemon HTTP)
+  webdemo/    mock-backed server for Playwright e2e
+  check/ backtest/
 internal/
-  config/     YAML config + parsed durations/defaults
-  exchange/   Binance client, Client interface, filters, mock client
-  logger/     leveled logger (text/JSON, dual file+stderr)
-  order/      order store (atomic JSON persistence) + manager (sync/counter orders)
-  pnl/        portfolio math + PnL tracker (atomic JSON, bounded history)
-  risk/       drawdown/shift/pause checker and state machine
-  trader/     grid generation and order placement
-  utils/      atomic file writes, pair parsing
+  core/       Bot runtime (lifecycle, tick loop, fill/cancel routing)
+  strategy/   Strategy interface + grid implementation (wallet-backed)
+  wallet/     per-bot ledger (free/locked, cost basis, realized/unrealized)
+  manager/    BotManager: lifecycle, virtual budgets, guardrails, fill-sync, brake
+  exec/       exchange broker, market funcs, dry-run broker, strategy registry
+  store/      SQLite: bots, trades, equity, audit, settings
+  persist/    manager.Persistence adapter over store
+  market/     analytics: volatility, ATR, trend, range, spread, klines
+  backtest/   grid simulator
+  events/     in-process pub/sub + ring buffer
+  api/        HTTP control plane + bearer auth
+  web/        dashboard, WebSocket hub, HTMX screens, embedded assets
+  exchange/ config/ logger/ utils/
 ```
 
-Data flow each tick: fetch account + ticker → compute PnL/drawdown → ask the
-risk manager for an action → place/adjust the grid. Fills are detected by
-polling order status; each fill spawns a counter order on the opposite side.
+Data flow: `BotManager` allocates a virtual budget per bot; each `core.Bot`
+drives a `strategy` which places orders via `exec.ExchangeBroker` and settles
+fills against its `wallet.Ledger`. `manager.RunSync` polls fills/cancels,
+records trades and equity snapshots, and enforces the global drawdown brake.
 
 ## Quick Start
 

@@ -43,26 +43,6 @@ type Order struct {
 	FilledQuantity float64
 }
 
-func (o *Order) CreateCounterOrder() Order {
-	var counterSide OrderSide
-	if o.Side == OrderSideBuy {
-		counterSide = OrderSideSell
-	} else {
-		counterSide = OrderSideBuy
-	}
-
-	return Order{
-		Symbol:         o.Symbol,
-		Price:          o.Price,
-		Quantity:       o.Quantity,
-		Side:           counterSide,
-		Type:           OrderTypeLimit,
-		Status:         OrderStatusNew,
-		CreatedAt:      time.Now(),
-		FilledQuantity: 0,
-	}
-}
-
 // PriceLevel — рівень ціни в сітці
 type PriceLevel struct {
 	Price    float64
