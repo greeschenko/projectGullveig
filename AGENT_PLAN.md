@@ -246,11 +246,11 @@ backtest, коли зупиняти).
 - [x] `/api/*` аліас (root-роути лишено для back-compat), `Mount` у api + тест
 - [x] твердий coverage-gate у CI (поріг 55%)
 - [x] спред у аналітиці: `exchange.GetBestBidAsk` (Binance bookTicker + Mock), `market.SpreadPct`, колонка на Markets
+- [x] live-confirmation handshake: у `mode: live` демон стартує halted, потрібен явний `POST /resume`
 
 ### Ще не зроблено (відкладено)
 - [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
 - [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
-- [ ] явний live-confirmation handshake (продуктовий флоу не визначений; зараз `--allow-live`)
 - [ ] соак-прогін на testnet (тривала стабільність)
 
 ### Тестування (розширено)

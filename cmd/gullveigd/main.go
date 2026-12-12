@@ -133,6 +133,12 @@ func main() {
 	})
 	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "maxPairExposure", maxPair, "globalMaxDrawdownPct", maxDD, "mode", cfg.Mode)
 
+	if cfg.Mode == "live" {
+		// Live handshake: boot halted; an operator must explicitly POST /resume.
+		mgr.Halt()
+		log.Info("Live mode: trading HALTED; POST /resume to confirm trading")
+	}
+
 	var st *store.Store
 	if opened, err := store.Open(cfg.DBFile()); err != nil {
 		log.Warn("Could not open state DB; running without persistence", "error", err)
