@@ -405,3 +405,29 @@ func TestMountUnderAPIPrefix(t *testing.T) {
 		t.Fatalf("/api/health status = %d", resp.StatusCode)
 	}
 }
+
+func TestReconcileEndpoint(t *testing.T) {
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	srv := New(mgr, nil)
+	srv.SetReconcile(func(context.Context) (Reconcile, error) {
+		return Reconcile{QuoteExpected: 100, QuoteActual: 101, BaseExpected: 1, BaseActual: 1}, nil
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, out := doJSON(t, http.MethodGet, ts.URL+"/reconcile", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if out["quoteExpected"].(float64) != 100 || out["quoteActual"].(float64) != 101 {
+		t.Fatalf("unexpected reconcile: %v", out)
+	}
+}

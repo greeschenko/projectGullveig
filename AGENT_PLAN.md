@@ -248,10 +248,10 @@ backtest, коли зупиняти).
 - [x] спред у аналітиці: `exchange.GetBestBidAsk` (Binance bookTicker + Mock), `market.SpreadPct`, колонка на Markets
 - [x] live-confirmation handshake: у `mode: live` демон стартує halted, потрібен явний `POST /resume`
 - [x] усунено дублювання: `cmd/app` — тонка обгортка над `manager`+`core`; видалено легасі-пакети `trader`/`order`/`pnl`/`risk` (+їх тести) і dead `CreateCounterOrder`; спільний `internal/persist` адаптер
+- [x] reconciliation: `Manager.ExpectedBalances` (Σledger + нерозподілене) vs реальний акаунт; `GET /reconcile`; фонова перевірка кожні 30с з логом drift + подія `reconcile`
 
 ### Ще не зроблено (відкладено)
-- [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
-- [ ] соак-прогін на testnet (тривала стабільність)
+- [ ] соак-прогін на testnet (тривала стабільність) — виконую зараз окремо
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест

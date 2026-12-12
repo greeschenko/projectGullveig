@@ -456,3 +456,17 @@ func TestPortfolio(t *testing.T) {
 		t.Fatalf("net worth = %v", p.TotalNetWorth)
 	}
 }
+
+func TestExpectedBalances(t *testing.T) {
+	m := newMgr(1000, 10)
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 400, 2)); err != nil {
+		t.Fatal(err)
+	}
+	q, b := m.ExpectedBalances()
+	if q != 1000 {
+		t.Errorf("expected quote = %v, want 1000", q)
+	}
+	if b != 10 {
+		t.Errorf("expected base = %v, want 10", b)
+	}
+}

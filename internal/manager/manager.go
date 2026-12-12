@@ -161,6 +161,25 @@ func (m *Manager) Portfolio() Portfolio {
 	return p
 }
 
+// ExpectedBalances returns the quote/base balances implied by the virtual
+// budgets and bot ledgers (used for reconciliation against the real account).
+func (m *Manager) ExpectedBalances() (quote, base float64) {
+	m.mu.Lock()
+	quote = m.totalQuote - m.reservedQuote
+	base = m.totalBase - m.reservedBase
+	recs := make([]Record, 0, len(m.bots))
+	for _, r := range m.bots {
+		recs = append(recs, *r)
+	}
+	m.mu.Unlock()
+
+	for _, rec := range recs {
+		quote += rec.Ledger.QuoteFree() + rec.Ledger.QuoteLocked()
+		base += rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
+	}
+	return quote, base
+}
+
 // Halt engages the kill switch: no new bots can start until Resume is called.
 func (m *Manager) Halt() {
 	m.mu.Lock()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -196,7 +197,49 @@ func main() {
 	apiServer.Mount(root, "/api")
 	webServer.Register(root)
 
+	// Reconciliation: expected (virtual) balances vs the real account.
+	reconcileFn := func(ctx context.Context) (api.Reconcile, error) {
+		acc, err := client.GetAccount(ctx)
+		if err != nil {
+			return api.Reconcile{}, err
+		}
+		qe, be := mgr.ExpectedBalances()
+		var qa, ba float64
+		if b := acc[quoteAsset]; b != nil {
+			qa = b.Free + b.Locked
+		}
+		if b := acc[baseAsset]; b != nil {
+			ba = b.Free + b.Locked
+		}
+		return api.Reconcile{QuoteExpected: qe, QuoteActual: qa, BaseExpected: be, BaseActual: ba}, nil
+	}
+	apiServer.SetReconcile(reconcileFn)
+
 	httpServer := &http.Server{Addr: *addr, Handler: api.RequireToken(root, *apiToken)}
+
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				r, err := reconcileFn(ctx)
+				if err != nil {
+					continue
+				}
+				qd := r.QuoteActual - r.QuoteExpected
+				bd := r.BaseActual - r.BaseExpected
+				if math.Abs(qd) > 1 || math.Abs(bd) > 0.001 {
+					log.Warn("Reconciliation drift", "quoteDrift", qd, "baseDrift", bd)
+				}
+				bus.Publish(events.Event{Type: "reconcile", Data: map[string]any{
+					"quoteDrift": qd, "baseDrift": bd,
+				}})
+			}
+		}
+	}()
 
 	// Publish a periodic budget snapshot for the live dashboard feed.
 	go func() {

@@ -27,6 +27,17 @@ type KlinesFunc func(ctx context.Context, symbol, interval string, limit int) ([
 // EquityFunc returns a bot's equity history.
 type EquityFunc func(botID string, limit int) (any, error)
 
+// Reconcile compares expected (virtual) balances with the real account.
+type Reconcile struct {
+	QuoteExpected float64 `json:"quoteExpected"`
+	QuoteActual   float64 `json:"quoteActual"`
+	BaseExpected  float64 `json:"baseExpected"`
+	BaseActual    float64 `json:"baseActual"`
+}
+
+// ReconcileFunc computes a reconciliation snapshot.
+type ReconcileFunc func(ctx context.Context) (Reconcile, error)
+
 // Server exposes the control plane over HTTP.
 type Server struct {
 	mgr     *manager.Manager
@@ -37,6 +48,7 @@ type Server struct {
 	equity  EquityFunc
 
 	settingsSaver func(manager.RiskLimits) error
+	reconcile     ReconcileFunc
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -57,6 +69,9 @@ func (s *Server) SetEquity(f EquityFunc) { s.equity = f }
 
 // SetSettingsSaver attaches a hook to persist risk-limit changes.
 func (s *Server) SetSettingsSaver(f func(manager.RiskLimits) error) { s.settingsSaver = f }
+
+// SetReconcile attaches a reconciliation source.
+func (s *Server) SetReconcile(f ReconcileFunc) { s.reconcile = f }
 
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
@@ -100,6 +115,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings/risk", s.handleGetRisk)
 	mux.HandleFunc("PUT /settings/risk", s.handlePutRisk)
 	mux.HandleFunc("GET /bots/{id}/equity", s.handleBotEquity)
+	mux.HandleFunc("GET /reconcile", s.handleReconcile)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -274,6 +290,19 @@ func (s *Server) handleBotEquity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"equity": data})
+}
+
+func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
+	if s.reconcile == nil {
+		writeError(w, http.StatusNotImplemented, "reconcile source not configured")
+		return
+	}
+	data, err := s.reconcile(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
 }
 
 func (s *Server) handlePutRisk(w http.ResponseWriter, r *http.Request) {
