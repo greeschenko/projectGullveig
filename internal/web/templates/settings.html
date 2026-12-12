@@ -1,0 +1,29 @@
+{{define "settings"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gullveig — Settings</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <div class="card">
+    <h2>Risk limits</h2>
+    {{if .Message}}<div class="ok">{{.Message}}</div>{{end}}
+    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+    <form method="post" action="/ui/settings" class="grid3">
+      <input name="maxBots" value="{{.Limits.MaxBots}}" placeholder="maxBots">
+      <input name="maxPerBotBudget" value="{{printf "%v" .Limits.MaxPerBotBudget}}" placeholder="maxPerBotBudget">
+      <input name="maxTotalBudgetPct" value="{{printf "%v" .Limits.MaxTotalBudgetPct}}" placeholder="maxTotalBudgetPct">
+      <input name="maxPairExposure" value="{{printf "%v" .Limits.MaxPairExposure}}" placeholder="maxPairExposure">
+      <input name="globalMaxDrawdownPct" value="{{printf "%v" .Limits.GlobalMaxDrawdownPct}}" placeholder="globalMaxDrawdownPct">
+      <button type="submit">Save</button>
+    </form>
+  </div>
+</main>
+</body>
+</html>
+{{end}}

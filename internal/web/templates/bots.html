@@ -7,7 +7,7 @@
   <tbody>
     {{range .Bots}}
     <tr>
-      <td>{{.ID}}</td>
+      <td><a href="/ui/bots/{{.ID}}">{{.ID}}</a></td>
       <td>{{.Symbol}}</td>
       <td>{{.Strategy}}</td>
       <td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td>

@@ -1,0 +1,44 @@
+{{define "backtest"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gullveig — Backtest</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <div class="card">
+    <h2>Backtest grid</h2>
+    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+    <form method="post" action="/ui/backtest" class="grid3">
+      <input name="symbol" value="{{.Form.Symbol}}" placeholder="symbol">
+      <input name="interval" value="{{.Form.Interval}}" placeholder="interval">
+      <input name="limit" value="{{.Form.Limit}}" placeholder="limit">
+      <input name="priceRange" value="{{.Form.PriceRange}}" placeholder="priceRange">
+      <input name="gridSize" value="{{.Form.GridSize}}" placeholder="gridSize">
+      <input name="tradeAmount" value="{{.Form.TradeAmount}}" placeholder="tradeAmount">
+      <input name="fee" value="{{.Form.Fee}}" placeholder="fee">
+      <button type="submit">Run</button>
+    </form>
+  </div>
+  {{if .HasResult}}
+  <div class="card">
+    <h2>Result</h2>
+    <table>
+      <tr><th>Round trips</th><td>{{.Result.RoundTrips}}</td></tr>
+      <tr><th>Wins</th><td>{{.Result.Wins}}</td></tr>
+      <tr><th>Win rate</th><td>{{printf "%.2f%%" .Result.WinRate}}</td></tr>
+      <tr><th>Realized PnL</th><td>{{printf "%.4f" .Result.RealizedPnL}}</td></tr>
+      <tr><th>Avg / trip</th><td>{{printf "%.4f" .Result.AvgPerTrip}}</td></tr>
+      <tr><th>Max drawdown</th><td>{{printf "%.4f" .Result.MaxDrawdown}}</td></tr>
+      <tr><th>Final equity</th><td>{{printf "%.4f" .Result.FinalEquity}}</td></tr>
+    </table>
+  </div>
+  {{end}}
+</main>
+</body>
+</html>
+{{end}}

@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net/http"
 
 	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/exec"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/web"
 )
@@ -44,6 +47,28 @@ func main() {
 	apiSrv.SetKlines(mock.GetKlines)
 
 	webSrv := web.New(mgr, bus)
+	webSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
+	webSrv.SetStats(func(ctx context.Context, symbol string) (market.Stats, error) {
+		ks, err := mock.GetKlines(ctx, symbol, "1h", 200)
+		if err != nil {
+			return market.Stats{}, err
+		}
+		return market.Summarize(symbol, ks), nil
+	})
+	webSrv.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.Result, error) {
+		ks, err := mock.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)
+		if err != nil {
+			return backtest.Result{}, err
+		}
+		closes := make([]float64, len(ks))
+		for i, k := range ks {
+			closes[i] = k.Close
+		}
+		return backtest.Run(closes, backtest.Config{
+			PriceRange: p.PriceRange, GridSize: p.GridSize,
+			TradeAmount: p.TradeAmount, FeeRate: p.Fee,
+		}), nil
+	})
 
 	root := http.NewServeMux()
 	apiSrv.Register(root)

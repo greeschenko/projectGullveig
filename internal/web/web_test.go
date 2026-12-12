@@ -13,13 +13,36 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
 )
+
+func newFullServer(t *testing.T) (*httptest.Server, *manager.Manager, *Server) {
+	t.Helper()
+	mgr := newTestManager()
+	srv := New(mgr, events.NewBus(20))
+	srv.SetSymbols([]string{"ETHUSDT"})
+	srv.SetStats(func(_ context.Context, symbol string) (market.Stats, error) {
+		return market.Stats{Symbol: symbol, LastPrice: 100, ATR: 1, Volatility: 0.01}, nil
+	})
+	srv.SetBacktest(func(context.Context, BacktestParams) (backtest.Result, error) {
+		return backtest.Result{RoundTrips: 5, Wins: 5, WinRate: 100, RealizedPnL: 1.5}, nil
+	})
+	srv.SetEquity(func(string, int) (any, error) {
+		return []map[string]any{{"TS": "2026-01-01T00:00:00Z", "NetWorth": 100.0}}, nil
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(func() { srv.Hub().Close(); ts.Close() })
+	return ts, mgr, srv
+}
 
 type noopBroker struct{}
 
@@ -220,5 +243,79 @@ func TestAssetsServed(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("asset status = %d", resp.StatusCode)
+	}
+}
+
+func TestMarketsPage(t *testing.T) {
+	ts, _, _ := newFullServer(t)
+	resp, err := http.Get(ts.URL + "/markets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "ETHUSDT") {
+		t.Fatalf("markets page bad: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestBacktestPageAndRun(t *testing.T) {
+	ts, _, _ := newFullServer(t)
+	resp, _ := http.Get(ts.URL + "/backtest")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Backtest") {
+		t.Fatalf("backtest page bad: %d", resp.StatusCode)
+	}
+
+	resp, err := http.PostForm(ts.URL+"/ui/backtest", url.Values{
+		"symbol": {"ETHUSDT"}, "interval": {"1h"}, "limit": {"50"},
+		"priceRange": {"40"}, "gridSize": {"4"}, "tradeAmount": {"0.01"}, "fee": {"0.001"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Round trips") {
+		t.Fatalf("backtest run bad: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestSettingsPageAndSave(t *testing.T) {
+	ts, mgr, _ := newFullServer(t)
+	resp, _ := http.Get(ts.URL + "/settings")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("settings page status = %d", resp.StatusCode)
+	}
+
+	resp, err := http.PostForm(ts.URL+"/ui/settings", url.Values{"maxBots": {"7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Saved") {
+		t.Fatalf("settings save bad: %d %s", resp.StatusCode, body)
+	}
+	if mgr.Limits().MaxBots != 7 {
+		t.Fatalf("maxBots = %d, want 7", mgr.Limits().MaxBots)
+	}
+}
+
+func TestBotDetailPage(t *testing.T) {
+	ts, mgr, _ := newFullServer(t)
+	if _, err := mgr.Start(context.Background(), manager.StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, BudgetBase: 1,
+		Interval: time.Hour, StartPrice: 2000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := http.Get(ts.URL + "/ui/bots/bot-1")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "ETHUSDT") || !strings.Contains(string(body), "Equity") {
+		t.Fatalf("bot detail bad: %d", resp.StatusCode)
 	}
 }

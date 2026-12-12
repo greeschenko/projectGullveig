@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"html/template"
 	"io/fs"
@@ -8,8 +9,10 @@ import (
 	"strconv"
 	"time"
 
+	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/market"
 )
 
 //go:embed templates/*.html
@@ -23,7 +26,48 @@ type Server struct {
 	mgr  *manager.Manager
 	hub  *Hub
 	tmpl *template.Template
+
+	equity        EquityFunc
+	stats         StatsFunc
+	backtestFn    BacktestFunc
+	settingsSaver func(manager.RiskLimits) error
+	symbols       []string
 }
+
+// EquityFunc returns a bot's equity history.
+type EquityFunc func(botID string, limit int) (any, error)
+
+// StatsFunc returns market analytics for a symbol.
+type StatsFunc func(ctx context.Context, symbol string) (market.Stats, error)
+
+// BacktestParams describes a backtest run.
+type BacktestParams struct {
+	Symbol      string
+	Interval    string
+	Limit       int
+	PriceRange  float64
+	GridSize    int
+	TradeAmount float64
+	Fee         float64
+}
+
+// BacktestFunc runs a grid backtest.
+type BacktestFunc func(ctx context.Context, p BacktestParams) (backtest.Result, error)
+
+// SetEquity attaches an equity-history source (bot detail chart).
+func (s *Server) SetEquity(f EquityFunc) { s.equity = f }
+
+// SetStats attaches a market-stats source (markets page).
+func (s *Server) SetStats(f StatsFunc) { s.stats = f }
+
+// SetBacktest attaches a backtest source (backtest page).
+func (s *Server) SetBacktest(f BacktestFunc) { s.backtestFn = f }
+
+// SetSettingsSaver attaches a hook to persist risk-limit changes.
+func (s *Server) SetSettingsSaver(f func(manager.RiskLimits) error) { s.settingsSaver = f }
+
+// SetSymbols sets the tradable symbol whitelist shown on the markets page.
+func (s *Server) SetSymbols(syms []string) { s.symbols = syms }
 
 func New(mgr *manager.Manager, bus *events.Bus) *Server {
 	return &Server{
@@ -48,6 +92,12 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /ui/bots/{id}", s.handleUIStop)
 	mux.HandleFunc("POST /ui/emergency-stop", s.handleUIEmergencyStop)
 	mux.HandleFunc("POST /ui/resume", s.handleUIResume)
+	mux.HandleFunc("GET /markets", s.handleMarkets)
+	mux.HandleFunc("GET /backtest", s.handleBacktestPage)
+	mux.HandleFunc("POST /ui/backtest", s.handleUIBacktest)
+	mux.HandleFunc("GET /settings", s.handleSettings)
+	mux.HandleFunc("POST /ui/settings", s.handleUISettings)
+	mux.HandleFunc("GET /ui/bots/{id}", s.handleBotDetail)
 }
 
 type botRow struct {
@@ -160,7 +210,7 @@ func (s *Server) handleUIResume(w http.ResponseWriter, _ *http.Request) {
 	s.render(w, "bots", s.buildData("Trading resumed."))
 }
 
-func (s *Server) render(w http.ResponseWriter, name string, data dashboardData) {
+func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -173,4 +223,178 @@ func parseF(s string) float64 {
 		return 0
 	}
 	return v
+}
+
+func parseI(s string) int {
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+// ---- Markets ----
+
+type marketRow struct {
+	Symbol     string
+	LastPrice  float64
+	Volatility float64
+	ATR        float64
+	TrendPct   float64
+	RangePct   float64
+	Volume     float64
+}
+
+func (s *Server) handleMarkets(w http.ResponseWriter, r *http.Request) {
+	data := struct {
+		Rows  []marketRow
+		Error string
+	}{}
+	if s.stats == nil {
+		data.Error = "market stats source not configured"
+	} else {
+		for _, sym := range s.symbols {
+			st, err := s.stats(r.Context(), sym)
+			if err != nil {
+				data.Error = err.Error()
+				continue
+			}
+			data.Rows = append(data.Rows, marketRow{
+				Symbol:     st.Symbol,
+				LastPrice:  st.LastPrice,
+				Volatility: st.Volatility,
+				ATR:        st.ATR,
+				TrendPct:   st.TrendPct,
+				RangePct:   st.RangePct,
+				Volume:     st.Volume,
+			})
+		}
+	}
+	s.render(w, "markets", data)
+}
+
+// ---- Backtest ----
+
+type backtestForm struct {
+	Symbol, Interval, Limit, PriceRange, GridSize, TradeAmount, Fee string
+}
+
+type backtestData struct {
+	Form      backtestForm
+	HasResult bool
+	Result    backtest.Result
+	Error     string
+}
+
+func defaultBacktestForm() backtestForm {
+	return backtestForm{
+		Symbol: "ETHUSDT", Interval: "1h", Limit: "200",
+		PriceRange: "60", GridSize: "12", TradeAmount: "0.01", Fee: "0.001",
+	}
+}
+
+func (s *Server) handleBacktestPage(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "backtest", backtestData{Form: defaultBacktestForm()})
+}
+
+func (s *Server) handleUIBacktest(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	form := backtestForm{
+		Symbol:      r.FormValue("symbol"),
+		Interval:    r.FormValue("interval"),
+		Limit:       r.FormValue("limit"),
+		PriceRange:  r.FormValue("priceRange"),
+		GridSize:    r.FormValue("gridSize"),
+		TradeAmount: r.FormValue("tradeAmount"),
+		Fee:         r.FormValue("fee"),
+	}
+	data := backtestData{Form: form}
+	if s.backtestFn == nil {
+		data.Error = "backtest source not configured"
+		s.render(w, "backtest", data)
+		return
+	}
+	interval := form.Interval
+	if interval == "" {
+		interval = "1h"
+	}
+	limit := parseI(form.Limit)
+	if limit <= 0 {
+		limit = 200
+	}
+	res, err := s.backtestFn(r.Context(), BacktestParams{
+		Symbol:      form.Symbol,
+		Interval:    interval,
+		Limit:       limit,
+		PriceRange:  parseF(form.PriceRange),
+		GridSize:    parseI(form.GridSize),
+		TradeAmount: parseF(form.TradeAmount),
+		Fee:         parseF(form.Fee),
+	})
+	if err != nil {
+		data.Error = err.Error()
+		s.render(w, "backtest", data)
+		return
+	}
+	data.HasResult = true
+	data.Result = res
+	s.render(w, "backtest", data)
+}
+
+// ---- Settings ----
+
+type settingsData struct {
+	Limits  manager.RiskLimits
+	Message string
+	Error   string
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "settings", settingsData{Limits: s.mgr.Limits()})
+}
+
+func (s *Server) handleUISettings(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	l := manager.RiskLimits{
+		MaxBots:              parseI(r.FormValue("maxBots")),
+		MaxPerBotBudget:      parseF(r.FormValue("maxPerBotBudget")),
+		MaxTotalBudgetPct:    parseF(r.FormValue("maxTotalBudgetPct")),
+		MaxPairExposure:      parseF(r.FormValue("maxPairExposure")),
+		GlobalMaxDrawdownPct: parseF(r.FormValue("globalMaxDrawdownPct")),
+	}
+	s.mgr.SetLimits(l)
+	if s.settingsSaver != nil {
+		if err := s.settingsSaver(l); err != nil {
+			s.render(w, "settings", settingsData{Limits: l, Error: err.Error()})
+			return
+		}
+	}
+	s.render(w, "settings", settingsData{Limits: l, Message: "Saved."})
+}
+
+// ---- Bot detail ----
+
+type botDetailData struct {
+	ID                      string
+	Symbol                  string
+	Strategy                string
+	Running                 bool
+	BudgetQuote, BudgetBase float64
+	NetWorth, Realized      float64
+	Unrealized              float64
+}
+
+func (s *Server) handleBotDetail(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.mgr.Get(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	st := rec.Bot.Status()
+	snap := rec.Ledger.Snapshot(rec.Bot.MarketPrice())
+	s.render(w, "botdetail", botDetailData{
+		ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, Running: st.Running,
+		BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
+		NetWorth: snap.NetWorth, Realized: snap.Realized, Unrealized: snap.Unrealized,
+	})
 }

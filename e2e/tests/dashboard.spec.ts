@@ -17,3 +17,19 @@ test('start a bot via HTMX then emergency stop', async ({ page }) => {
   await page.getByRole('button', { name: 'Emergency stop' }).click();
   await expect(page.locator('#bots-table')).toContainText('No bots running', { timeout: 10_000 });
 });
+
+test('navigate markets, settings and backtest screens', async ({ page }) => {
+  await page.goto('/');
+
+  await page.getByRole('link', { name: 'Markets' }).click();
+  await expect(page).toHaveURL(/\/markets/);
+  await expect(page.locator('table')).toContainText('ETHUSDT');
+
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await expect(page).toHaveURL(/\/settings/);
+  await expect(page.getByText('Risk limits')).toBeVisible();
+
+  await page.getByRole('link', { name: 'Backtest' }).click();
+  await expect(page).toHaveURL(/\/backtest/);
+  await expect(page.getByText('Backtest grid')).toBeVisible();
+});

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/config"
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/events"
@@ -19,6 +20,7 @@ import (
 	"greeschenko/projectGullveig/internal/exec"
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/utils"
@@ -169,6 +171,42 @@ func main() {
 	bus := events.NewBus(200)
 	apiServer.SetBus(bus)
 	webServer := web.New(mgr, bus)
+	webServer.SetSymbols(cfg.TradableSymbols())
+	webServer.SetStats(func(ctx context.Context, symbol string) (market.Stats, error) {
+		ks, err := client.GetKlines(ctx, symbol, "1h", 200)
+		if err != nil {
+			return market.Stats{}, err
+		}
+		return market.Summarize(symbol, ks), nil
+	})
+	webServer.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.Result, error) {
+		ks, err := client.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)
+		if err != nil {
+			return backtest.Result{}, err
+		}
+		closes := make([]float64, len(ks))
+		for i, k := range ks {
+			closes[i] = k.Close
+		}
+		return backtest.Run(closes, backtest.Config{
+			PriceRange:  p.PriceRange,
+			GridSize:    p.GridSize,
+			TradeAmount: p.TradeAmount,
+			FeeRate:     p.Fee,
+		}), nil
+	})
+	if st != nil {
+		webServer.SetEquity(func(botID string, limit int) (any, error) {
+			return st.ListEquity(botID, limit)
+		})
+		webServer.SetSettingsSaver(func(l manager.RiskLimits) error {
+			b, err := json.Marshal(l)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("risk", string(b))
+		})
+	}
 
 	root := http.NewServeMux()
 	apiServer.Register(root)

@@ -13,6 +13,8 @@
     body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
     header { padding: 14px 24px; border-bottom: 1px solid #23262d; display: flex; gap: 24px; align-items: baseline; }
     header h1 { font-size: 18px; margin: 0; }
+    header a { color: #93c5fd; text-decoration: none; font-size: 14px; }
+    header a:hover { text-decoration: underline; }
     .muted { color: #8b93a1; font-size: 13px; }
     .spacer { flex: 1; }
     main { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; padding: 20px; }
@@ -35,6 +37,10 @@
 <body>
   <header>
     <h1>⚙️ Gullveig</h1>
+    <a href="/">Dashboard</a>
+    <a href="/markets">Markets</a>
+    <a href="/backtest">Backtest</a>
+    <a href="/settings">Settings</a>
     <span class="muted">Reserved: {{printf "%.2f" .ReservedQuote}}</span>
     <span class="muted">Available: {{printf "%.2f" .AvailableQuote}}</span>
     <span class="muted">Net worth: {{printf "%.2f" .NetWorth}}</span>

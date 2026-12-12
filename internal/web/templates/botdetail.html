@@ -1,0 +1,54 @@
+{{define "botdetail"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gullveig — {{.ID}}</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/uplot.min.css">
+  <script src="/assets/uplot.min.js"></script>
+</head>
+<body>
+{{template "nav" .}}
+<main>
+  <div class="card">
+    <h2>Bot {{.ID}}</h2>
+    <table>
+      <tr><th>Symbol</th><td>{{.Symbol}}</td></tr>
+      <tr><th>Strategy</th><td>{{.Strategy}}</td></tr>
+      <tr><th>Status</th><td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td></tr>
+      <tr><th>Budget quote</th><td>{{printf "%.2f" .BudgetQuote}}</td></tr>
+      <tr><th>Budget base</th><td>{{printf "%.4f" .BudgetBase}}</td></tr>
+      <tr><th>Net worth</th><td>{{printf "%.2f" .NetWorth}}</td></tr>
+      <tr><th>Realized</th><td>{{printf "%.4f" .Realized}}</td></tr>
+      <tr><th>Unrealized</th><td>{{printf "%.4f" .Unrealized}}</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h2>Equity</h2>
+    <div id="chart" style="width:100%;height:240px"></div>
+  </div>
+</main>
+<script>
+(function () {
+  const botID = {{printf "%q" .ID}};
+  const token = new URLSearchParams(location.search).get('token') || '';
+  const url = '/bots/' + encodeURIComponent(botID) + '/equity?limit=500' + (token ? '&token=' + encodeURIComponent(token) : '');
+  const el = document.getElementById('chart');
+  fetch(url).then(r => r.json()).then(d => {
+    const rows = d.equity || [];
+    const xs = [], ys = [];
+    rows.forEach(p => { xs.push(new Date(p.TS).getTime() / 1000); ys.push(p.NetWorth); });
+    if (!window.uPlot) return;
+    new uPlot({
+      width: el.clientWidth || 600, height: 240,
+      scales: { x: { time: true } },
+      series: [{}, { label: 'net worth', stroke: '#4ade80' }],
+    }, [xs, ys], el);
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>
+{{end}}

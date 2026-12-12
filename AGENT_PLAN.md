@@ -241,16 +241,16 @@ backtest, коли зупиняти).
 - [x] ендпоінт `GET /bots/{id}/equity` (дані з SQLite `equity`)
 - [x] персистентність лімітів: таблиця `settings` (daemon load/save, API PUT зберігає)
 - [x] dry-run режим (`-dry-run` + `DryRunBroker`, без реальних ордерів); CI крок coverage (інформативний)
+- [x] UI-екрани: **Markets** (vol/ATR/trend/range), **Backtest** (форма+метрики), **Settings** (ліміти, з персистентністю), **Bot detail** (метрики + uPlot equity-графік), спільна навігація
+- [x] Playwright: додано тест навігації Markets/Settings/Backtest (3/3)
 
 ### Ще не зроблено (відкладено)
 - [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
 - [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
-- [ ] per-bot equity-графік у UI (дані-ендпоінт готовий; залишилась візуалізація)
-- [ ] UI-екрани: bot detail, markets, settings-form, backtest
 - [ ] явний live-confirmation handshake
 - [ ] `/api/*` prefix (зараз кореневі роути)
 - [ ] спред у аналітиці (немає orderbook → rangePct як проксі)
-- [ ] твердий coverage-gate (поріг), соак-прогін, глибший Playwright
+- [ ] твердий coverage-gate (поріг), соак-прогін
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест
