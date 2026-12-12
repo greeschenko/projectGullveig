@@ -249,9 +249,10 @@ backtest, коли зупиняти).
 - [x] live-confirmation handshake: у `mode: live` демон стартує halted, потрібен явний `POST /resume`
 - [x] усунено дублювання: `cmd/app` — тонка обгортка над `manager`+`core`; видалено легасі-пакети `trader`/`order`/`pnl`/`risk` (+їх тести) і dead `CreateCounterOrder`; спільний `internal/persist` адаптер
 - [x] reconciliation: `Manager.ExpectedBalances` (Σledger + нерозподілене) vs реальний акаунт; `GET /reconcile`; фонова перевірка кожні 30с з логом drift + подія `reconcile`
+- [x] соак-прогін на Binance testnet (≈150с): reconcile — **0 drift** (після філу теж точно), equity 8→33, trades 9→10, **0 warn/error**; graceful shutdown → БД очищено, свіжий старт: **0 orphan-ордерів**
 
-### Ще не зроблено (відкладено)
-- [ ] соак-прогін на testnet (тривала стабільність) — виконую зараз окремо
+### План завершено
+Усі пункти A–F та розширення (equity/breaker/portfolio/update/risk/auth/dry-run/UI/api-prefix/coverage/spread/live-handshake/dedup/reconciliation/soak) виконані. Відкритих задач немає.
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест
