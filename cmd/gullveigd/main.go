@@ -177,7 +177,11 @@ func main() {
 		if err != nil {
 			return market.Stats{}, err
 		}
-		return market.Summarize(symbol, ks), nil
+		st := market.Summarize(symbol, ks)
+		if bid, ask, err := client.GetBestBidAsk(ctx, symbol); err == nil {
+			st.SpreadPct = market.SpreadPct(bid, ask)
+		}
+		return st, nil
 	})
 	webServer.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.Result, error) {
 		ks, err := client.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)

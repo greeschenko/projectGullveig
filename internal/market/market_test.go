@@ -103,3 +103,13 @@ func TestSummarizeEmpty(t *testing.T) {
 		t.Fatalf("empty summarize = %+v", s)
 	}
 }
+
+func TestSpreadPct(t *testing.T) {
+	// bid 100, ask 101 -> spread 1/100.5*100
+	if v := SpreadPct(100, 101); !almost(v, 1.0/100.5*100) {
+		t.Fatalf("spread = %v", v)
+	}
+	if v := SpreadPct(0, 0); v != 0 {
+		t.Fatalf("zero spread = %v", v)
+	}
+}

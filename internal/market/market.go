@@ -15,6 +15,7 @@ type Stats struct {
 	TrendPct   float64 `json:"trendPct"`   // (last-first)/first * 100
 	RangePct   float64 `json:"rangePct"`   // (maxHigh-minLow)/lastClose * 100
 	Volume     float64 `json:"volume"`     // summed base volume
+	SpreadPct  float64 `json:"spreadPct"`  // (ask-bid)/mid * 100, set separately
 	Bars       int     `json:"bars"`
 }
 
@@ -35,6 +36,15 @@ func Summarize(symbol string, klines []exchange.Kline) Stats {
 	s.TrendPct = TrendPct(closes)
 	s.RangePct = RangePct(klines)
 	return s
+}
+
+// SpreadPct is (ask-bid)/mid * 100.
+func SpreadPct(bid, ask float64) float64 {
+	mid := (bid + ask) / 2
+	if mid == 0 {
+		return 0
+	}
+	return (ask - bid) / mid * 100
 }
 
 // Volatility is the population standard deviation of simple returns.

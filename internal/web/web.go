@@ -243,6 +243,7 @@ type marketRow struct {
 	TrendPct   float64
 	RangePct   float64
 	Volume     float64
+	SpreadPct  float64
 }
 
 func (s *Server) handleMarkets(w http.ResponseWriter, r *http.Request) {
@@ -267,6 +268,7 @@ func (s *Server) handleMarkets(w http.ResponseWriter, r *http.Request) {
 				TrendPct:   st.TrendPct,
 				RangePct:   st.RangePct,
 				Volume:     st.Volume,
+				SpreadPct:  st.SpreadPct,
 			})
 		}
 	}

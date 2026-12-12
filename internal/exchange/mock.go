@@ -77,6 +77,13 @@ func (m *MockClient) SetTickerError(err error) {
 	m.tickerErr = err
 }
 
+func (m *MockClient) GetBestBidAsk(_ context.Context, _ string) (float64, float64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p := m.ticker.Price
+	return p * 0.9995, p * 1.0005, nil
+}
+
 // SetKlines sets the series returned by GetKlines (for tests).
 func (m *MockClient) SetKlines(klines []Kline) {
 	m.mu.Lock()

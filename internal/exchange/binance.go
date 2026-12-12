@@ -244,6 +244,21 @@ func (b *BinanceClient) GetKlines(ctx context.Context, symbol, interval string, 
 	return out, nil
 }
 
+// GetBestBidAsk повертає найкращі bid/ask для символу.
+func (b *BinanceClient) GetBestBidAsk(ctx context.Context, symbol string) (float64, float64, error) {
+	if err := b.throttle(ctx); err != nil {
+		return 0, 0, err
+	}
+	res, err := b.client.NewListBookTickersService().Symbol(symbol).Do(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(res) == 0 {
+		return 0, 0, fmt.Errorf("no book ticker for %s", symbol)
+	}
+	return filterFloat(res[0].BidPrice), filterFloat(res[0].AskPrice), nil
+}
+
 // filterFloat конвертує значення фільтра exchangeInfo (рядок) у float64.
 func filterFloat(v interface{}) float64 {
 	s, ok := v.(string)

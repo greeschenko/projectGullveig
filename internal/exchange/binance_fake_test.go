@@ -17,6 +17,8 @@ func fakeBinance(t *testing.T) *httptest.Server {
 		switch r.URL.Path {
 		case "/api/v3/ticker/price":
 			_, _ = w.Write([]byte(`[{"symbol":"ETHUSDT","price":"123.45"}]`))
+		case "/api/v3/ticker/bookTicker":
+			_, _ = w.Write([]byte(`[{"symbol":"ETHUSDT","bidPrice":"100.0","askPrice":"100.2","bidQty":"1","askQty":"1"}]`))
 		case "/api/v3/exchangeInfo":
 			_, _ = w.Write([]byte(`{"symbols":[{"symbol":"ETHUSDT","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.01"},{"filterType":"LOT_SIZE","stepSize":"0.001","minQty":"0.001","maxQty":"1000"},{"filterType":"MIN_NOTIONAL","minNotional":"5"}]}]}`))
 		case "/api/v3/klines":
@@ -141,5 +143,16 @@ func TestFakePlaceAndGetOrder(t *testing.T) {
 	}
 	if got.Status != OrderStatusFilled {
 		t.Fatalf("order status = %s", got.Status)
+	}
+}
+
+func TestFakeGetBestBidAsk(t *testing.T) {
+	c := newFakeClient(t)
+	bid, ask, err := c.GetBestBidAsk(context.Background(), "ETHUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bid != 100.0 || ask != 100.2 {
+		t.Fatalf("bid/ask = %v/%v", bid, ask)
 	}
 }

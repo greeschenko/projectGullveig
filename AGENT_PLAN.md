@@ -245,12 +245,12 @@ backtest, коли зупиняти).
 - [x] Playwright: додано тест навігації Markets/Settings/Backtest (3/3)
 - [x] `/api/*` аліас (root-роути лишено для back-compat), `Mount` у api + тест
 - [x] твердий coverage-gate у CI (поріг 55%)
+- [x] спред у аналітиці: `exchange.GetBestBidAsk` (Binance bookTicker + Mock), `market.SpreadPct`, колонка на Markets
 
 ### Ще не зроблено (відкладено)
 - [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
 - [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
 - [ ] явний live-confirmation handshake (продуктовий флоу не визначений; зараз `--allow-live`)
-- [ ] спред у аналітиці (немає orderbook-абстракції в клієнті → rangePct як проксі)
 - [ ] соак-прогін на testnet (тривала стабільність)
 
 ### Тестування (розширено)

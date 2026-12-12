@@ -14,7 +14,7 @@
     <h2>Markets</h2>
     {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
     <table>
-      <thead><tr><th>Symbol</th><th>Last</th><th>Volatility</th><th>ATR</th><th>Trend %</th><th>Range %</th><th>Volume</th></tr></thead>
+      <thead><tr><th>Symbol</th><th>Last</th><th>Volatility</th><th>ATR</th><th>Trend %</th><th>Range %</th><th>Spread %</th><th>Volume</th></tr></thead>
       <tbody>
         {{range .Rows}}
         <tr>
@@ -24,10 +24,11 @@
           <td>{{printf "%.2f" .ATR}}</td>
           <td>{{printf "%.2f" .TrendPct}}</td>
           <td>{{printf "%.2f" .RangePct}}</td>
+          <td>{{printf "%.4f" .SpreadPct}}</td>
           <td>{{printf "%.0f" .Volume}}</td>
         </tr>
         {{else}}
-        <tr><td colspan="7" class="muted">No symbols configured.</td></tr>
+        <tr><td colspan="8" class="muted">No symbols configured.</td></tr>
         {{end}}
       </tbody>
     </table>

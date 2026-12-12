@@ -13,4 +13,5 @@ type Client interface {
 	CancelOrder(context.Context, string, string) error
 	ListOpenOrders(ctx context.Context, symbol string) ([]*Order, error)
 	GetKlines(ctx context.Context, symbol, interval string, limit int) ([]Kline, error)
+	GetBestBidAsk(ctx context.Context, symbol string) (bid, ask float64, err error)
 }
