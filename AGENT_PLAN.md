@@ -243,14 +243,15 @@ backtest, коли зупиняти).
 - [x] dry-run режим (`-dry-run` + `DryRunBroker`, без реальних ордерів); CI крок coverage (інформативний)
 - [x] UI-екрани: **Markets** (vol/ATR/trend/range), **Backtest** (форма+метрики), **Settings** (ліміти, з персистентністю), **Bot detail** (метрики + uPlot equity-графік), спільна навігація
 - [x] Playwright: додано тест навігації Markets/Settings/Backtest (3/3)
+- [x] `/api/*` аліас (root-роути лишено для back-compat), `Mount` у api + тест
+- [x] твердий coverage-gate у CI (поріг 55%)
 
 ### Ще не зроблено (відкладено)
 - [ ] міграція `cmd/app` на `core.Bot` (великий рефактор; back-compat працює)
 - [ ] reconciliation Σledger vs реальні баланси (у віртуально-бюджетній моделі нетривіально — потрібен окремий дизайн)
-- [ ] явний live-confirmation handshake
-- [ ] `/api/*` prefix (зараз кореневі роути)
-- [ ] спред у аналітиці (немає orderbook → rangePct як проксі)
-- [ ] твердий coverage-gate (поріг), соак-прогін
+- [ ] явний live-confirmation handshake (продуктовий флоу не визначений; зараз `--allow-live`)
+- [ ] спред у аналітиці (немає orderbook-абстракції в клієнті → rangePct як проксі)
+- [ ] соак-прогін на testnet (тривала стабільність)
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест

@@ -71,6 +71,14 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// Mount registers the API under a path prefix (e.g. "/api") on root, keeping
+// root routes available for backward compatibility.
+func (s *Server) Mount(root *http.ServeMux, prefix string) {
+	sub := http.NewServeMux()
+	s.Register(sub)
+	root.Handle(prefix+"/", http.StripPrefix(prefix, sub))
+}
+
 // Register adds API routes to mux.
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /health", s.handleHealth)

@@ -380,3 +380,28 @@ func TestSettingsPersistHook(t *testing.T) {
 		t.Fatalf("settings saver not called correctly: %+v", saved)
 	}
 }
+
+func TestMountUnderAPIPrefix(t *testing.T) {
+	ts, _ := testServer(t, 1000, 10)
+	// testServer mounts at root; build a prefixed handler too.
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	_ = ts
+	root := http.NewServeMux()
+	srv := New(mgr, nil)
+	srv.Mount(root, "/api")
+	hts := httptest.NewServer(root)
+	t.Cleanup(hts.Close)
+
+	resp, _ := doJSON(t, http.MethodGet, hts.URL+"/api/health", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/api/health status = %d", resp.StatusCode)
+	}
+}

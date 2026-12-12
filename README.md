@@ -111,7 +111,7 @@ make gullveigd
 
 Flags: `-addr` (listen address), `-token` (optional bearer token for API/UI/WS),
 `-dry-run` (simulate orders, no exchange calls), `-allow-live` (required for
-`mode: live`).
+`mode: live`). The API is served both at the root and under `/api/`.
 
 `gullveig-mcp` is a stdio MCP server that bridges an MCP client (e.g. the
 OpenCode agent) to the daemon:

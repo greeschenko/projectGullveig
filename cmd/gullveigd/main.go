@@ -210,6 +210,7 @@ func main() {
 
 	root := http.NewServeMux()
 	apiServer.Register(root)
+	apiServer.Mount(root, "/api")
 	webServer.Register(root)
 
 	httpServer := &http.Server{Addr: *addr, Handler: api.RequireToken(root, *apiToken)}
