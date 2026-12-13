@@ -259,6 +259,10 @@ backtest, коли зупиняти).
 - Дані: ETHUSDT+BTCUSDT, 1h, ~250 днів (60+ вікон), maker 0.075% / taker 0.1%.
 - **Висновок (causal):** жоден grid-варіант не має додатньої альфи; «прибуток» = бета (лонг). Always-on grid — збиток і мінус-альфа. Uptrend/regime-гейти прибирають частину збитків, але не створюють стійкого edge (з lookahead було +alpha — артефакт).
 - Висновок: не деплоїти grid як «маркет-мейкінг» на споті з цими комісіями. Потрібен market-neutral (pairs/stat-arb) або сильніший causal-сигнал.
+- **Pairs/stat-arb (causal z-score, rolling beta):** на реальних ETH/BTC 1h (~250д):
+  - при fee 0.05%/leg — нестабільно (більшість параметрів збиткові; +6.46% був overfit);
+  - при fee 0.02%/leg (фʼючерсний maker), lookback≈100: **+14…+26% net, Sharpe до 1.64, DD ~12%** (entryZ 1.5–2.5 стабільно додатні); lookback=150 — відʼємний.
+  - Висновок: stat-arb життєздатний **лише на низьких комісіях** (фʼючерси/марджин) і потребує walk-forward; funding/slippage ще не враховано.
 
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест
