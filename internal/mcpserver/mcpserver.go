@@ -8,6 +8,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/mcpbridge"
 )
 
@@ -274,6 +275,40 @@ func New(client *mcpbridge.Client) *server.MCPServer {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return jsonResult(lim)
+	})
+
+	s.AddTool(mcp.NewTool("suggest_grid",
+		mcp.WithDescription("Suggest a fee-aware grid step/priceRange from ATR and per-side fees."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair")),
+		mcp.WithString("interval", mcp.Description("Kline interval (default 1h)")),
+		mcp.WithNumber("gridSize", mcp.Description("Grid steps (default 20)")),
+		mcp.WithNumber("feeRate", mcp.Description("Per-side fee fraction (default 0.001)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		symbol, err := req.RequireString("symbol")
+		if err != nil {
+			return mcp.NewToolResultError("symbol is required"), nil
+		}
+		interval := req.GetString("interval", "1h")
+		gridSize := req.GetInt("gridSize", 20)
+		fee := req.GetFloat("feeRate", 0.001)
+		stats, err := client.MarketStats(ctx, symbol, interval, 200)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		be := market.BreakEvenStep(stats.LastPrice, fee)
+		step := market.SuggestStep(stats.LastPrice, stats.ATR, fee)
+		viable := stats.ATR >= be*1.05
+		return jsonResult(map[string]any{
+			"symbol":        symbol,
+			"lastPrice":     stats.LastPrice,
+			"atr":           stats.ATR,
+			"feeRate":       fee,
+			"breakEvenStep": be,
+			"step":          step,
+			"gridSize":      gridSize,
+			"priceRange":    step * float64(gridSize),
+			"viable":        viable,
+		})
 	})
 
 	return s

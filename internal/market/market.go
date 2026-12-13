@@ -47,6 +47,45 @@ func SpreadPct(bid, ask float64) float64 {
 	return (ask - bid) / mid * 100
 }
 
+// BreakEvenStep is the minimum grid step that is profitable after per-side
+// fees: step > 2*feeRate*price (quantity cancels out).
+func BreakEvenStep(price, feeRate float64) float64 {
+	if price <= 0 || feeRate <= 0 {
+		return 0
+	}
+	return 2 * feeRate * price
+}
+
+// SuggestStep returns a fee-aware grid step that is comfortably above
+// break-even yet not larger than the typical candle range (atr). If atr is too
+// small to cover fees, it returns break-even*1.05 (grid not viable in that
+// regime).
+func SuggestStep(price, atr, feeRate float64) float64 {
+	be := BreakEvenStep(price, feeRate)
+	if be <= 0 {
+		return 0
+	}
+	target := be * 1.5
+	if atr > 0 {
+		if atr < be*1.05 {
+			return be * 1.05
+		}
+		if target > atr {
+			target = atr
+		}
+	}
+	return target
+}
+
+// SuggestGrid derives a grid width from SuggestStep for a given number of steps.
+func SuggestGrid(price, atr, feeRate float64, gridSize int) (priceRange, step float64) {
+	if gridSize <= 0 {
+		gridSize = 20
+	}
+	step = SuggestStep(price, atr, feeRate)
+	return step * float64(gridSize), step
+}
+
 // Volatility is the population standard deviation of simple returns.
 func Volatility(closes []float64) float64 {
 	if len(closes) < 2 {

@@ -137,7 +137,8 @@ make mcp
 
 Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
 `get_budget`, `emergency_stop`, `report_decision`, `list_symbols`,
-`get_market_stats`, `get_klines`, `backtest_grid`.
+`get_market_stats`, `get_klines`, `backtest_grid`, `update_bot_params`,
+`get_portfolio`, `get_risk_limits`, `set_risk_limits`, `suggest_grid`.
 
 Register it in your OpenCode MCP configuration (schema varies by version):
 

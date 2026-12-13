@@ -41,8 +41,8 @@ which parameters**; the deterministic engine executes orders.
    volatility/range but **weak trend** (|trendPct| small). Down-rank pairs in a
    strong one-way trend (grid accumulates inventory without mean reversion).
 4. **Size params** (heuristics):
-   - `priceRange` ≈ 3–6 × ATR (wider when ATR large).
-   - `gridSize` so the step (`priceRange/gridSize`) ≈ 0.5–1 × ATR.
+   - Call `suggest_grid(symbol, gridSize, feeRate)` — it returns a fee-aware `step`
+     (step must exceed `2·feeRate·price` to be profitable) and matching `priceRange`.
    - `tradeAmount` small enough that `budgetQuote` covers the open buy side
      (`≈ gridSize/2 × step × tradeAmount`) with margin.
 5. **Validate** — `backtest_grid(symbol, priceRange, gridSize, tradeAmount,

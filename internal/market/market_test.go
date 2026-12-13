@@ -113,3 +113,31 @@ func TestSpreadPct(t *testing.T) {
 		t.Fatalf("zero spread = %v", v)
 	}
 }
+
+func TestBreakEvenStep(t *testing.T) {
+	if v := BreakEvenStep(1470, 0.001); !almost(v, 2.94) {
+		t.Fatalf("break-even = %v, want 2.94", v)
+	}
+	if BreakEvenStep(0, 0.001) != 0 || BreakEvenStep(100, 0) != 0 {
+		t.Fatal("break-even should be 0 for zero inputs")
+	}
+}
+
+func TestSuggestStep(t *testing.T) {
+	// atr large enough: 1.5 * break-even
+	if v := SuggestStep(1470, 14, 0.001); !almost(v, 4.41) {
+		t.Fatalf("suggest (big atr) = %v, want 4.41", v)
+	}
+	// atr small (< break-even): fall back to break-even*1.05
+	if v := SuggestStep(1470, 1, 0.001); !almost(v, 2.94*1.05) {
+		t.Fatalf("suggest (tiny atr) = %v", v)
+	}
+	// atr between: capped to atr (still above break-even)
+	if v := SuggestStep(1470, 4, 0.001); !almost(v, 4) {
+		t.Fatalf("suggest (mid atr) = %v, want 4", v)
+	}
+	pr, step := SuggestGrid(1470, 14, 0.001, 20)
+	if !almost(step, 4.41) || !almost(pr, 4.41*20) {
+		t.Fatalf("suggest grid = %v/%v", pr, step)
+	}
+}
