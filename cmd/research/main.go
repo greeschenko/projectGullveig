@@ -14,6 +14,7 @@ import (
 	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/pairs"
 )
 
 // simCtx carries causal (trailing) context for a window.
@@ -192,8 +193,16 @@ func main() {
 	maxAmount := flag.Float64("amount", 0.01, "max base qty per order")
 	budgetQuote := flag.Float64("bq", 1000, "quote budget")
 	budgetBase := flag.Float64("bb", 0.5, "base budget")
+	runPairs := flag.Bool("pairs", true, "run pairs/stat-arb on first two symbols")
+	pairLookback := flag.Int("plook", 100, "pairs lookback")
+	entryZ := flag.Float64("entryZ", 2.0, "pairs entry z")
+	exitZ := flag.Float64("exitZ", 0.3, "pairs exit z")
+	stopZ := flag.Float64("stopZ", 4.0, "pairs stop z")
+	pairFee := flag.Float64("pfee", 0.0005, "pairs per-leg fee")
+	pairCap := flag.Float64("pcap", 1000, "pairs capital")
 	flag.Parse()
 
+	series := map[string][]exchange.Kline{}
 	runners := allRunners()
 	aggs := map[string]*agg{}
 	for _, r := range runners {
@@ -216,6 +225,7 @@ func main() {
 			fmt.Printf("  %s: only %d bars\n", sym, len(ks))
 			continue
 		}
+		series[sym] = ks
 		first, last := ks[0].Close, ks[len(ks)-1].Close
 		amt := sizeAmount(last, *gridSize, *budgetQuote, *maxAmount)
 		fmt.Printf("\n%s: %d bars  %.4f -> %.4f (%+.2f%%)  amount=%.6f\n", sym, len(ks), first, last, (last-first)/first*100, amt)
@@ -280,4 +290,53 @@ func main() {
 		}
 		fmt.Printf("%-22s %12.4f %12.4f %7.1f%% %8d %8d\n", a.name, a.profit, a.alpha, winPct, a.traded, a.skips)
 	}
+
+	if *runPairs {
+		var names []string
+		for _, s := range strings.Split(*symbolsFlag, ",") {
+			s = strings.TrimSpace(s)
+			if _, ok := series[s]; ok {
+				names = append(names, s)
+			}
+		}
+		if len(names) >= 2 {
+			pa, pb := alignSeries(series[names[0]], series[names[1]])
+			if len(pa) > *pairLookback+2 {
+				res := pairs.Run(pa, pb, pairs.Params{
+					Lookback: *pairLookback, EntryZ: *entryZ, ExitZ: *exitZ, StopZ: *stopZ,
+					FeeRate: *pairFee, Capital: *pairCap, PeriodsPerYear: 24 * 365,
+				})
+				fmt.Printf("\n=== PAIRS %s/%s (market-neutral sim, shorting assumed) ===\n", names[0], names[1])
+				fmt.Printf("bars=%d return=%.2f%% sharpe=%.2f maxDD=%.2f%% trades=%d win=%.1f%% fees=%.2f\n",
+					len(pa), res.ReturnPct, res.Sharpe, res.MaxDrawdownPct, res.Trades, res.WinRate, res.Fees)
+			}
+		}
+	}
+}
+
+func alignSeries(a, b []exchange.Kline) ([]float64, []float64) {
+	mb := make(map[int64]float64, len(b))
+	for _, k := range b {
+		mb[k.OpenTime.UnixMilli()] = k.Close
+	}
+	type pr struct {
+		ts int64
+		a  float64
+		b  float64
+	}
+	var ps []pr
+	for _, k := range a {
+		ts := k.OpenTime.UnixMilli()
+		if v, ok := mb[ts]; ok {
+			ps = append(ps, pr{ts, k.Close, v})
+		}
+	}
+	sort.Slice(ps, func(i, j int) bool { return ps[i].ts < ps[j].ts })
+	pa := make([]float64, len(ps))
+	pb := make([]float64, len(ps))
+	for i, x := range ps {
+		pa[i] = x.a
+		pb[i] = x.b
+	}
+	return pa, pb
 }
