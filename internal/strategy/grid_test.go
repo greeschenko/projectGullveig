@@ -128,7 +128,7 @@ func findOrder(t *testing.T, g *Grid, side exchange.OrderSide, price float64) Or
 	return OrderView{}
 }
 
-func TestGridOnFillBuyRearms(t *testing.T) {
+func TestGridOnFillBuyPlacesAdjacentExit(t *testing.T) {
 	br := newMockBroker()
 	l := wallet.New(10000, 1, 2000)
 	g := NewGrid(br)
@@ -145,16 +145,16 @@ func TestGridOnFillBuyRearms(t *testing.T) {
 		t.Fatalf("OnFill failed: %v", err)
 	}
 
-	// buy adds 0.01 base and re-arms a BUY at the same level (re-locking the
-	// quote), so locked quote is unchanged and total base grows by 0.01.
-	if !approx(l.QuoteLocked(), beforeQuoteLocked) {
-		t.Errorf("QuoteLocked = %v, want %v (re-armed buy)", l.QuoteLocked(), beforeQuoteLocked)
+	// buy consumes its locked quote and adds 0.01 base. Adjacent targets (sell
+	// @1950, buy @1850) are occupied/out-of-bounds, so no new order is placed.
+	if !approx(l.QuoteLocked(), beforeQuoteLocked-19) {
+		t.Errorf("QuoteLocked = %v, want %v", l.QuoteLocked(), beforeQuoteLocked-19)
 	}
 	if !approx(l.BaseFree()+l.BaseLocked(), beforeBaseTotal+0.01) {
 		t.Errorf("total base = %v, want %v", l.BaseFree()+l.BaseLocked(), beforeBaseTotal+0.01)
 	}
-	if got := br.countSide(exchange.OrderSideBuy); got != beforeBuys {
-		t.Errorf("buy orders = %d, want %d (re-armed)", got, beforeBuys)
+	if got := br.countSide(exchange.OrderSideBuy); got != beforeBuys-1 {
+		t.Errorf("buy orders = %d, want %d (filled removed)", got, beforeBuys-1)
 	}
 	if got := br.countSide(exchange.OrderSideSell); got != beforeSells {
 		t.Errorf("sell orders = %d, want %d (unchanged)", got, beforeSells)
@@ -177,12 +177,13 @@ func TestGridOnFillSellRealizesProfit(t *testing.T) {
 	if !approx(l.Realized(), 0.5) {
 		t.Errorf("Realized = %v, want 0.5", l.Realized())
 	}
-	// the SELL level is re-armed (same side), so buy/sell counts are unchanged
+	// adjacent targets (buy @2000, sell @2100) are occupied -> no new orders;
+	// the filled sell is gone, so sell count decreases by one.
 	if got := br.countSide(exchange.OrderSideBuy); got != 3 {
 		t.Errorf("buy orders = %d, want 3 (unchanged)", got)
 	}
-	if got := br.countSide(exchange.OrderSideSell); got != 2 {
-		t.Errorf("sell orders = %d, want 2 (re-armed)", got)
+	if got := br.countSide(exchange.OrderSideSell); got != 1 {
+		t.Errorf("sell orders = %d, want 1 (filled removed)", got)
 	}
 }
 
@@ -312,4 +313,25 @@ func TestGridOscillationCapturesStep(t *testing.T) {
 	if l.Realized() <= 0 {
 		t.Fatalf("expected positive realized from oscillation, got %v", l.Realized())
 	}
+}
+
+func TestGridOnFillPlacesAdjacentExitWhenFree(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	_ = g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
+
+	// free the 1950 level so the adjacent sell target is available
+	lvl := findOrder(t, g, exchange.OrderSideBuy, 1950)
+	delete(g.orders, lvl.ID)
+	delete(br.orders, lvl.ID)
+
+	buy := findOrder(t, g, exchange.OrderSideBuy, 1900)
+	delete(br.orders, buy.ID)
+	if err := g.OnFill(context.Background(), Fill{OrderID: buy.ID, Side: exchange.OrderSideBuy, Price: 1900, Qty: 0.01}); err != nil {
+		t.Fatal(err)
+	}
+
+	// a SELL exit must now rest at 1900+step = 1950
+	findOrder(t, g, exchange.OrderSideSell, 1950)
 }

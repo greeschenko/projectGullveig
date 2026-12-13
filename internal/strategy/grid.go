@@ -25,9 +25,11 @@ type Grid struct {
 	ledger *wallet.Ledger
 	params GridParams
 
-	mu      sync.Mutex
-	orders  map[string]*OrderView
-	stopped bool
+	mu        sync.Mutex
+	orders    map[string]*OrderView
+	stopped   bool
+	center    float64
+	halfRange float64
 }
 
 type gridLevel struct {
@@ -55,6 +57,8 @@ func (g *Grid) Init(ctx context.Context, m Market, params map[string]any, ledger
 	g.ledger = ledger
 	g.orders = make(map[string]*OrderView)
 	g.stopped = false
+	g.center = m.Price
+	g.halfRange = p.PriceRange / 2
 
 	for _, lvl := range generateLevels(m.Price, p.PriceRange, p.GridSize) {
 		if err := g.place(ctx, lvl.side, lvl.price, p.TradeAmount); err != nil {
@@ -83,21 +87,45 @@ func (g *Grid) OnFill(ctx context.Context, f Fill) error {
 	}
 	delete(g.orders, f.OrderID)
 
+	step := g.params.PriceRange / float64(g.params.GridSize)
 	switch o.Side {
 	case exchange.OrderSideBuy:
 		if err := g.ledger.FillBuy(o.Price, o.Qty, f.Fee); err != nil {
 			return err
 		}
-		// Re-arm the same level so the ladder persists; profit is realized when
-		// a higher sell (placed at a higher grid level) fills against avg cost.
-		return g.place(ctx, exchange.OrderSideBuy, o.Price, o.Qty)
+		// Exit one step up; extend the ladder one step down (both non-crossing).
+		g.tryPlace(ctx, exchange.OrderSideSell, o.Price+step, o.Qty)
+		g.tryPlace(ctx, exchange.OrderSideBuy, o.Price-step, o.Qty)
 	case exchange.OrderSideSell:
 		if err := g.ledger.FillSell(o.Price, o.Qty, f.Fee); err != nil {
 			return err
 		}
-		return g.place(ctx, exchange.OrderSideSell, o.Price, o.Qty)
+		g.tryPlace(ctx, exchange.OrderSideBuy, o.Price-step, o.Qty)
+		g.tryPlace(ctx, exchange.OrderSideSell, o.Price+step, o.Qty)
 	}
 	return nil
+}
+
+// tryPlace places an order at price if it is within grid bounds and no order
+// (any side) already rests at that price. Errors (e.g. budget) are ignored.
+func (g *Grid) tryPlace(ctx context.Context, side exchange.OrderSide, price, qty float64) {
+	price = g.broker.Filters().RoundPrice(price)
+	if price < g.center-g.halfRange || price > g.center+g.halfRange {
+		return
+	}
+	if g.hasPrice(price) {
+		return
+	}
+	_ = g.place(ctx, side, price, qty)
+}
+
+func (g *Grid) hasPrice(price float64) bool {
+	for _, o := range g.orders {
+		if o.Price == price {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Grid) State() any {

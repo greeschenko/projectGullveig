@@ -66,16 +66,9 @@ func TestIntegration_StartGridBotPlacesOrders(t *testing.T) {
 	mgr.SyncOnce(context.Background())
 
 	openAfter, _ := mock.ListOpenOrders(context.Background(), "ETHUSDT")
-	if len(openAfter) != 5 {
-		t.Fatalf("expected 5 open orders after fill+re-arm, got %d", len(openAfter))
-	}
-	rearmed := false
-	for _, o := range openAfter {
-		if o.Price == filled.Price && o.Side == filled.Side {
-			rearmed = true
-		}
-	}
-	if !rearmed {
-		t.Errorf("expected the %s level @ %v to be re-armed (same side)", filled.Side, filled.Price)
+	// adjacent exit/extension targets are occupied in a full grid, so the
+	// filled order is simply removed (one fewer open order).
+	if len(openAfter) != 4 {
+		t.Fatalf("expected 4 open orders after fill, got %d", len(openAfter))
 	}
 }
