@@ -1,0 +1,165 @@
+package backtest
+
+import (
+	"context"
+	"sort"
+
+	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/wallet"
+)
+
+// SimConfig controls a grid simulation.
+type SimConfig struct {
+	GridSize    int
+	TradeAmount float64
+	FeeRate     float64
+	BudgetQuote float64
+	BudgetBase  float64
+	PriceRange  float64
+}
+
+// SimResult is the outcome of a grid simulation over a candle series.
+type SimResult struct {
+	InitWorth      float64
+	NetWorthEnd    float64
+	Profit         float64
+	Realized       float64
+	Unrealized     float64
+	Fees           float64
+	Fills          int
+	Buys           int
+	Sells          int
+	MaxDrawdownPct float64
+	Equity         []float64
+}
+
+type simBroker struct {
+	orders  map[string]*strategy.OrderView
+	seq     int
+	filters exchange.SymbolFilters
+}
+
+func (b *simBroker) PlaceLimit(_ context.Context, side exchange.OrderSide, price, qty float64) (string, error) {
+	b.seq++
+	id := "sim-" + itoa(b.seq)
+	b.orders[id] = &strategy.OrderView{ID: id, Side: side, Price: price, Qty: qty}
+	return id, nil
+}
+
+func (b *simBroker) Cancel(_ context.Context, orderID string) error {
+	delete(b.orders, orderID)
+	return nil
+}
+
+func (b *simBroker) Filters() exchange.SymbolFilters {
+	return b.filters
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+// RunGrid simulates the real strategy.Grid over candles. A limit order fills in
+// a candle if its price is within [low, high]; newly placed orders are only
+// eligible from the next candle (avoids intrabar re-fill loops).
+func RunGrid(candles []exchange.Kline, cfg SimConfig) (SimResult, error) {
+	var res SimResult
+	if len(candles) < 2 || cfg.GridSize <= 0 || cfg.TradeAmount <= 0 || cfg.PriceRange <= 0 {
+		return res, nil
+	}
+
+	broker := &simBroker{
+		orders:  make(map[string]*strategy.OrderView),
+		filters: exchange.SymbolFilters{TickSize: 0.01, StepSize: 0.0001, MinNotional: 5},
+	}
+	first := candles[0].Close
+	ledger := wallet.New(cfg.BudgetQuote, cfg.BudgetBase, first)
+	res.InitWorth = ledger.NetWorth(first)
+
+	grid := strategy.NewGrid(broker)
+	params := map[string]any{
+		"priceRange":  cfg.PriceRange,
+		"gridSize":    cfg.GridSize,
+		"tradeAmount": cfg.TradeAmount,
+	}
+	if err := grid.Init(context.Background(), strategy.Market{Symbol: "SIM", Price: first}, params, ledger); err != nil {
+		return res, err
+	}
+
+	ctx := context.Background()
+	equity := make([]float64, 0, len(candles)-1)
+
+	for i := 1; i < len(candles); i++ {
+		c := candles[i]
+
+		// Snapshot orders existing at candle start.
+		snap := make([]strategy.OrderView, 0, len(broker.orders))
+		for _, o := range broker.orders {
+			snap = append(snap, *o)
+		}
+		sort.Slice(snap, func(a, b int) bool { return snap[a].Price < snap[b].Price })
+
+		for _, o := range snap {
+			if _, ok := broker.orders[o.ID]; !ok {
+				continue // removed by a previous OnFill this candle
+			}
+			filled := (o.Side == exchange.OrderSideBuy && c.Low <= o.Price) ||
+				(o.Side == exchange.OrderSideSell && c.High >= o.Price)
+			if !filled {
+				continue
+			}
+			delete(broker.orders, o.ID)
+			fee := o.Price * o.Qty * cfg.FeeRate
+			if err := grid.OnFill(ctx, strategy.Fill{
+				OrderID: o.ID, Symbol: "SIM", Side: o.Side, Price: o.Price, Qty: o.Qty, Fee: fee,
+			}); err != nil {
+				return res, err
+			}
+			res.Fills++
+			if o.Side == exchange.OrderSideBuy {
+				res.Buys++
+			} else {
+				res.Sells++
+			}
+		}
+
+		equity = append(equity, ledger.NetWorth(c.Close))
+	}
+
+	res.Equity = equity
+	res.NetWorthEnd = equity[len(equity)-1]
+	res.Profit = res.NetWorthEnd - res.InitWorth
+	res.Realized = ledger.Realized()
+	res.Unrealized = ledger.Unrealized(candles[len(candles)-1].Close)
+	res.Fees = ledger.Fees()
+	res.MaxDrawdownPct = maxDrawdownPct(equity)
+	return res, nil
+}
+
+func maxDrawdownPct(equity []float64) float64 {
+	peak := 0.0
+	maxDD := 0.0
+	for _, v := range equity {
+		if v > peak {
+			peak = v
+		}
+		if peak > 0 {
+			dd := (peak - v) / peak * 100
+			if dd > maxDD {
+				maxDD = dd
+			}
+		}
+	}
+	return maxDD
+}

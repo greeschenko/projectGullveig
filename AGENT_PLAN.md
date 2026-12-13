@@ -254,6 +254,12 @@ backtest, коли зупиняти).
 ### План завершено
 Усі пункти A–F та розширення (equity/breaker/portfolio/update/risk/auth/dry-run/UI/api-prefix/coverage/spread/live-handshake/dedup/reconciliation/soak) виконані. Відкритих задач немає.
 
+### Research: методи прибутку (causal, без lookahead)
+- Додано `backtest.RunGrid` — симулятор на **реальній** `strategy.Grid` (ад'ясентні виходи, fees) + `cmd/research` (пагінація історії, walk-forward, alpha vs buy&hold, causal-гейти з трейлінг-тренду/ATR).
+- Дані: ETHUSDT+BTCUSDT, 1h, ~250 днів (60+ вікон), maker 0.075% / taker 0.1%.
+- **Висновок (causal):** жоден grid-варіант не має додатньої альфи; «прибуток» = бета (лонг). Always-on grid — збиток і мінус-альфа. Uptrend/regime-гейти прибирають частину збитків, але не створюють стійкого edge (з lookahead було +alpha — артефакт).
+- Висновок: не деплоїти grid як «маркет-мейкінг» на споті з цими комісіями. Потрібен market-neutral (pairs/stat-arb) або сильніший causal-сигнал.
+
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест
 - [x] fake-Binance (httptest): GetTicker/Filters/Klines/Account/OpenOrders/Place/GetOrder

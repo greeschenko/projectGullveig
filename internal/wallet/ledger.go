@@ -5,6 +5,9 @@ import (
 	"sync"
 )
 
+// eps tolerates floating-point noise in locked/free balance comparisons.
+const eps = 1e-9
+
 // Ledger is a per-bot virtual wallet. It tracks free and locked balances for
 // quote and base assets, cost basis, realized PnL and fees. This gives each bot
 // an isolated budget instead of sharing the whole exchange account.
@@ -83,8 +86,11 @@ func (l *Ledger) LockQuote(amount float64) error {
 	if amount < 0 {
 		return fmt.Errorf("cannot lock negative quote: %v", amount)
 	}
-	if l.quoteFree < amount {
+	if l.quoteFree+eps < amount {
 		return fmt.Errorf("insufficient free quote: need %v, have %v", amount, l.quoteFree)
+	}
+	if amount > l.quoteFree {
+		amount = l.quoteFree // clamp float noise
 	}
 	l.quoteFree -= amount
 	l.quoteLocked += amount
@@ -97,8 +103,11 @@ func (l *Ledger) LockBase(amount float64) error {
 	if amount < 0 {
 		return fmt.Errorf("cannot lock negative base: %v", amount)
 	}
-	if l.baseFree < amount {
+	if l.baseFree+eps < amount {
 		return fmt.Errorf("insufficient free base: need %v, have %v", amount, l.baseFree)
+	}
+	if amount > l.baseFree {
+		amount = l.baseFree
 	}
 	l.baseFree -= amount
 	l.baseLocked += amount
@@ -131,11 +140,17 @@ func (l *Ledger) FillBuy(price, qty, fee float64) error {
 	defer l.mu.Unlock()
 
 	lockedCost := price * qty
-	if l.quoteLocked < lockedCost {
+	if l.quoteLocked+eps < lockedCost {
 		return fmt.Errorf("fill buy exceeds locked quote: need %v, locked %v", lockedCost, l.quoteLocked)
 	}
-	if l.quoteFree < fee {
+	if lockedCost > l.quoteLocked {
+		lockedCost = l.quoteLocked
+	}
+	if l.quoteFree+eps < fee {
 		return fmt.Errorf("insufficient free quote for fee: need %v, have %v", fee, l.quoteFree)
+	}
+	if fee > l.quoteFree {
+		fee = l.quoteFree
 	}
 
 	l.quoteLocked -= lockedCost
@@ -151,8 +166,11 @@ func (l *Ledger) FillSell(price, qty, fee float64) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.baseLocked < qty {
+	if l.baseLocked+eps < qty {
 		return fmt.Errorf("fill sell exceeds locked base: need %v, locked %v", qty, l.baseLocked)
+	}
+	if qty > l.baseLocked {
+		qty = l.baseLocked
 	}
 
 	proceeds := price * qty
