@@ -88,12 +88,14 @@ func (g *Grid) OnFill(ctx context.Context, f Fill) error {
 		if err := g.ledger.FillBuy(o.Price, o.Qty, f.Fee); err != nil {
 			return err
 		}
-		return g.place(ctx, exchange.OrderSideSell, o.Price, o.Qty)
+		// Re-arm the same level so the ladder persists; profit is realized when
+		// a higher sell (placed at a higher grid level) fills against avg cost.
+		return g.place(ctx, exchange.OrderSideBuy, o.Price, o.Qty)
 	case exchange.OrderSideSell:
 		if err := g.ledger.FillSell(o.Price, o.Qty, f.Fee); err != nil {
 			return err
 		}
-		return g.place(ctx, exchange.OrderSideBuy, o.Price, o.Qty)
+		return g.place(ctx, exchange.OrderSideSell, o.Price, o.Qty)
 	}
 	return nil
 }

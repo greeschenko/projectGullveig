@@ -29,7 +29,11 @@ func main() {
 
 	strategies := exec.Strategies()
 	mgr := manager.New(100000, 100,
-		func(symbol string) strategy.Broker { return exec.NewExchangeBroker(mock, symbol) },
+		func(symbol string) strategy.Broker {
+			b := exec.NewExchangeBroker(mock, symbol)
+			b.SetFeeRate(0.001)
+			return b
+		},
 		func(symbol string) core.MarketFunc { return exec.TickerMarket(mock, symbol) },
 		func(name string, broker strategy.Broker) (strategy.Strategy, error) {
 			newFn, ok := strategies[name]

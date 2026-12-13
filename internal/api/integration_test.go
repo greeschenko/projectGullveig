@@ -67,15 +67,15 @@ func TestIntegration_StartGridBotPlacesOrders(t *testing.T) {
 
 	openAfter, _ := mock.ListOpenOrders(context.Background(), "ETHUSDT")
 	if len(openAfter) != 5 {
-		t.Fatalf("expected 5 open orders after fill+counter, got %d", len(openAfter))
+		t.Fatalf("expected 5 open orders after fill+re-arm, got %d", len(openAfter))
 	}
-	hasCounter := false
+	rearmed := false
 	for _, o := range openAfter {
-		if o.Price == filled.Price && o.Side != filled.Side {
-			hasCounter = true
+		if o.Price == filled.Price && o.Side == filled.Side {
+			rearmed = true
 		}
 	}
-	if !hasCounter {
-		t.Errorf("expected a counter order at price %v opposite to %s", filled.Price, filled.Side)
+	if !rearmed {
+		t.Errorf("expected the %s level @ %v to be re-armed (same side)", filled.Side, filled.Price)
 	}
 }

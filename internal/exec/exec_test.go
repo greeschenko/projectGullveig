@@ -142,3 +142,19 @@ func TestDryRunBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExchangeBrokerFeeOnFill(t *testing.T) {
+	mock := exchange.NewMockClient()
+	b := NewExchangeBroker(mock, "ETHUSDT")
+	b.SetFeeRate(0.001)
+	id, _ := b.PlaceLimit(context.Background(), exchange.OrderSideBuy, 100, 1)
+	mock.FillOrder(id)
+	events, _ := b.PollEvents(context.Background())
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	// fee = 100 * 1 * 0.001 = 0.1
+	if events[0].Fee != 0.1 {
+		t.Fatalf("fee = %v, want 0.1", events[0].Fee)
+	}
+}

@@ -20,6 +20,7 @@ type ExchangeBroker struct {
 	filters exchange.SymbolFilters
 	loaded  bool
 	orders  map[string]trackedOrder
+	feeRate float64
 }
 
 type trackedOrder struct {
@@ -30,6 +31,13 @@ type trackedOrder struct {
 
 func NewExchangeBroker(client exchange.Client, symbol string) *ExchangeBroker {
 	return &ExchangeBroker{client: client, symbol: symbol, orders: make(map[string]trackedOrder)}
+}
+
+// SetFeeRate configures the fee applied to reported fills (fraction per side).
+func (b *ExchangeBroker) SetFeeRate(rate float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.feeRate = rate
 }
 
 // Filters returns the cached symbol filters, loading them on first use.
@@ -81,6 +89,7 @@ func (b *ExchangeBroker) PollEvents(ctx context.Context) ([]strategy.OrderEvent,
 	for id, o := range b.orders {
 		snapshot[id] = o
 	}
+	feeRate := b.feeRate
 	b.mu.Unlock()
 
 	var events []strategy.OrderEvent
@@ -96,6 +105,7 @@ func (b *ExchangeBroker) PollEvents(ctx context.Context) ([]strategy.OrderEvent,
 			events = append(events, strategy.OrderEvent{
 				OrderID: id, Status: exchange.OrderStatusFilled,
 				Side: t.side, Price: t.price, Qty: t.qty,
+				Fee: t.price * t.qty * feeRate,
 			})
 			done = append(done, id)
 		case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:

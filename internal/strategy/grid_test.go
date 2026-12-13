@@ -128,7 +128,7 @@ func findOrder(t *testing.T, g *Grid, side exchange.OrderSide, price float64) Or
 	return OrderView{}
 }
 
-func TestGridOnFillBuyPlacesCounterSell(t *testing.T) {
+func TestGridOnFillBuyRearms(t *testing.T) {
 	br := newMockBroker()
 	l := wallet.New(10000, 1, 2000)
 	g := NewGrid(br)
@@ -137,27 +137,27 @@ func TestGridOnFillBuyPlacesCounterSell(t *testing.T) {
 	buy := findOrder(t, g, exchange.OrderSideBuy, 1900)
 	beforeQuoteLocked := l.QuoteLocked()
 	beforeBaseTotal := l.BaseFree() + l.BaseLocked()
-	beforeBaseLocked := l.BaseLocked()
+	beforeBuys := br.countSide(exchange.OrderSideBuy)
+	beforeSells := br.countSide(exchange.OrderSideSell)
+	delete(br.orders, buy.ID) // simulate exchange removing the filled order
 
 	if err := g.OnFill(context.Background(), Fill{OrderID: buy.ID, Side: exchange.OrderSideBuy, Price: 1900, Qty: 0.01}); err != nil {
 		t.Fatalf("OnFill failed: %v", err)
 	}
 
-	// buy consumed 19 quote from locked and added 0.01 base to the ledger;
-	// the counter SELL then re-locks that base, so free base is unchanged but
-	// total base grows by the bought amount.
-	if !approx(l.QuoteLocked(), beforeQuoteLocked-19) {
-		t.Errorf("QuoteLocked = %v, want %v", l.QuoteLocked(), beforeQuoteLocked-19)
+	// buy adds 0.01 base and re-arms a BUY at the same level (re-locking the
+	// quote), so locked quote is unchanged and total base grows by 0.01.
+	if !approx(l.QuoteLocked(), beforeQuoteLocked) {
+		t.Errorf("QuoteLocked = %v, want %v (re-armed buy)", l.QuoteLocked(), beforeQuoteLocked)
 	}
 	if !approx(l.BaseFree()+l.BaseLocked(), beforeBaseTotal+0.01) {
 		t.Errorf("total base = %v, want %v", l.BaseFree()+l.BaseLocked(), beforeBaseTotal+0.01)
 	}
-	if !approx(l.BaseLocked(), beforeBaseLocked+0.01) {
-		t.Errorf("BaseLocked = %v, want %v (counter sell lock)", l.BaseLocked(), beforeBaseLocked+0.01)
+	if got := br.countSide(exchange.OrderSideBuy); got != beforeBuys {
+		t.Errorf("buy orders = %d, want %d (re-armed)", got, beforeBuys)
 	}
-	// a counter SELL at the same price must now exist
-	if got := br.countSide(exchange.OrderSideSell); got != 3 {
-		t.Errorf("sell orders = %d, want 3 (2 original + counter)", got)
+	if got := br.countSide(exchange.OrderSideSell); got != beforeSells {
+		t.Errorf("sell orders = %d, want %d (unchanged)", got, beforeSells)
 	}
 }
 
@@ -168,6 +168,7 @@ func TestGridOnFillSellRealizesProfit(t *testing.T) {
 	_ = g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
 
 	sell := findOrder(t, g, exchange.OrderSideSell, 2050)
+	delete(br.orders, sell.ID) // simulate exchange removing the filled order
 	if err := g.OnFill(context.Background(), Fill{OrderID: sell.ID, Side: exchange.OrderSideSell, Price: 2050, Qty: 0.01}); err != nil {
 		t.Fatalf("OnFill failed: %v", err)
 	}
@@ -176,9 +177,12 @@ func TestGridOnFillSellRealizesProfit(t *testing.T) {
 	if !approx(l.Realized(), 0.5) {
 		t.Errorf("Realized = %v, want 0.5", l.Realized())
 	}
-	// counter BUY at same price
-	if got := br.countSide(exchange.OrderSideBuy); got != 4 {
-		t.Errorf("buy orders = %d, want 4 (3 original + counter)", got)
+	// the SELL level is re-armed (same side), so buy/sell counts are unchanged
+	if got := br.countSide(exchange.OrderSideBuy); got != 3 {
+		t.Errorf("buy orders = %d, want 3 (unchanged)", got)
+	}
+	if got := br.countSide(exchange.OrderSideSell); got != 2 {
+		t.Errorf("sell orders = %d, want 2 (re-armed)", got)
 	}
 }
 
@@ -285,5 +289,27 @@ func TestGridStoppedAfterCancelAll(t *testing.T) {
 	}
 	if len(br.orders) != 0 {
 		t.Fatalf("grid placed %d orders after stop", len(br.orders))
+	}
+}
+
+func TestGridOscillationCapturesStep(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	_ = g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
+
+	// buy lower, then sell higher -> positive realized PnL (captures ~one step)
+	buy := findOrder(t, g, exchange.OrderSideBuy, 1950)
+	delete(br.orders, buy.ID)
+	if err := g.OnFill(context.Background(), Fill{OrderID: buy.ID, Side: exchange.OrderSideBuy, Price: 1950, Qty: 0.01}); err != nil {
+		t.Fatal(err)
+	}
+	sell := findOrder(t, g, exchange.OrderSideSell, 2050)
+	delete(br.orders, sell.ID) // simulate exchange removing the filled order
+	if err := g.OnFill(context.Background(), Fill{OrderID: sell.ID, Side: exchange.OrderSideSell, Price: 2050, Qty: 0.01}); err != nil {
+		t.Fatal(err)
+	}
+	if l.Realized() <= 0 {
+		t.Fatalf("expected positive realized from oscillation, got %v", l.Realized())
 	}
 }

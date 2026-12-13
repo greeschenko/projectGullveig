@@ -41,3 +41,4 @@ trading:
   shiftThresholdMultiplier: 3.0
   tickInterval: "15s"         # polling cadence
   minShiftInterval: "60s"     # minimum time between grid shifts
+  feeRate: 0.001              # per-side fee fraction (0.001 = 0.1%)

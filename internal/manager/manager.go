@@ -477,7 +477,11 @@ func (m *Manager) syncOnce(ctx context.Context) {
 			}
 		}
 
-		snap := rec.Ledger.Snapshot(rec.Bot.MarketPrice())
+		price := rec.Bot.MarketPrice()
+		if price <= 0 {
+			continue // no market price yet -> skip bogus net-worth snapshot
+		}
+		snap := rec.Ledger.Snapshot(price)
 		totalNetWorth += snap.NetWorth
 		if p := m.persistSink(); p != nil {
 			_ = p.SaveEquity(rec.ID, time.Now(), snap.NetWorth, snap.Realized, snap.Unrealized, 0)

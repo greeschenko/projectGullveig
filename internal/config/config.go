@@ -49,6 +49,7 @@ type Config struct {
 		ShiftThresholdMultiplier float64 `yaml:"shiftThresholdMultiplier"`
 		TickInterval             string  `yaml:"tickInterval"`
 		MinShiftInterval         string  `yaml:"minShiftInterval"`
+		FeeRate                  float64 `yaml:"feeRate"`
 	} `yaml:"trading"`
 }
 
@@ -113,6 +114,14 @@ func (c *Config) RiskSettings() (maxBots int, maxPerBotBudget, maxTotalBudgetPct
 // Tick returns the polling interval, falling back to the default on parse error.
 func (c *Config) Tick() time.Duration {
 	return parseDurationOr(c.Trading.TickInterval, defaultTickInterval)
+}
+
+// FeeRate returns the per-side fee fraction (default 0.001).
+func (c *Config) FeeRate() float64 {
+	if c.Trading.FeeRate > 0 {
+		return c.Trading.FeeRate
+	}
+	return 0.001
 }
 
 // MinShiftCooldown returns the minimum interval between shifts.

@@ -82,7 +82,9 @@ func main() {
 		if *dryRun {
 			return exec.NewDryRunBroker()
 		}
-		return exec.NewExchangeBroker(client, symbol)
+		b := exec.NewExchangeBroker(client, symbol)
+		b.SetFeeRate(cfg.FeeRate())
+		return b
 	}
 	marketFactory := func(symbol string) core.MarketFunc { return exec.TickerMarket(client, symbol) }
 	strategyFactory := func(name string, broker strategy.Broker) (strategy.Strategy, error) {

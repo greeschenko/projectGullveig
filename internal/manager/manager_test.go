@@ -387,7 +387,13 @@ func TestEquitySnapshotsWritten(t *testing.T) {
 	)
 	fp := &fakePersist{}
 	m.SetPersistence(fp)
-	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// set a market price via one tick so equity snapshots are written
+	rec, _ := m.Get(id)
+	if err := rec.Bot.TickOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	m.SyncOnce(context.Background())
