@@ -69,6 +69,37 @@ func meanStd(v []float64) (float64, float64) {
 	return m, math.Sqrt(vv / n)
 }
 
+// Signal computes the current spread z-score and hedge ratio using only the
+// prior Lookback bars plus the latest price (causal).
+func Signal(priceA, priceB []float64, p Params) (z, beta float64, ok bool) {
+	n := len(priceA)
+	if n != len(priceB) || p.Lookback < 2 || n < p.Lookback+1 {
+		return 0, 0, false
+	}
+	logA := make([]float64, n)
+	logB := make([]float64, n)
+	for i := 0; i < n; i++ {
+		if priceA[i] <= 0 || priceB[i] <= 0 {
+			return 0, 0, false
+		}
+		logA[i] = math.Log(priceA[i])
+		logB[i] = math.Log(priceB[i])
+	}
+	winA := logA[n-p.Lookback-1 : n-1]
+	winB := logB[n-p.Lookback-1 : n-1]
+	alpha, beta := ols(winB, winA)
+	resid := make([]float64, len(winA))
+	for j := range winA {
+		resid[j] = winA[j] - (alpha + beta*winB[j])
+	}
+	m, sd := meanStd(resid)
+	e := logA[n-1] - (alpha + beta*logB[n-1])
+	if sd > 0 {
+		z = (e - m) / sd
+	}
+	return z, beta, true
+}
+
 // Run backtests a causal pairs strategy over aligned price series.
 // When pos=+1 it is long A / short B (beta-hedged); pos=-1 is the reverse.
 // Returns are measured on log prices (beta is a log-log elasticity).

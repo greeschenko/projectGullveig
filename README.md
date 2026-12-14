@@ -157,6 +157,35 @@ Register it in your OpenCode MCP configuration (schema varies by version):
 The agent should call `report_decision` before acting so its reasoning appears
 in the dashboard's live feed.
 
+## Pairs / stat-arb (futures)
+
+Market-neutral spread strategy (requires shorting -> USDT-M futures). Dry-run
+fetches real public klines and simulates orders:
+
+```bash
+make pairs
+./gullveig-pairs -a ETHUSDT -b BTCUSDT -interval 1h -lookback 100 \
+  -entryZ 2 -exitZ 0.3 -stopZ 4 -notional 500 -dry-run -steps 1
+```
+
+Live (futures testnet/live) requires futures API keys:
+
+```bash
+./gullveig-pairs -dry-run=false -key <key> -secret <secret> \
+  -fapi https://testnet.binancefuture.com -a ETHUSDT -b BTCUSDT
+```
+
+Walk-forward parameter validation:
+
+```bash
+make pairswf && ./gullveig-pairswf -fee 0.0002
+```
+
+Research finding: pairs alpha is positive only at low (futures maker) fees;
+at spot fees (0.05%/leg) it does not survive. On 1h ETH/BTC (~250d, causal),
+lookback~100 gave +14..26% OOS net with Sharpe up to 1.6 at 0.02%/leg, but the
+edge is modest and fee-sensitive; validate walk-forward and forward-test first.
+
 ## Requirements
 
 - Go 1.24+

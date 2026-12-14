@@ -31,6 +31,8 @@ config.yaml.exmlp
 /gullveig-backtest
 /gullveigd
 /gullveig-mcp
+/gullveig-pairs
+/gullveig-pairswf
 bot.log
 *_state.json
 *.off

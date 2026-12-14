@@ -58,3 +58,20 @@ func TestPairsIndependentFinite(t *testing.T) {
 		t.Fatalf("return not finite: %v", res.ReturnPct)
 	}
 }
+
+func TestSignal(t *testing.T) {
+	a, b := cointegrated(500, 42)
+	z, beta, ok := Signal(a, b, Params{Lookback: 100})
+	if !ok {
+		t.Fatal("expected ok signal")
+	}
+	if math.IsNaN(z) || math.IsNaN(beta) {
+		t.Fatal("NaN in signal")
+	}
+	if beta < 0.5 || beta > 1.5 {
+		t.Fatalf("unexpected beta %v (expected ~1)", beta)
+	}
+	if _, _, ok := Signal(a[:10], b[:10], Params{Lookback: 100}); ok {
+		t.Fatal("short input should not produce signal")
+	}
+}

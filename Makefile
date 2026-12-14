@@ -7,6 +7,12 @@ gullveigd:
 mcp:
 	go build -o gullveig-mcp ./cmd/gullveig-mcp
 
+pairs:
+	go build -o gullveig-pairs ./cmd/pairs
+
+pairswf:
+	go build -o gullveig-pairswf ./cmd/pairswf
+
 run: build
 	./gullveig
 
@@ -42,6 +48,6 @@ fresh: clean
 	rm -f orders_state.json pnl_state.json
 
 clean:
-	rm -f gullveig gullveig-check gullveig-backtest gullveigd gullveig-mcp orders_state.json pnl_state.json bot.log
+	rm -f gullveig gullveig-check gullveig-backtest gullveigd gullveig-mcp gullveig-pairs gullveig-pairswf orders_state.json pnl_state.json bot.log
 
-.PHONY: build gullveigd mcp run daemon check backtest test lint vet fmt cover e2e clean fresh
+.PHONY: build gullveigd mcp pairs pairswf run daemon check backtest test lint vet fmt cover e2e clean fresh
