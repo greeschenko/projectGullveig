@@ -90,6 +90,10 @@ type Manager struct {
 	limits  RiskLimits
 	halted  bool
 
+	// stopping marks bots whose Stop is in flight (kept in bots/ledger until
+	// the final atomic removal so expected balances stay continuous).
+	stopping map[string]bool
+
 	peakNetWorth float64
 }
 
@@ -101,6 +105,7 @@ func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf S
 		marketFactory:   mf,
 		strategyFactory: sf,
 		bots:            make(map[string]*Record),
+		stopping:        make(map[string]bool),
 		rootCtx:         context.Background(),
 	}
 }
@@ -306,20 +311,26 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown bot %s", id)
 	}
-	delete(m.bots, id)
+	if m.stopping[id] {
+		m.mu.Unlock()
+		return fmt.Errorf("bot %s is already stopping", id)
+	}
+	m.stopping[id] = true
 	persist := m.persist
 	m.mu.Unlock()
 
-	// Stop the bot (cancelling its open orders) before folding its remaining
-	// balances back into the manager's unallocated pool.
+	// Stop the bot (cancelling its open orders) while its ledger still counts
+	// toward expected balances, so reconciliation stays continuous.
 	err := rec.Bot.Stop(ctx)
 
-	// Absorb whatever the bot's ledger still holds (quote/base, including any
-	// positions and PnL from fills) so the manager's total balances keep
-	// matching the real account after the bot is gone.
+	// Atomically remove the bot, absorb whatever its ledger still holds
+	// (quote/base, including positions and PnL from fills), and release its
+	// reserved budget so totals keep matching the real account.
 	lq := rec.Ledger.QuoteFree() + rec.Ledger.QuoteLocked()
 	lb := rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
 	m.mu.Lock()
+	delete(m.bots, id)
+	delete(m.stopping, id)
 	m.totalQuote += lq - rec.BudgetQuote
 	m.totalBase += lb - rec.BudgetBase
 	m.reservedQuote -= rec.BudgetQuote

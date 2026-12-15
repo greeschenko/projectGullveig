@@ -497,6 +497,62 @@ func TestStopAbsorbsLedgerBalances(t *testing.T) {
 	}
 }
 
+type blockingCancelStrategy struct {
+	testStrategy
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCancelStrategy) CancelAll(ctx context.Context) error {
+	close(b.entered)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func TestExpectedBalancesContinuousDuringStop(t *testing.T) {
+	st := &blockingCancelStrategy{entered: make(chan struct{}), release: make(chan struct{})}
+	m := New(
+		1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(_ string, _ strategy.Broker) (strategy.Strategy, error) { return st, nil },
+	)
+	id, err := m.Start(context.Background(), req("ETHUSDT", 400, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q0, b0 := m.ExpectedBalances()
+
+	done := make(chan error, 1)
+	go func() { done <- m.Stop(context.Background(), id) }()
+	select {
+	case <-st.entered:
+	case <-time.After(time.Second):
+		t.Fatal("Stop did not reach CancelAll")
+	}
+
+	// While Stop is in flight, the bot's ledger must still be included.
+	q, b := m.ExpectedBalances()
+	if q != q0 || b != b0 {
+		t.Fatalf("expected during stop = (%v,%v), want (%v,%v)", q, b, q0, b0)
+	}
+
+	close(st.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	q, b = m.ExpectedBalances()
+	if q != q0 || b != b0 {
+		t.Fatalf("expected after stop = (%v,%v), want (%v,%v)", q, b, q0, b0)
+	}
+	if m.AvailableQuote() != 1000 || m.AvailableBase() != 10 {
+		t.Fatalf("available after stop = (%v,%v), want (1000,10)", m.AvailableQuote(), m.AvailableBase())
+	}
+}
+
 func TestExpectedBalances(t *testing.T) {
 	m := newMgr(1000, 10)
 	if _, err := m.Start(context.Background(), req("ETHUSDT", 400, 2)); err != nil {

@@ -296,3 +296,15 @@ backtest, коли зупиняти).
 - [x] несинхронізована мапа `Grid.orders` + гонка `RunSync`↔`CancelAll` (лишався orphan) → мʼютекс + `stopped`-флаг
 - [x] startup orphan-очищення ордерів перед restore (уникнення подвійної експозиції)
 
+
+### Довга agent-managed сесія на spot testnet (3 години, 2026-12-15)
+Акаунт: ~9708 USDT + 1.20 ETH; ETH ~1403. Decision: `cmd/agentsim` (MCP in-process → `mcpserver` → daemon) duration=3h, review=30m, sample=2m; артефакти `/tmp/opencode/agent3h{,_run}`.
+- [x] 86 семплів equity (кожні 2 хв), 4 покоління ботів (bot-1..bot-4), 29 реальних філів (18 BUY / 11 SELL; 0.18 ETH куплено, 0.11 продано; оборот ≈ $402.6)
+- [x] re-center за рішенням агента (поріг ≥0.4% від центру): 14:23 −0.96%, 14:53 +0.50%, 15:23 −0.97%; о 13:23/13:53 ціна в межах ±0.4% → без дій
+- [x] `report_decision` + decisions.log (5 записів), audit: bot.started/stopped ×4, risk.halt
+- [x] фінал: `emergency_stop` успішний; graceful shutdown; рестарт демона → **0 orphan-ордерів**; DB bots=0
+- [x] результати: акаунт 9708.10 USDT + 1.20 ETH → 9611.00 USDT + 1.27 ETH; ETH 1403.58→1388.36 (−1.08%)
+  - загальна зміна вартості: **−$18.19 (−0.16%)**, пасивний hold дав би −$18.26 → **gross alpha +$0.08**
+  - змодельовані комісії 0.1%: $0.40 (testnet комісій не брав; звідси фінальний quoteDrift ≈ +$0.42, baseDrift 0) → **net alpha ≈ −$0.32** (≈ беззбитково/мінус, як і прогнозувало дослідження grid)
+  - max drawdown бюджету бота (300 USDT + 0.15 ETH): 1.10%; range netWorth 505.17…510.79
+- [x] транзієнтні reconcile-попередження під час виконання: лаг філів 1–2 лоти (±$14–28 / ±0.01–0.02 ETH); вікно `Manager.Stop` (244.73/0.19) виправлено — ledger лишається в очікуваних балансах до атомарного поглинання (+ тест `TestExpectedBalancesContinuousDuringStop`)
