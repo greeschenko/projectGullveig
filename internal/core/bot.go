@@ -60,6 +60,9 @@ func (b *Bot) Start(ctx context.Context, init strategy.Market, params map[string
 	if err := b.strategy.Init(ctx, init, params, b.ledger); err != nil {
 		return err
 	}
+	if init.Price > 0 {
+		b.price = init.Price
+	}
 	b.running = true
 	b.stop = make(chan struct{})
 	b.done = make(chan struct{})

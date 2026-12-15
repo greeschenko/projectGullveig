@@ -209,7 +209,9 @@ func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.mgr.Stop(r.Context(), id); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := s.mgr.Stop(ctx, id); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -218,7 +220,11 @@ func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.EmergencyStop(r.Context()); err != nil {
+	// Shutdown cancels exchange orders and may take a while; do not tie it to
+	// the HTTP request context, which is cancelled when the client times out.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := s.mgr.EmergencyStop(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

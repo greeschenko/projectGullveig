@@ -463,6 +463,40 @@ func TestPortfolio(t *testing.T) {
 	}
 }
 
+func TestStopAbsorbsLedgerBalances(t *testing.T) {
+	m := newMgr(1000, 10)
+	id, err := m.Start(context.Background(), req("ETHUSDT", 400, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := m.bots[id]
+	// Simulate a filled buy within the bot's budget.
+	if err := rec.Ledger.LockQuote(100); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Ledger.FillBuy(50, 2, 0.05); err != nil {
+		t.Fatal(err)
+	}
+	qBefore, bBefore := m.ExpectedBalances()
+	if qBefore != 899.95 || bBefore != 12 {
+		t.Fatalf("expected before stop = (%v,%v), want (899.95,12)", qBefore, bBefore)
+	}
+
+	if err := m.Stop(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	qAfter, bAfter := m.ExpectedBalances()
+	if qAfter != qBefore || bAfter != bBefore {
+		t.Fatalf("expected after stop = (%v,%v), want (%v,%v)", qAfter, bAfter, qBefore, bBefore)
+	}
+	if got := m.AvailableQuote(); got != 899.95 {
+		t.Fatalf("available quote after stop = %v, want 899.95", got)
+	}
+	if got := m.AvailableBase(); got != 12 {
+		t.Fatalf("available base after stop = %v, want 12", got)
+	}
+}
+
 func TestExpectedBalances(t *testing.T) {
 	m := newMgr(1000, 10)
 	if _, err := m.Start(context.Background(), req("ETHUSDT", 400, 2)); err != nil {

@@ -307,9 +307,23 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		return fmt.Errorf("unknown bot %s", id)
 	}
 	delete(m.bots, id)
+	persist := m.persist
+	m.mu.Unlock()
+
+	// Stop the bot (cancelling its open orders) before folding its remaining
+	// balances back into the manager's unallocated pool.
+	err := rec.Bot.Stop(ctx)
+
+	// Absorb whatever the bot's ledger still holds (quote/base, including any
+	// positions and PnL from fills) so the manager's total balances keep
+	// matching the real account after the bot is gone.
+	lq := rec.Ledger.QuoteFree() + rec.Ledger.QuoteLocked()
+	lb := rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
+	m.mu.Lock()
+	m.totalQuote += lq - rec.BudgetQuote
+	m.totalBase += lb - rec.BudgetBase
 	m.reservedQuote -= rec.BudgetQuote
 	m.reservedBase -= rec.BudgetBase
-	persist := m.persist
 	m.mu.Unlock()
 
 	if persist != nil {
@@ -317,7 +331,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		_ = persist.Audit("system", "bot.stopped", id, time.Now())
 	}
 
-	return rec.Bot.Stop(ctx)
+	return err
 }
 
 // StopAll stops every bot.
