@@ -308,3 +308,22 @@ backtest, коли зупиняти).
   - змодельовані комісії 0.1%: $0.40 (testnet комісій не брав; звідси фінальний quoteDrift ≈ +$0.42, baseDrift 0) → **net alpha ≈ −$0.32** (≈ беззбитково/мінус, як і прогнозувало дослідження grid)
   - max drawdown бюджету бота (300 USDT + 0.15 ETH): 1.10%; range netWorth 505.17…510.79
 - [x] транзієнтні reconcile-попередження під час виконання: лаг філів 1–2 лоти (±$14–28 / ±0.01–0.02 ETH); вікно `Manager.Stop` (244.73/0.19) виправлено — ledger лишається в очікуваних балансах до атомарного поглинання (+ тест `TestExpectedBalancesContinuousDuringStop`)
+
+### Прогнозування (режим/волатильність/напрямок) + новини з публічних RSS
+**Phase 1/3 — `internal/forecast`, `cmd/forecast`:**
+- Causal `Analyze`/`Series`: ATR, realized vol, EWMA vol forecast, vol percentile, trend z-score, режим (`range/low_vol/high_vol/trend_up/trend_down`), `gridViable`, `suggestedStep/PriceRange`, слабкий momentum-напрямок + `reason`; тести на відсутність lookahead (`Series[i] == Analyze(prefix)`).
+- `EvaluateGridFilter`: вікна по 200 барів, прогноз лише з попереднього контексту (200 барів), порівняння adaptive-grid завжди vs фільтр режиму (mainnet 1h, 6000 барів, fee 0.1%, бюджет 1000 quote + 0.5 base):
+  - ETHUSDT (2222.75→1390.50, −37.44%): always profit −1457.31 / hold −565.91 / alpha −891.41 / fills 10832 / maxDD 24.27%; filtered profit −965.87 / alpha −399.96 / fills 5871 / maxDD 24.27% (14 traded із 29, 15 skip) → фільтр суттєво зменшує збиток і оборот.
+  - BTCUSDT (72347→45134, −37.62%): always profit −17256.15 / alpha +329.41 / maxDD 32.44% / fills 7845; filtered profit −12566.15 / alpha **+5019.42** / maxDD **19.88%** / fills 3951 (13 traded, 16 skip) → фільтр різко зменшує drawdown і покращує alpha.
+  - Висновок: прогноз режиму/волатильності корисний як **risk-фільтр** (пауза grid у тренді/високій волатильності), а не як джерело альфи; grid навіть з фільтром залишається збитковим на трендовому ринку з taker-fee.
+- `EvaluateDirection`: rolling IS-opt→OOS (train 1500/test 750, довгі lookbacks 6..168, momentum/reversion, long/flat, fee 0.1%):
+  - ETH: OOS compound −25.37% vs buy&hold −15.49% (alpha −9.88%, win folds 1/6).
+  - BTC: OOS compound −23.55% vs buy&hold −27.84% (alpha +4.30%, win folds 1/6).
+  - Висновок: напрямковий прогноз на 1h OHLCV ненадійний; не деплоїти як самостійний сигнал (лише як слабкий контекст).
+
+**Phase 2 — `internal/news`, `cmd/news`:**
+- Публічні RSS (перевірені, без ключів): Cointelegraph `https://cointelegraph.com/rss`, Decrypt `https://decrypt.co/feed`, CryptoSlate `https://cryptoslate.com/feed/`, The Block `https://www.theblock.co/rss.xml`, Bitcoin Magazine `https://bitcoinmagazine.com/feed`, AMBCrypto `https://ambcrypto.com/feed/`, BeInCrypto `https://beincrypto.com/feed/`, CryptoNews `https://cryptonews.com/news/feed/`. CoinDesk (`/arc/outboundfeeds/rss/`, `/feed`) віддає HTTP 429 — виключено.
+- RSS 2.0 + Atom парсер (encoding/xml, HTML cleanup, dates, dedup нормалізованих посилань, паралельний fetch із частковими помилками), офлайн sentiment-лексикон з negation + події (hack/regulation/etf/listing/macro/adoption/upgrade) + символи (BTC/ETH/SOL/...), кеш-сервіс (TTL 5m), персистентність JSON (`-store`, merge/dedup).
+- `cmd/news -symbol ETHUSDT -hours 24 -study [-json] [-store path]`: causal event study (вхід на open першого бару з OpenTime ≥ publishedAt, net = напрямок − 2*fee; bearish = short).
+- Живий знімок (2026-12-15): 102 статті за 24h з 8 джерел, ETH relevant 11 → score −0.096 neutral (market −0.148), events adoption/hack/listing/upgrade; 1h event study: h=1 n=143 (bullish avg net −0.64%, bearish −0.15%), h=4 n=115, h=24 n=50 (bearish avg +2.30% на 14 подіях, але дуже мала вибірка); directional hit h1 ~38%, h4 ~45%, h24 ~52% — **статистично незначущо, не деплоїти**; потрібне накопичення історії через `-store`.
+- MCP/API інтеграція: `GET /market/forecast`, `GET /news/sentiment`; MCP tools `get_market_forecast`, `get_news_sentiment`; `cmd/agentsim` тепер використовує обидва: пауза/стоп при `!forecast.gridViable` або news risk-off (score ≤ −0.35, relevant>0), rationale містить режим/напрямок/новини, `priceRange` береться з forecast. Dry-run смоук 45s: 1 бот, обидва інструменти відпрацювали.

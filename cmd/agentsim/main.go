@@ -94,6 +94,25 @@ type suggestResp struct {
 	BreakEvenStep float64 `json:"breakEvenStep"`
 	Viable        bool    `json:"viable"`
 }
+type forecastResp struct {
+	Regime              string  `json:"regime"`
+	GridViable          bool    `json:"gridViable"`
+	SuggestedStep       float64 `json:"suggestedStep"`
+	SuggestedPriceRange float64 `json:"suggestedPriceRange"`
+	Direction           string  `json:"direction"`
+	TrendZ              float64 `json:"trendZ"`
+	VolForecastPct      float64 `json:"volForecastPct"`
+	Reason              string  `json:"reason"`
+}
+type newsResp struct {
+	Score       float64 `json:"score"`
+	MarketScore float64 `json:"marketScore"`
+	Label       string  `json:"label"`
+	Relevant    int     `json:"relevant"`
+	Articles    int     `json:"articles"`
+	Bullish     int     `json:"bullish"`
+	Bearish     int     `json:"bearish"`
+}
 
 func (a *simAgent) review(ctx context.Context) {
 	// 1) market stats via MCP
@@ -118,6 +137,28 @@ func (a *simAgent) review(ctx context.Context) {
 	var sg suggestResp
 	_ = json.Unmarshal([]byte(sgText), &sg)
 
+	// 2b) causal market forecast via MCP (optional if unavailable)
+	var fc forecastResp
+	fcAvailable := false
+	if fcText, fcErr := a.call(ctx, "get_market_forecast", map[string]any{
+		"symbol": a.symbol, "interval": "1h", "limit": 200, "feeRate": a.feeRate, "gridSize": float64(a.gridSize),
+	}); fcErr != nil {
+		fmt.Println("review forecast err:", fcErr)
+	} else if json.Unmarshal([]byte(fcText), &fc) == nil {
+		fcAvailable = true
+	}
+
+	// 2c) public RSS news sentiment via MCP (optional if unavailable)
+	var ns newsResp
+	newsAvailable := false
+	if nText, nErr := a.call(ctx, "get_news_sentiment", map[string]any{
+		"symbol": a.symbol, "windowHours": 24,
+	}); nErr != nil {
+		fmt.Println("review news err:", nErr)
+	} else if json.Unmarshal([]byte(nText), &ns) == nil {
+		newsAvailable = true
+	}
+
 	// 3) list bots via MCP
 	bText, err := a.call(ctx, "list_bots", nil)
 	if err != nil {
@@ -134,15 +175,32 @@ func (a *simAgent) review(ctx context.Context) {
 		}
 	}
 
-	// 4) decide
-	if !sg.Viable {
+	// 4) decide: combine fee/ATR grid viability, causal forecast regime and news risk-off.
+	viable := sg.Viable
+	var blockers []string
+	if fcAvailable && !fc.GridViable {
+		viable = false
+		blockers = append(blockers, fmt.Sprintf("forecast=%s (%s)", fc.Regime, fc.Reason))
+	}
+	riskOff := newsAvailable && ns.Relevant > 0 && ns.Score <= -0.35
+	if riskOff {
+		viable = false
+		blockers = append(blockers, fmt.Sprintf("news risk-off score=%.2f (%s, relevant=%d)", ns.Score, ns.Label, ns.Relevant))
+	}
+	if !viable {
+		why := strings.Join(blockers, "; ")
+		if why == "" {
+			why = fmt.Sprintf("atr=%.2f < breakEven*1.05 (be=%.2f)", st.ATR, sg.BreakEvenStep)
+		}
 		if running > 0 {
-			a.logDecision("stop_bot", "Market not viable for grid", fmt.Sprintf("atr=%.2f < breakEven*1.05 (be=%.2f)", st.ATR, sg.BreakEvenStep))
+			a.logDecision("stop_bot", "Stop bot: grid not viable", why)
 			for _, b := range br {
 				if b.Running && b.Symbol == a.symbol {
 					_, _ = a.call(ctx, "stop_bot", map[string]any{"id": b.ID})
 				}
 			}
+		} else {
+			a.logDecision("hold", "Stay flat: grid not viable", why)
 		}
 		return
 	}
@@ -153,7 +211,18 @@ func (a *simAgent) review(ctx context.Context) {
 		if moved && running > 0 {
 			reason = fmt.Sprintf("price moved %.2f%% from center %.2f -> re-center", (st.LastPrice-a.lastCenter)/a.lastCenter*100, a.lastCenter)
 		}
-		a.logDecision("recenter_or_start", "Start/re-center grid", fmt.Sprintf("price=%.2f atr=%.2f step=%.2f viable=%v (%s)", st.LastPrice, st.ATR, sg.Step, sg.Viable, reason))
+		if fcAvailable {
+			reason += fmt.Sprintf("; forecast=%s dir=%s trendZ=%+.2f vol=%.2f%%", fc.Regime, fc.Direction, fc.TrendZ, fc.VolForecastPct)
+		}
+		if newsAvailable {
+			reason += fmt.Sprintf("; news=%+.2f %s (market=%+.2f, relevant=%d/%d)", ns.Score, ns.Label, ns.MarketScore, ns.Relevant, ns.Articles)
+		}
+		priceRange := sg.PriceRange
+		if fcAvailable && fc.SuggestedPriceRange > 0 {
+			priceRange = fc.SuggestedPriceRange
+		}
+		a.logDecision("recenter_or_start", "Start/re-center grid",
+			fmt.Sprintf("price=%.2f atr=%.2f step=%.2f viable=%v (%s)", st.LastPrice, st.ATR, sg.Step, viable, reason))
 		for _, b := range br {
 			if b.Running && b.Symbol == a.symbol {
 				_, _ = a.call(ctx, "stop_bot", map[string]any{"id": b.ID})
@@ -163,7 +232,7 @@ func (a *simAgent) review(ctx context.Context) {
 			"symbol": a.symbol, "strategy": "grid",
 			"budgetQuote": a.budgetQ, "budgetBase": a.budgetB,
 			"startPrice": st.LastPrice, "intervalSeconds": 15,
-			"priceRange": sg.PriceRange, "gridSize": float64(a.gridSize), "tradeAmount": a.tradeAmt,
+			"priceRange": priceRange, "gridSize": float64(a.gridSize), "tradeAmount": a.tradeAmt,
 		})
 		fmt.Printf("[review] start_bot -> %s\n", strings.TrimSpace(startText))
 		if err == nil {

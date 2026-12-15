@@ -11,6 +11,7 @@ import (
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
 )
@@ -55,6 +56,9 @@ func newDaemon(t *testing.T) (*Client, *events.Bus, *manager.Manager) {
 			{High: 115, Low: 100, Close: 110, Volume: 1},
 		}, nil
 	})
+	srv.SetNews(func(_ context.Context, symbol string, hours int) (news.Summary, error) {
+		return news.Summary{Symbol: symbol, WindowHours: hours, Score: 0.25, MarketScore: -0.1, Label: news.LabelBullish, Articles: 3, Relevant: 2}, nil
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return New(ts.URL), bus, mgr
@@ -97,6 +101,27 @@ func TestStartListStop(t *testing.T) {
 	bots, _ = c.ListBots(ctx)
 	if len(bots) != 0 {
 		t.Fatal("expected no bots after stop")
+	}
+}
+
+func TestMarketForecastAndNewsSentiment(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	ctx := context.Background()
+
+	fc, err := c.MarketForecast(ctx, "ETHUSDT", "1h", 200, 0.001, 20)
+	if err != nil {
+		t.Fatalf("MarketForecast: %v", err)
+	}
+	if fc.Symbol != "ETHUSDT" || fc.Reason == "" {
+		t.Fatalf("unexpected forecast: %+v", fc)
+	}
+
+	sum, err := c.NewsSentiment(ctx, "ETHUSDT", 12)
+	if err != nil {
+		t.Fatalf("NewsSentiment: %v", err)
+	}
+	if sum.Symbol != "ETHUSDT" || sum.WindowHours != 12 || sum.Score != 0.25 || sum.Label != news.LabelBullish {
+		t.Fatalf("unexpected summary: %+v", sum)
 	}
 }
 

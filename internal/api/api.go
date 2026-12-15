@@ -11,8 +11,10 @@ import (
 	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/forecast"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/news"
 )
 
 var errNoKlines = errors.New("klines source not configured")
@@ -38,6 +40,9 @@ type Reconcile struct {
 // ReconcileFunc computes a reconciliation snapshot.
 type ReconcileFunc func(ctx context.Context) (Reconcile, error)
 
+// NewsFunc returns an aggregated news sentiment summary.
+type NewsFunc func(ctx context.Context, symbol string, windowHours int) (news.Summary, error)
+
 // Server exposes the control plane over HTTP.
 type Server struct {
 	mgr     *manager.Manager
@@ -49,6 +54,7 @@ type Server struct {
 
 	settingsSaver func(manager.RiskLimits) error
 	reconcile     ReconcileFunc
+	news          NewsFunc
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -72,6 +78,9 @@ func (s *Server) SetSettingsSaver(f func(manager.RiskLimits) error) { s.settings
 
 // SetReconcile attaches a reconciliation source.
 func (s *Server) SetReconcile(f ReconcileFunc) { s.reconcile = f }
+
+// SetNews attaches a news sentiment source.
+func (s *Server) SetNews(f NewsFunc) { s.news = f }
 
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
@@ -107,7 +116,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
 	mux.HandleFunc("GET /symbols", s.handleSymbols)
 	mux.HandleFunc("GET /market/stats", s.handleMarketStats)
+	mux.HandleFunc("GET /market/forecast", s.handleMarketForecast)
 	mux.HandleFunc("GET /klines", s.handleKlines)
+	mux.HandleFunc("GET /news/sentiment", s.handleNewsSentiment)
 	mux.HandleFunc("POST /backtest", s.handleBacktest)
 	mux.HandleFunc("PATCH /bots/{id}", s.handleUpdateBot)
 	mux.HandleFunc("GET /portfolio", s.handlePortfolio)
@@ -382,6 +393,47 @@ func (s *Server) handleMarketStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, market.Summarize(symbol, ks))
 }
 
+func (s *Server) handleMarketForecast(w http.ResponseWriter, r *http.Request) {
+	symbol := r.URL.Query().Get("symbol")
+	if symbol == "" {
+		writeError(w, http.StatusBadRequest, "symbol is required")
+		return
+	}
+	interval := queryDefault(r, "interval", "1h")
+	limit := queryInt(r, "limit", 200)
+	ks, err := s.fetchKlines(r.Context(), symbol, interval, limit)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	fc := forecast.Analyze(symbol, interval, ks, forecast.Params{
+		FeeRate:  queryFloat(r, "feeRate", 0.001),
+		GridSize: queryInt(r, "gridSize", 20),
+	})
+	writeJSON(w, http.StatusOK, fc)
+}
+
+func (s *Server) handleNewsSentiment(w http.ResponseWriter, r *http.Request) {
+	if s.news == nil {
+		writeError(w, http.StatusNotImplemented, "news source not configured")
+		return
+	}
+	symbol := r.URL.Query().Get("symbol")
+	hours := queryInt(r, "windowHours", 24)
+	if hours < 1 {
+		hours = 1
+	}
+	if hours > 168 {
+		hours = 168
+	}
+	sum, err := s.news(r.Context(), symbol, hours)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
 func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	symbol := r.URL.Query().Get("symbol")
 	if symbol == "" {
@@ -454,6 +506,18 @@ func queryDefault(r *http.Request, key, def string) string {
 		return v
 	}
 	return def
+}
+
+func queryFloat(r *http.Request, key string, def float64) float64 {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 
 func queryInt(r *http.Request, key string, def int) int {

@@ -16,6 +16,7 @@ import (
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/mcpbridge"
+	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
 )
@@ -59,6 +60,9 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 			{High: 115, Low: 100, Close: 110},
 		}, nil
 	})
+	srv.SetNews(func(_ context.Context, symbol string, hours int) (news.Summary, error) {
+		return news.Summary{Symbol: symbol, WindowHours: hours, Score: 0.3, MarketScore: 0.05, Label: news.LabelBullish, Articles: 5, Relevant: 2}, nil
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return mcpbridge.New(ts.URL)
@@ -99,6 +103,7 @@ func TestMCPToolsListed(t *testing.T) {
 		"emergency_stop", "report_decision", "list_symbols", "get_market_stats",
 		"get_klines", "backtest_grid", "update_bot_params", "get_portfolio",
 		"get_risk_limits", "set_risk_limits", "suggest_grid",
+		"get_market_forecast", "get_news_sentiment",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -153,6 +158,28 @@ func TestMCPToolCalls(t *testing.T) {
 	}
 	if txt := contentText(r.Content); !strings.Contains(txt, "ETHUSDT") {
 		t.Fatalf("list_bots content missing symbol: %s", txt)
+	}
+
+	// get_market_forecast
+	r, err = ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{
+		Name: "get_market_forecast", Arguments: map[string]any{"symbol": "ETHUSDT"},
+	}})
+	if err != nil {
+		t.Fatalf("get_market_forecast: %v", err)
+	}
+	if txt := contentText(r.Content); !strings.Contains(txt, "ETHUSDT") || !strings.Contains(txt, "regime") {
+		t.Fatalf("forecast content unexpected: %s", txt)
+	}
+
+	// get_news_sentiment
+	r, err = ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{
+		Name: "get_news_sentiment", Arguments: map[string]any{"symbol": "ETHUSDT", "windowHours": 12},
+	}})
+	if err != nil {
+		t.Fatalf("get_news_sentiment: %v", err)
+	}
+	if txt := contentText(r.Content); !strings.Contains(txt, "ETHUSDT") || !strings.Contains(txt, "bullish") {
+		t.Fatalf("news content unexpected: %s", txt)
 	}
 }
 

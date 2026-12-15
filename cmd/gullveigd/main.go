@@ -22,6 +22,7 @@ import (
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/persist"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
@@ -138,6 +139,10 @@ func main() {
 	apiServer := api.New(mgr, exec.SymbolPrice(client))
 	apiServer.SetKlines(client.GetKlines)
 	apiServer.SetSymbols(cfg.TradableSymbols())
+	newsSvc := news.NewService(news.DefaultFeeds, 5*time.Minute)
+	apiServer.SetNews(func(ctx context.Context, symbol string, windowHours int) (news.Summary, error) {
+		return newsSvc.Sentiment(ctx, symbol, windowHours)
+	})
 	if st != nil {
 		apiServer.SetEquity(func(botID string, limit int) (any, error) {
 			return st.ListEquity(botID, limit)

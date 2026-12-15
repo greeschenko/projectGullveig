@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"greeschenko/projectGullveig/internal/forecast"
+	"greeschenko/projectGullveig/internal/news"
 )
 
 // Client talks to the gullveigd HTTP control API.
@@ -262,6 +265,57 @@ func (c *Client) MarketStats(ctx context.Context, symbol, interval string, limit
 	var out MarketStats
 	if err := json.Unmarshal(data, &out); err != nil {
 		return MarketStats{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) MarketForecast(ctx context.Context, symbol, interval string, limit int, feeRate float64, gridSize int) (forecast.Forecast, error) {
+	q := url.Values{}
+	q.Set("symbol", symbol)
+	if interval != "" {
+		q.Set("interval", interval)
+	}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	if feeRate > 0 {
+		q.Set("feeRate", fmt.Sprintf("%g", feeRate))
+	}
+	if gridSize > 0 {
+		q.Set("gridSize", fmt.Sprintf("%d", gridSize))
+	}
+	status, data, err := c.do(ctx, http.MethodGet, "/market/forecast?"+q.Encode(), nil)
+	if err != nil {
+		return forecast.Forecast{}, err
+	}
+	if status != http.StatusOK {
+		return forecast.Forecast{}, apiError(status, data)
+	}
+	var out forecast.Forecast
+	if err := json.Unmarshal(data, &out); err != nil {
+		return forecast.Forecast{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) NewsSentiment(ctx context.Context, symbol string, windowHours int) (news.Summary, error) {
+	q := url.Values{}
+	if symbol != "" {
+		q.Set("symbol", symbol)
+	}
+	if windowHours > 0 {
+		q.Set("windowHours", fmt.Sprintf("%d", windowHours))
+	}
+	status, data, err := c.do(ctx, http.MethodGet, "/news/sentiment?"+q.Encode(), nil)
+	if err != nil {
+		return news.Summary{}, err
+	}
+	if status != http.StatusOK {
+		return news.Summary{}, apiError(status, data)
+	}
+	var out news.Summary
+	if err := json.Unmarshal(data, &out); err != nil {
+		return news.Summary{}, err
 	}
 	return out, nil
 }

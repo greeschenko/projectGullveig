@@ -162,6 +162,39 @@ func New(client *mcpbridge.Client) *server.MCPServer {
 		return jsonResult(stats)
 	})
 
+	s.AddTool(mcp.NewTool("get_market_forecast",
+		mcp.WithDescription("Causal volatility/regime/direction forecast from recent candles: regime, grid viability, suggested grid range, direction score."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair, e.g. ETHUSDT")),
+		mcp.WithString("interval", mcp.Description("Kline interval (default 1h)")),
+		mcp.WithNumber("limit", mcp.Description("Number of candles (default 200)")),
+		mcp.WithNumber("feeRate", mcp.Description("Per-side fee fraction (default 0.001)")),
+		mcp.WithNumber("gridSize", mcp.Description("Grid steps for suggested range (default 20)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		symbol, err := req.RequireString("symbol")
+		if err != nil {
+			return mcp.NewToolResultError("symbol is required"), nil
+		}
+		fc, err := client.MarketForecast(ctx, symbol,
+			req.GetString("interval", "1h"), req.GetInt("limit", 200),
+			req.GetFloat("feeRate", 0.001), req.GetInt("gridSize", 20))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(fc)
+	})
+
+	s.AddTool(mcp.NewTool("get_news_sentiment",
+		mcp.WithDescription("Aggregate public RSS crypto news sentiment/events/headlines for a symbol (cached)."),
+		mcp.WithString("symbol", mcp.Description("Trading pair, e.g. ETHUSDT (omit for market-wide)")),
+		mcp.WithNumber("windowHours", mcp.Description("Lookback window in hours (default 24)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sum, err := client.NewsSentiment(ctx, req.GetString("symbol", ""), req.GetInt("windowHours", 24))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(sum)
+	})
+
 	s.AddTool(mcp.NewTool("get_klines",
 		mcp.WithDescription("Fetch recent candles (OHLCV) for a symbol."),
 		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair")),
