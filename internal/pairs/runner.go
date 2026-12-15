@@ -183,3 +183,29 @@ func (r *Runner) rebalance(ctx context.Context, cur, desired int, beta, priceA, 
 func (c LiveConfig) Label() string {
 	return strings.TrimSpace(c.SymbolA + "/" + c.SymbolB)
 }
+
+// Adopt syncs the runner's position with existing broker positions (e.g. after
+// a restart of a persistent paper/real account).
+func (r *Runner) Adopt(ctx context.Context) error {
+	pa, err := r.broker.Position(ctx, r.cfg.SymbolA)
+	if err != nil {
+		return err
+	}
+	pb, err := r.broker.Position(ctx, r.cfg.SymbolB)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.qtyA = math.Abs(pa)
+	r.qtyB = math.Abs(pb)
+	switch {
+	case pa > 0 && pb < 0:
+		r.pos = 1
+	case pa < 0 && pb > 0:
+		r.pos = -1
+	default:
+		r.pos = 0
+	}
+	return nil
+}

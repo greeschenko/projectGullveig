@@ -33,6 +33,7 @@ config.yaml.exmlp
 /gullveig-mcp
 /gullveig-pairs
 /gullveig-pairswf
+/paper_state.json
 bot.log
 *_state.json
 *.off

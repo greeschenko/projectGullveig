@@ -264,6 +264,15 @@ backtest, коли зупиняти).
   - при fee 0.02%/leg (фʼючерсний maker), lookback≈100: **+14…+26% net, Sharpe до 1.64, DD ~12%** (entryZ 1.5–2.5 стабільно додатні); lookback=150 — відʼємний.
   - Висновок: stat-arb життєздатний **лише на низьких комісіях** (фʼючерси/марджин) і потребує walk-forward; funding/slippage ще не враховано.
 
+### A. Paper forward (без ключів) + D. розширена валідація
+- `futures.PaperBroker`: реальні klines + паперові позиції/avgEntry/realized/unrealized/fees, персистентність (JSON atomic); `cmd/pairs -paper` (equity CSV, `-fee` taker/maker).
+- `pairs.Run`: додано funding-drag (`FundingRatePerBar`); `Runner.Adopt` (відновлення позиції після рестарту).
+- `cmd/pairswf`: кілька пар, fee-чутливість, funding, rolling IS-opt→OOS.
+- Результати (causal, ~250д, train1500/test750):
+  - **ETH/BTC** fee 0.02%: compound **+10.2%** (4/6 фолдів, Sharpe 0.55); з funding +7.45%; fee 0.04% ~0/−2.5%.
+  - **SOL/BTC, ETH/SOL**: глибоко негативні (edge pair-specific, не узагальнюється).
+  - Висновок: кандидат лише ETH/BTC за низьких fees/funding; решта пар не працює.
+
 ### Тестування (розширено)
 - [x] авто-restart ботів із БД (`StartRequest.ID` + `bumpSeq`, daemon `restoreBots`) + тест
 - [x] fake-Binance (httptest): GetTicker/Filters/Klines/Account/OpenOrders/Place/GetOrder

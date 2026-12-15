@@ -4,13 +4,14 @@ import "math"
 
 // Params controls a pairs/stat-arb backtest.
 type Params struct {
-	Lookback       int     // bars used to estimate hedge ratio and z-score
-	EntryZ         float64 // open when |z| >= EntryZ
-	ExitZ          float64 // close when |z| <= ExitZ
-	StopZ          float64 // close on |z| >= StopZ (divergence)
-	FeeRate        float64 // per-side fee fraction (charged on entry and exit, both legs)
-	Capital        float64
-	PeriodsPerYear float64
+	Lookback          int     // bars used to estimate hedge ratio and z-score
+	EntryZ            float64 // open when |z| >= EntryZ
+	ExitZ             float64 // close when |z| <= ExitZ
+	StopZ             float64 // close on |z| >= StopZ (divergence)
+	FeeRate           float64 // per-side fee fraction (charged on entry and exit, both legs)
+	Capital           float64
+	PeriodsPerYear    float64
+	FundingRatePerBar float64 // optional per-bar funding drag as fraction of equity while positioned
 }
 
 // Result is the outcome of a pairs backtest.
@@ -150,6 +151,9 @@ func Run(priceA, priceB []float64, p Params) Result {
 			rb := logB[i] - logB[i-1]
 			pnl := equity * float64(pos) * (ra - beta*rb)
 			equity += pnl
+			if p.FundingRatePerBar > 0 {
+				equity -= equity * p.FundingRatePerBar
+			}
 		}
 
 		// signals
