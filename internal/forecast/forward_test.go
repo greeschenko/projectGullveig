@@ -48,6 +48,9 @@ func TestEvaluatePredictionUpHit(t *testing.T) {
 	if out.GridFills <= 0 || out.GridProfit == 0 {
 		t.Fatalf("expected grid simulation activity: %+v", out)
 	}
+	if out.NextAbsReturnPct <= 0 || out.NextRangePct <= 0 {
+		t.Fatalf("expected next-bar vol outcomes: %+v", out)
+	}
 }
 
 func TestEvaluatePredictionDownAndFlat(t *testing.T) {

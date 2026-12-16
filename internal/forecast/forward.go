@@ -55,6 +55,8 @@ type Prediction struct {
 	DirectionScore      float64   `json:"directionScore"`
 	DirectionConfidence float64   `json:"directionConfidence"`
 	VolForecastPct      float64   `json:"volForecastPct"`
+	AbsVolForecastPct   float64   `json:"absVolForecastPct"`
+	RangeForecastPct    float64   `json:"rangeForecastPct"`
 	TrendZ              float64   `json:"trendZ"`
 	ATR                 float64   `json:"atr"`
 	SuggestedStep       float64   `json:"suggestedStep"`
@@ -72,6 +74,7 @@ func PredictionFromForecast(now time.Time, symbol, interval string, horizon int,
 		Horizon: horizon, Price: f.LastPrice, Regime: f.Regime, GridViable: f.GridViable,
 		Direction: f.Direction, DirectionScore: f.DirectionScore,
 		DirectionConfidence: f.Confidence, VolForecastPct: f.VolForecastPct,
+		AbsVolForecastPct: f.AbsVolForecastPct, RangeForecastPct: f.RangeForecastPct,
 		TrendZ: f.TrendZ, ATR: f.ATR,
 		SuggestedStep: f.SuggestedStep, SuggestedPriceRange: f.SuggestedPriceRange,
 		Reason: f.Reason,
@@ -87,6 +90,8 @@ type Outcome struct {
 	DirectionApplicable bool      `json:"directionApplicable"`
 	DirectionHit        bool      `json:"directionHit"`
 	VolRealizedPct      float64   `json:"volRealizedPct"`
+	NextAbsReturnPct    float64   `json:"nextAbsReturnPct"`
+	NextRangePct        float64   `json:"nextRangePct"`
 	GridProfit          float64   `json:"gridProfit"`
 	GridHoldProfit      float64   `json:"gridHoldProfit"`
 	GridAlpha           float64   `json:"gridAlpha"`
@@ -119,10 +124,17 @@ func EvaluatePrediction(pred Prediction, future []exchange.Kline, cfg ForwardCon
 	}
 	ret := exit/pred.Price - 1
 
+	next := window[0]
+	nextAbs := math.Abs(next.Close/pred.Price-1) * 100
+	nextRange := nextAbs
+	if next.High > next.Low && next.Low > 0 {
+		nextRange = (next.High - next.Low) / pred.Price * 100
+	}
 	out := Outcome{
 		Prediction:  pred,
 		EvalBarTime: window[h-1].OpenTime, ExitPrice: exit, ReturnPct: ret * 100,
-		VolRealizedPct: realizedVolPct(pred.Price, window),
+		VolRealizedPct:   realizedVolPct(pred.Price, window),
+		NextAbsReturnPct: nextAbs, NextRangePct: nextRange,
 	}
 	switch pred.Direction {
 	case DirectionUp:
@@ -218,6 +230,14 @@ type ForwardStats struct {
 	VolPredMeanPct     float64 `json:"volPredMeanPct"`
 	VolRealizedMeanPct float64 `json:"volRealizedMeanPct"`
 	VolMaePct          float64 `json:"volMaePct"`
+	AbsVolPredMeanPct  float64 `json:"absVolPredMeanPct"`
+	AbsVolRealMeanPct  float64 `json:"absVolRealMeanPct"`
+	AbsVolMaePct       float64 `json:"absVolMaePct"`
+	AbsVolCorr         float64 `json:"absVolCorr"`
+	RangePredMeanPct   float64 `json:"rangePredMeanPct"`
+	RangeRealMeanPct   float64 `json:"rangeRealMeanPct"`
+	RangeMaePct        float64 `json:"rangeMaePct"`
+	RangeCorr          float64 `json:"rangeCorr"`
 	GridN              int     `json:"gridN"`
 	GridWins           int     `json:"gridWins"`
 	GridWinRate        float64 `json:"gridWinRate"`
@@ -241,6 +261,7 @@ type statAcc struct {
 	downN, downHits, flatN     int
 	sumVolPred, sumVolReal     float64
 	sumVolAbsErr               float64
+	absP, absR, rngP, rngR     []float64
 	gridN, gridWins            int
 	sumGridProfit, sumGridHold float64
 	sumGridAlpha               float64
@@ -274,6 +295,10 @@ func (a *statAcc) add(o Outcome) {
 	a.sumVolPred += o.VolForecastPct
 	a.sumVolReal += o.VolRealizedPct
 	a.sumVolAbsErr += math.Abs(o.VolForecastPct - o.VolRealizedPct)
+	a.absP = append(a.absP, o.AbsVolForecastPct)
+	a.absR = append(a.absR, o.NextAbsReturnPct)
+	a.rngP = append(a.rngP, o.RangeForecastPct)
+	a.rngR = append(a.rngR, o.NextRangePct)
 	a.gridN++
 	a.sumGridProfit += o.GridProfit
 	a.sumGridHold += o.GridHoldProfit
@@ -294,6 +319,14 @@ func (a statAcc) stats() ForwardStats {
 		s.VolPredMeanPct = a.sumVolPred / float64(a.n)
 		s.VolRealizedMeanPct = a.sumVolReal / float64(a.n)
 		s.VolMaePct = a.sumVolAbsErr / float64(a.n)
+		s.AbsVolPredMeanPct = mean(a.absP)
+		s.AbsVolRealMeanPct = mean(a.absR)
+		s.AbsVolMaePct = mae(a.absP, a.absR)
+		s.AbsVolCorr = pearson(a.absP, a.absR)
+		s.RangePredMeanPct = mean(a.rngP)
+		s.RangeRealMeanPct = mean(a.rngR)
+		s.RangeMaePct = mae(a.rngP, a.rngR)
+		s.RangeCorr = pearson(a.rngP, a.rngR)
 	}
 	if a.dirN > 0 {
 		s.DirectionHitRate = float64(a.dirHits) / float64(a.dirN) * 100

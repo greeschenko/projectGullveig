@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,17 +28,31 @@ type csvSink struct {
 	w *csv.Writer
 }
 
-func openCSV(path string, header []string) (*csvSink, error) {
-	f, err := os.Create(path)
+func openCSV(path string, header []string, appendMode bool) (*csvSink, error) {
+	var f *os.File
+	var err error
+	if appendMode {
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	} else {
+		f, err = os.Create(path)
+	}
 	if err != nil {
 		return nil, err
 	}
 	w := csv.NewWriter(f)
-	if err := w.Write(header); err != nil {
-		f.Close()
-		return nil, err
+	writeHeader := !appendMode
+	if appendMode {
+		if st, err := f.Stat(); err == nil && st.Size() == 0 {
+			writeHeader = true
+		}
 	}
-	w.Flush()
+	if writeHeader {
+		if err := w.Write(header); err != nil {
+			f.Close()
+			return nil, err
+		}
+		w.Flush()
+	}
 	return &csvSink{f: f, w: w}, nil
 }
 
@@ -57,12 +72,37 @@ func (c *csvSink) Close() {
 }
 
 type seriesState struct {
-	symbol      string
-	lastBarTime time.Time
-	lastBars    []exchange.Kline
-	lastPrice   float64
-	pending     []forecast.Prediction
-	pendingNews []news.SnapshotPrediction
+	symbol        string
+	lastBarTime   time.Time
+	lastBars      []exchange.Kline
+	lastPrice     float64
+	pending       []forecast.Prediction
+	pendingNews   []news.SnapshotPrediction
+	newsLogged    bool
+	lastNewsScore float64
+	lastNewsLabel string
+}
+
+type savedSeries struct {
+	LastBarTime   time.Time                 `json:"lastBarTime"`
+	Pending       []forecast.Prediction     `json:"pending,omitempty"`
+	PendingNews   []news.SnapshotPrediction `json:"pendingNews,omitempty"`
+	NewsLogged    bool                      `json:"newsLogged"`
+	LastNewsScore float64                   `json:"lastNewsScore"`
+	LastNewsLabel string                    `json:"lastNewsLabel"`
+}
+
+type savedState struct {
+	Version       int                    `json:"version"`
+	Interval      string                 `json:"interval"`
+	Symbols       []string               `json:"symbols"`
+	Horizon       int                    `json:"horizon"`
+	NewsHorizon   int                    `json:"newsHorizon"`
+	Predictions   int                    `json:"predictions"`
+	NewsSnapshots int                    `json:"newsSnapshots"`
+	States        map[string]savedSeries `json:"states"`
+	Outcomes      []forecast.Outcome     `json:"outcomes"`
+	NewsOutcomes  []news.SnapshotOutcome `json:"newsOutcomes"`
 }
 
 type runSummary struct {
@@ -93,11 +133,13 @@ type runner struct {
 	newsHorizon    int
 	newsWindow     int
 	newsThreshold  float64
+	newsDelta      float64
 	fee            float64
 	grid           int
 	bq, bb, amount float64
 	outDir         string
 	newsStorePath  string
+	statePath      string
 	feeds          []news.Feed
 	client         *http.Client
 	newsClient     *http.Client
@@ -118,6 +160,7 @@ type runner struct {
 	lastNews     time.Time
 	startTime    time.Time
 	allowInitial bool
+	resume       bool
 }
 
 func intervalDuration(s string) (time.Duration, error) {
@@ -156,8 +199,6 @@ func int64num(raw json.RawMessage) int64 {
 	return v
 }
 
-// fetchClosedKlines fetches recent candles and drops the still-forming candle so
-// the forecast only sees closed bars.
 func fetchClosedKlines(ctx context.Context, client *http.Client, endpoint, symbol, interval string, limit int, dur time.Duration, now time.Time) ([]exchange.Kline, error) {
 	u := fmt.Sprintf("%s/api/v3/klines?symbol=%s&interval=%s&limit=%d",
 		strings.TrimRight(endpoint, "/"), symbol, interval, limit)
@@ -188,7 +229,7 @@ func fetchClosedKlines(ctx context.Context, client *http.Client, endpoint, symbo
 			Close: num(k[4]), Volume: num(k[5]),
 		}
 		if bar.OpenTime.Add(dur).After(now) {
-			continue // candle not closed yet
+			continue
 		}
 		out = append(out, bar)
 	}
@@ -216,7 +257,8 @@ func (r *runner) writePrediction(p forecast.Prediction) {
 		p.Time.Format(time.RFC3339), p.Symbol, p.Interval, p.BarTime.Format(time.RFC3339),
 		strconv.Itoa(p.Horizon), fmtFloat(p.Price, 6), p.Regime, strconv.FormatBool(p.GridViable),
 		p.Direction, fmtFloat(p.DirectionScore, 4), fmtFloat(p.DirectionConfidence, 4),
-		fmtFloat(p.VolForecastPct, 4), fmtFloat(p.TrendZ, 4), fmtFloat(p.ATR, 4),
+		fmtFloat(p.VolForecastPct, 4), fmtFloat(p.AbsVolForecastPct, 4), fmtFloat(p.RangeForecastPct, 4),
+		fmtFloat(p.TrendZ, 4), fmtFloat(p.ATR, 4),
 		fmtFloat(p.SuggestedStep, 4), fmtFloat(p.SuggestedPriceRange, 4), p.Reason,
 	})
 }
@@ -225,10 +267,13 @@ func (r *runner) writeOutcome(o forecast.Outcome) {
 	r.outCSV.row([]string{
 		o.Time.Format(time.RFC3339), o.Symbol, o.Interval, o.BarTime.Format(time.RFC3339),
 		strconv.Itoa(o.Horizon), fmtFloat(o.Price, 6), o.Regime, strconv.FormatBool(o.GridViable),
-		o.Direction, fmtFloat(o.DirectionScore, 4), fmtFloat(o.VolForecastPct, 4), fmtFloat(o.TrendZ, 4),
+		o.Direction, fmtFloat(o.DirectionScore, 4),
+		fmtFloat(o.VolForecastPct, 4), fmtFloat(o.AbsVolForecastPct, 4), fmtFloat(o.RangeForecastPct, 4),
+		fmtFloat(o.TrendZ, 4),
 		o.EvalBarTime.Format(time.RFC3339), fmtFloat(o.ExitPrice, 6), fmtFloat(o.ReturnPct, 4),
 		strconv.FormatBool(o.DirectionApplicable), strconv.FormatBool(o.DirectionHit),
-		fmtFloat(o.VolRealizedPct, 4), fmtFloat(o.GridProfit, 4), fmtFloat(o.GridHoldProfit, 4),
+		fmtFloat(o.VolRealizedPct, 4), fmtFloat(o.NextAbsReturnPct, 4), fmtFloat(o.NextRangePct, 4),
+		fmtFloat(o.GridProfit, 4), fmtFloat(o.GridHoldProfit, 4),
 		fmtFloat(o.GridAlpha, 4), strconv.Itoa(o.GridFills),
 	})
 }
@@ -249,6 +294,63 @@ func (r *runner) writeNewsOutcome(o news.SnapshotOutcome) {
 		o.EvalBarTime.Format(time.RFC3339), fmtFloat(o.ExitPrice, 6), fmtFloat(o.ReturnPct, 4),
 		strconv.FormatBool(o.Applicable), strconv.FormatBool(o.Hit), fmtFloat(o.DirectionalReturnPct, 4),
 	})
+}
+
+func (r *runner) saveState() error {
+	ss := savedState{
+		Version: 1, Interval: r.interval, Symbols: r.symbols,
+		Horizon: r.horizon, NewsHorizon: r.newsHorizon,
+		Predictions: r.predictions, NewsSnapshots: r.newsSnaps,
+		States: map[string]savedSeries{}, Outcomes: r.outcomes, NewsOutcomes: r.newsOutcomes,
+	}
+	for _, sym := range r.symbols {
+		st := r.states[sym]
+		ss.States[sym] = savedSeries{
+			LastBarTime: st.lastBarTime, Pending: st.pending, PendingNews: st.pendingNews,
+			NewsLogged: st.newsLogged, LastNewsScore: st.lastNewsScore, LastNewsLabel: st.lastNewsLabel,
+		}
+	}
+	data, err := json.MarshalIndent(ss, "", "  ")
+	if err != nil {
+		return err
+	}
+	return utils.WriteFileAtomic(r.statePath, data, 0644)
+}
+
+func (r *runner) loadState() error {
+	data, err := os.ReadFile(r.statePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var ss savedState
+	if err := json.Unmarshal(data, &ss); err != nil {
+		return err
+	}
+	if ss.Version != 1 || ss.Interval != r.interval || strings.Join(ss.Symbols, ",") != strings.Join(r.symbols, ",") ||
+		ss.Horizon != r.horizon || ss.NewsHorizon != r.newsHorizon {
+		return fmt.Errorf("saved state config mismatch (state: interval=%s symbols=%v horizon=%d newsHorizon=%d); use -fresh or matching flags",
+			ss.Interval, ss.Symbols, ss.Horizon, ss.NewsHorizon)
+	}
+	for _, sym := range r.symbols {
+		st := r.states[sym]
+		if sv, ok := ss.States[sym]; ok {
+			st.lastBarTime = sv.LastBarTime
+			st.pending = sv.Pending
+			st.pendingNews = sv.PendingNews
+			st.newsLogged = sv.NewsLogged
+			st.lastNewsScore = sv.LastNewsScore
+			st.lastNewsLabel = sv.LastNewsLabel
+		}
+	}
+	r.predictions = ss.Predictions
+	r.newsSnaps = ss.NewsSnapshots
+	r.outcomes = ss.Outcomes
+	r.newsOutcomes = ss.NewsOutcomes
+	r.resume = true
+	return nil
 }
 
 func (r *runner) writeSummary(now time.Time) {
@@ -278,6 +380,9 @@ func (r *runner) writeSummary(now time.Time) {
 	}
 	if err := utils.WriteFileAtomic(filepath.Join(r.outDir, "summary.json"), data, 0644); err != nil {
 		fmt.Fprintln(os.Stderr, "summary write:", err)
+	}
+	if err := r.saveState(); err != nil {
+		fmt.Fprintln(os.Stderr, "state write:", err)
 	}
 }
 
@@ -334,26 +439,42 @@ func (r *runner) step(ctx context.Context, now time.Time) {
 			r.predictions++
 			r.writePrediction(pred)
 			st.pending = append(st.pending, pred)
-			fmt.Printf("[%s] %s pred bar=%s price=%.4f regime=%s viable=%v dir=%s z=%+.2f vol=%.3f%% range=%.4f\n",
+			fmt.Printf("[%s] %s pred bar=%s price=%.4f regime=%s viable=%v dir=%s z=%+.2f vol=%.3f%% abs=%.3f%% range=%.3f%% gridRange=%.4f\n",
 				now.Format("15:04:05"), sym, last.OpenTime.Format("01-02 15:04"), last.Close,
-				fc.Regime, fc.GridViable, fc.Direction, fc.TrendZ, fc.VolForecastPct, fc.SuggestedPriceRange)
+				fc.Regime, fc.GridViable, fc.Direction, fc.TrendZ, fc.VolForecastPct,
+				fc.AbsVolForecastPct, fc.RangeForecastPct, fc.SuggestedPriceRange)
 
-			// News snapshot at bar close, using only articles published <= analysisTime.
+			// News snapshot at bar close, deduplicated: log only when the
+			// symbol has relevant news and the score changed materially or the
+			// label flipped (avoids overlapping identical snapshots every bar).
 			ns := news.Summarize(r.articles, sym, r.newsWindow, analysisTime)
 			r.newsLatest[sym] = ns
-			snap := news.SnapshotPrediction{
-				Time: analysisTime, BarTime: last.OpenTime, Symbol: sym, Interval: r.interval,
-				Horizon: r.newsHorizon, Price: last.Close, Score: ns.Score, MarketScore: ns.MarketScore,
-				Label: ns.Label, Relevant: ns.Relevant, Articles: ns.Articles, Threshold: r.newsThreshold,
+			shouldLog := ns.Relevant > 0 && (!st.newsLogged || ns.Label != st.lastNewsLabel || math.Abs(ns.Score-st.lastNewsScore) >= r.newsDelta)
+			if shouldLog {
+				snap := news.SnapshotPrediction{
+					Time: analysisTime, BarTime: last.OpenTime, Symbol: sym, Interval: r.interval,
+					Horizon: r.newsHorizon, Price: last.Close, Score: ns.Score, MarketScore: ns.MarketScore,
+					Label: ns.Label, Relevant: ns.Relevant, Articles: ns.Articles, Threshold: r.newsThreshold,
+				}
+				r.newsSnaps++
+				r.writeNewsSnapshot(snap)
+				st.pendingNews = append(st.pendingNews, snap)
+				st.newsLogged = true
+				st.lastNewsScore = ns.Score
+				st.lastNewsLabel = ns.Label
+				fmt.Printf("[%s] %s newsSnap score=%+.3f label=%s relevant=%d\n",
+					now.Format("15:04:05"), sym, ns.Score, ns.Label, ns.Relevant)
 			}
-			r.newsSnaps++
-			r.writeNewsSnapshot(snap)
-			st.pendingNews = append(st.pendingNews, snap)
 		}
 
 		// Evaluate pending predictions/news whose horizon has elapsed.
 		kept := st.pending[:0]
 		for _, p := range st.pending {
+			if p.BarTime.Before(bars[0].OpenTime) {
+				fmt.Printf("[%s] %s expired pending prediction bar=%s (outside %d-bar window)\n",
+					now.Format("15:04:05"), sym, p.BarTime.Format("01-02 15:04"), len(bars))
+				continue
+			}
 			out, ok := forecast.EvaluatePrediction(p, bars, r.fwdCfg())
 			if !ok {
 				kept = append(kept, p)
@@ -361,14 +482,20 @@ func (r *runner) step(ctx context.Context, now time.Time) {
 			}
 			r.outcomes = append(r.outcomes, out)
 			r.writeOutcome(out)
-			fmt.Printf("[%s] %s outcome bar=%s ret=%+.2f%% dir=%s hit=%v gridAlpha=%+.4f fills=%d\n",
+			fmt.Printf("[%s] %s outcome bar=%s ret=%+.2f%% dir=%s hit=%v nextAbs=%.3f%%(pred %.3f%%) nextRange=%.3f%%(pred %.3f%%) gridAlpha=%+.4f fills=%d\n",
 				now.Format("15:04:05"), sym, out.BarTime.Format("01-02 15:04"), out.ReturnPct,
-				out.Direction, out.DirectionHit, out.GridAlpha, out.GridFills)
+				out.Direction, out.DirectionHit, out.NextAbsReturnPct, out.AbsVolForecastPct,
+				out.NextRangePct, out.RangeForecastPct, out.GridAlpha, out.GridFills)
 		}
 		st.pending = kept
 
 		keptNews := st.pendingNews[:0]
 		for _, p := range st.pendingNews {
+			if p.BarTime.Before(bars[0].OpenTime) {
+				fmt.Printf("[%s] %s expired pending news snapshot bar=%s\n",
+					now.Format("15:04:05"), sym, p.BarTime.Format("01-02 15:04"))
+				continue
+			}
 			out, ok := news.EvaluateSnapshot(p, bars)
 			if !ok {
 				keptNews = append(keptNews, p)
@@ -409,7 +536,7 @@ func main() {
 	interval := flag.String("interval", "15m", "kline interval")
 	poll := flag.Duration("poll", 30*time.Second, "poll interval")
 	newsPoll := flag.Duration("news-poll", 2*time.Minute, "RSS refresh interval")
-	duration := flag.Duration("duration", 8*time.Hour, "total forward run time (0 = until signal)")
+	duration := flag.Duration("duration", 24*time.Hour, "total forward run time (0 = until signal)")
 	outDir := flag.String("out", "/tmp/opencode/forecast_fw", "output directory")
 	endpoint := flag.String("endpoint", "https://api.binance.com", "public kline endpoint")
 	bars := flag.Int("bars", 300, "closed bars fetched per poll")
@@ -417,6 +544,7 @@ func main() {
 	newsHorizon := flag.Int("news-horizon", 4, "news snapshot evaluation horizon in bars")
 	newsWindow := flag.Int("news-window", 24, "news sentiment window hours")
 	newsThreshold := flag.Float64("news-threshold", 0.15, "sentiment threshold for directional news signals")
+	newsDelta := flag.Float64("news-delta", 0.05, "minimum score change to log a new news snapshot")
 	fee := flag.Float64("fee", 0.001, "per-side fee fraction")
 	gridSize := flag.Int("grid", 20, "grid steps for simulated grid evaluation")
 	bq := flag.Float64("bq", 300, "quote budget for simulated grid")
@@ -424,7 +552,9 @@ func main() {
 	amount := flag.Float64("amount", 0.01, "max base qty per simulated grid order")
 	feedsFlag := flag.String("feeds", "", "optional comma-separated RSS feeds (name=url)")
 	newsStore := flag.String("news-store", "", "news article store (default <out>/news_articles.json)")
+	statePath := flag.String("state", "", "resume state path (default <out>/state.json)")
 	once := flag.Bool("once", false, "fetch/process one cycle and exit (smoke test)")
+	fresh := flag.Bool("fresh", false, "ignore existing state/CSV and start fresh (existing CSV files are truncated)")
 	flag.Parse()
 
 	dur, err := intervalDuration(*interval)
@@ -439,12 +569,17 @@ func main() {
 	if *newsStore == "" {
 		*newsStore = filepath.Join(*outDir, "news_articles.json")
 	}
+	if *statePath == "" {
+		*statePath = filepath.Join(*outDir, "state.json")
+	}
 	r := &runner{
 		endpoint: *endpoint, interval: *interval, intervalDur: dur,
 		symbols: splitSymbols(*symbolsFlag), bars: *bars, horizon: *horizon,
 		newsHorizon: *newsHorizon, newsWindow: *newsWindow, newsThreshold: *newsThreshold,
-		fee: *fee, grid: *gridSize, bq: *bq, bb: *bb, amount: *amount,
-		outDir: *outDir, newsStorePath: *newsStore, feeds: parseFeedsFlag(*feedsFlag),
+		newsDelta: *newsDelta,
+		fee:       *fee, grid: *gridSize, bq: *bq, bb: *bb, amount: *amount,
+		outDir: *outDir, newsStorePath: *newsStore, statePath: *statePath,
+		feeds:  parseFeedsFlag(*feedsFlag),
 		client: &http.Client{Timeout: 15 * time.Second}, newsClient: &http.Client{Timeout: 15 * time.Second},
 		states: map[string]*seriesState{}, newsLatest: map[string]news.Summary{},
 		allowInitial: *once,
@@ -452,25 +587,33 @@ func main() {
 	for _, s := range r.symbols {
 		r.states[s] = &seriesState{symbol: s}
 	}
+	if !*fresh {
+		if err := r.loadState(); err != nil {
+			fmt.Fprintln(os.Stderr, "resume state:", err)
+			os.Exit(1)
+		}
+	}
 	if existing, err := news.LoadArticles(*newsStore); err == nil {
 		r.articles = existing
 	}
+	appendMode := r.resume && !*fresh
 	var openErr error
 	if r.predCSV, openErr = openCSV(filepath.Join(*outDir, "predictions.csv"), []string{
 		"time", "symbol", "interval", "barTime", "horizon", "price", "regime", "gridViable",
-		"direction", "directionScore", "directionConfidence", "volForecastPct", "trendZ", "atr",
-		"suggestedStep", "suggestedPriceRange", "reason",
-	}); openErr != nil {
+		"direction", "directionScore", "directionConfidence", "volForecastPct", "absVolForecastPct",
+		"rangeForecastPct", "trendZ", "atr", "suggestedStep", "suggestedPriceRange", "reason",
+	}, appendMode); openErr != nil {
 		fmt.Fprintln(os.Stderr, openErr)
 		os.Exit(1)
 	}
 	defer r.predCSV.Close()
 	if r.outCSV, openErr = openCSV(filepath.Join(*outDir, "outcomes.csv"), []string{
 		"time", "symbol", "interval", "barTime", "horizon", "price", "regime", "gridViable",
-		"direction", "directionScore", "volForecastPct", "trendZ", "evalBarTime", "exitPrice",
-		"returnPct", "directionApplicable", "directionHit", "volRealizedPct",
+		"direction", "directionScore", "volForecastPct", "absVolForecastPct", "rangeForecastPct",
+		"trendZ", "evalBarTime", "exitPrice", "returnPct", "directionApplicable", "directionHit",
+		"volRealizedPct", "nextAbsReturnPct", "nextRangePct",
 		"gridProfit", "gridHoldProfit", "gridAlpha", "gridFills",
-	}); openErr != nil {
+	}, appendMode); openErr != nil {
 		fmt.Fprintln(os.Stderr, openErr)
 		os.Exit(1)
 	}
@@ -478,7 +621,7 @@ func main() {
 	if r.newsSnapCSV, openErr = openCSV(filepath.Join(*outDir, "news_snapshots.csv"), []string{
 		"time", "symbol", "interval", "barTime", "horizon", "price", "articles", "relevant",
 		"score", "marketScore", "label", "threshold",
-	}); openErr != nil {
+	}, appendMode); openErr != nil {
 		fmt.Fprintln(os.Stderr, openErr)
 		os.Exit(1)
 	}
@@ -487,7 +630,7 @@ func main() {
 		"time", "symbol", "interval", "barTime", "horizon", "price", "score", "marketScore",
 		"label", "relevant", "articles", "evalBarTime", "exitPrice", "returnPct",
 		"applicable", "hit", "directionalReturnPct",
-	}); openErr != nil {
+	}, appendMode); openErr != nil {
 		fmt.Fprintln(os.Stderr, openErr)
 		os.Exit(1)
 	}
@@ -498,8 +641,8 @@ func main() {
 
 	start := time.Now().UTC()
 	r.startTime = start
-	fmt.Printf("forecastfw start: symbols=%v interval=%s horizon=%d newsHorizon=%d duration=%s out=%s\n",
-		r.symbols, r.interval, r.horizon, r.newsHorizon, *duration, *outDir)
+	fmt.Printf("forecastfw start: symbols=%v interval=%s horizon=%d newsHorizon=%d duration=%s out=%s resume=%v\n",
+		r.symbols, r.interval, r.horizon, r.newsHorizon, *duration, *outDir, r.resume)
 	r.newsStep(ctx, start)
 	r.step(ctx, start)
 	if *once {

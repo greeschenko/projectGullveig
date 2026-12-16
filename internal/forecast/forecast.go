@@ -68,6 +68,8 @@ type Forecast struct {
 	ATR                 float64   `json:"atr"`
 	RealizedVolPct      float64   `json:"realizedVolPct"`
 	VolForecastPct      float64   `json:"volForecastPct"`
+	AbsVolForecastPct   float64   `json:"absVolForecastPct"`
+	RangeForecastPct    float64   `json:"rangeForecastPct"`
 	VolPercentile       float64   `json:"volPercentile"`
 	TrendPct            float64   `json:"trendPct"`
 	TrendZ              float64   `json:"trendZ"`
@@ -114,7 +116,13 @@ func Analyze(symbol, interval string, ks []exchange.Kline, p Params) Forecast {
 
 	f.ATR = market.ATR(ks, 14)
 	f.RealizedVolPct = recentVol(closes, p.VolLookback) * 100
-	f.VolForecastPct = ewmaVol(closes) * 100
+	sigma := ewmaVolSeries(closes)
+	if len(sigma) > 0 {
+		f.VolForecastPct = sigma[len(sigma)-1] * 100
+	}
+	betaAbs, betaRange := calibrateVol(ks, closes, sigma, 200)
+	f.AbsVolForecastPct = betaAbs * f.VolForecastPct
+	f.RangeForecastPct = betaRange * f.VolForecastPct
 	f.VolPercentile = volPercentile(closes, p.VolLookback)
 
 	tl := p.TrendLookback
@@ -168,7 +176,7 @@ func Analyze(symbol, interval string, ks []exchange.Kline, p Params) Forecast {
 	parts := []string{
 		fmt.Sprintf("atr=%.2f breakEven=%.2f", f.ATR, f.BreakEvenStep),
 		fmt.Sprintf("trendZ=%+.2f (%.2f%%)", f.TrendZ, f.TrendPct),
-		fmt.Sprintf("vol=%.2f%% pctl=%.0f%%", f.VolForecastPct, f.VolPercentile*100),
+		fmt.Sprintf("vol=%.2f%% abs=%.2f%% range=%.2f%% pctl=%.0f%%", f.VolForecastPct, f.AbsVolForecastPct, f.RangeForecastPct, f.VolPercentile*100),
 	}
 	if !atrOK {
 		parts = append(parts, "grid not viable: ATR below fee break-even")
@@ -223,29 +231,6 @@ func recentVol(closes []float64, lookback int) float64 {
 		variance += d * d
 	}
 	variance /= float64(len(ret))
-	return math.Sqrt(variance)
-}
-
-// ewmaVol returns the per-bar EWMA volatility (lambda=0.94).
-func ewmaVol(closes []float64) float64 {
-	if len(closes) < 2 {
-		return 0
-	}
-	const lambda = 0.94
-	var variance float64
-	first := true
-	for i := 1; i < len(closes); i++ {
-		if closes[i-1] == 0 {
-			continue
-		}
-		r := (closes[i] - closes[i-1]) / closes[i-1]
-		if first {
-			variance = r * r
-			first = false
-		} else {
-			variance = lambda*variance + (1-lambda)*r*r
-		}
-	}
 	return math.Sqrt(variance)
 }
 

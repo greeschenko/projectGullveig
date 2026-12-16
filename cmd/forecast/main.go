@@ -67,6 +67,13 @@ func main() {
 		dr := forecast.EvaluateDirection(ks, forecast.DirectionConfig{
 			Train: *train, Test: *test, Lookbacks: forecast.ParseLookbacks(*lookbacks), FeeRate: *fee,
 		})
+		vm := forecast.EvaluateVolatility(ks, 200)
+		fmt.Printf("Vol calibration (causal next-bar): n=%d\n", vm.N)
+		fmt.Printf("  abs:   pred=%.3f%% real=%.3f%% MAE=%.3fpp corr=%.3f\n",
+			vm.AbsPredMeanPct, vm.AbsRealMeanPct, vm.AbsMaePct, vm.AbsCorr)
+		fmt.Printf("  range: pred=%.3f%% real=%.3f%% MAE=%.3fpp corr=%.3f\n",
+			vm.RangePredMeanPct, vm.RangeRealMeanPct, vm.RangeMaePct, vm.RangeCorr)
+		fmt.Printf("  uncal EWMA sigma vs abs: corr=%.3f MAE=%.3fpp\n", vm.EwmaSigmaAbsCorr, vm.EwmaSigmaMaePct)
 		fmt.Printf("Directional walk-forward (long/flat momentum+reversion; train=%d test=%d):\n", *train, *test)
 		if len(dr.Folds) == 0 {
 			fmt.Println("  not enough bars for a fold")
