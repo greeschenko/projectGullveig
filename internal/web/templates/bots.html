@@ -1,8 +1,8 @@
 {{define "bots"}}
 {{if .Error}}<div class="error">⚠️ {{.Error}}</div>{{end}}
-<table id="bots-table">
+<table id="bots-table" hx-get="/ui/bots" hx-trigger="every 5s" hx-swap="outerHTML">
   <thead>
-    <tr><th>ID</th><th>Symbol</th><th>Strategy</th><th>Status</th><th>Budget</th><th>Realized</th><th></th></tr>
+    <tr><th>ID</th><th>Symbol</th><th>Strategy</th><th>Status</th><th>Budget</th><th>Realized</th><th>Ticks</th><th>Last error</th><th></th></tr>
   </thead>
   <tbody>
     {{range .Bots}}
@@ -13,10 +13,12 @@
       <td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td>
       <td>{{printf "%.2f" .BudgetQuote}}</td>
       <td>{{printf "%.4f" .Realized}}</td>
+      <td>{{.Ticks}}</td>
+      <td class="{{if .LastError}}error{{end}}">{{.LastError}}</td>
       <td><button class="danger" hx-delete="/ui/bots/{{.ID}}" hx-target="#bots-table" hx-swap="outerHTML">Stop</button></td>
     </tr>
     {{else}}
-    <tr><td colspan="7" class="muted">No bots running.</td></tr>
+    <tr><td colspan="9" class="muted">No bots running.</td></tr>
     {{end}}
   </tbody>
 </table>

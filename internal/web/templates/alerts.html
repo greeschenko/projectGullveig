@@ -1,0 +1,11 @@
+{{define "alerts"}}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gullveig — Alerts</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
+{{template "nav" .}}
+<main><div class="card"><h2>Alerts</h2>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<table><thead><tr><th>Time (UTC)</th><th>Severity</th><th>Type</th><th>Message</th></tr></thead><tbody>
+{{range .Alerts}}<tr><td>{{.Time.Format "01-02 15:04:05"}}</td><td><span class="badge {{.Severity}}">{{.Severity}}</span></td><td>{{.Type}}</td><td>{{.Message}}</td></tr>
+{{else}}<tr><td colspan="4" class="muted">No alerts.</td></tr>{{end}}
+</tbody></table></div></main></body></html>
+{{end}}

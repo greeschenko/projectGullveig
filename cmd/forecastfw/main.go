@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -161,6 +163,11 @@ type runner struct {
 	startTime    time.Time
 	allowInitial bool
 	resume       bool
+
+	daemonURL   string
+	daemonToken string
+	runName     string
+	lastPushErr string
 }
 
 func intervalDuration(s string) (time.Duration, error) {
@@ -381,9 +388,53 @@ func (r *runner) writeSummary(now time.Time) {
 	if err := utils.WriteFileAtomic(filepath.Join(r.outDir, "summary.json"), data, 0644); err != nil {
 		fmt.Fprintln(os.Stderr, "summary write:", err)
 	}
+	r.pushSummary(data)
 	if err := r.saveState(); err != nil {
 		fmt.Fprintln(os.Stderr, "state write:", err)
 	}
+}
+
+// pushSummary publishes the summary JSON to the daemon's forward registry when
+// -daemon-url is configured (best effort, never fails the collector).
+func (r *runner) pushSummary(data []byte) {
+	if r.daemonURL == "" {
+		return
+	}
+	name := r.runName
+	if name == "" {
+		name = r.interval
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	u := strings.TrimRight(r.daemonURL, "/") + "/forward/" + url.PathEscape(name)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(string(data)))
+	if err != nil {
+		r.lastPushErr = err.Error()
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if r.daemonToken != "" {
+		req.Header.Set("Authorization", "Bearer "+r.daemonToken)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if r.lastPushErr != err.Error() {
+			fmt.Fprintln(os.Stderr, "forward push:", err)
+			r.lastPushErr = err.Error()
+		}
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		if r.lastPushErr != msg {
+			fmt.Fprintln(os.Stderr, "forward push:", msg)
+			r.lastPushErr = msg
+		}
+		return
+	}
+	r.lastPushErr = ""
 }
 
 func (r *runner) newsPendingCount() int {
@@ -553,6 +604,9 @@ func main() {
 	feedsFlag := flag.String("feeds", "", "optional comma-separated RSS feeds (name=url)")
 	newsStore := flag.String("news-store", "", "news article store (default <out>/news_articles.json)")
 	statePath := flag.String("state", "", "resume state path (default <out>/state.json)")
+	daemonURL := flag.String("daemon-url", "", "optional daemon base URL to push summary.json to")
+	daemonToken := flag.String("daemon-token", "", "optional bearer token for -daemon-url")
+	runName := flag.String("run-name", "", "forward run name in daemon registry (default interval)")
 	once := flag.Bool("once", false, "fetch/process one cycle and exit (smoke test)")
 	fresh := flag.Bool("fresh", false, "ignore existing state/CSV and start fresh (existing CSV files are truncated)")
 	flag.Parse()
@@ -582,7 +636,7 @@ func main() {
 		feeds:  parseFeedsFlag(*feedsFlag),
 		client: &http.Client{Timeout: 15 * time.Second}, newsClient: &http.Client{Timeout: 15 * time.Second},
 		states: map[string]*seriesState{}, newsLatest: map[string]news.Summary{},
-		allowInitial: *once,
+		allowInitial: *once, daemonURL: *daemonURL, daemonToken: *daemonToken, runName: *runName,
 	}
 	for _, s := range r.symbols {
 		r.states[s] = &seriesState{symbol: s}

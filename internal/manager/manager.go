@@ -537,3 +537,50 @@ func (m *Manager) syncOnce(ctx context.Context) {
 		}
 	}
 }
+
+// RiskStatus is a point-in-time observability snapshot of budgets and limits.
+type RiskStatus struct {
+	Mode           string     `json:"mode,omitempty"`
+	Halted         bool       `json:"halted"`
+	Bots           int        `json:"bots"`
+	TotalQuote     float64    `json:"totalQuote"`
+	TotalBase      float64    `json:"totalBase"`
+	ReservedQuote  float64    `json:"reservedQuote"`
+	ReservedBase   float64    `json:"reservedBase"`
+	AvailableQuote float64    `json:"availableQuote"`
+	AvailableBase  float64    `json:"availableBase"`
+	Portfolio      Portfolio  `json:"portfolio"`
+	Limits         RiskLimits `json:"limits"`
+	PeakNetWorth   float64    `json:"peakNetWorth"`
+	DrawdownPct    float64    `json:"drawdownPct"`
+	TotalBudgetPct float64    `json:"totalBudgetPct"`
+}
+
+// Status returns the manager's current budget, risk and portfolio snapshot.
+func (m *Manager) Status() RiskStatus {
+	recs := m.List()
+	port := m.Portfolio()
+	m.mu.Lock()
+	if port.TotalNetWorth > m.peakNetWorth {
+		m.peakNetWorth = port.TotalNetWorth
+	}
+	st := RiskStatus{
+		Mode: m.mode, Halted: m.halted, Bots: len(recs),
+		TotalQuote: m.totalQuote, TotalBase: m.totalBase,
+		ReservedQuote: m.reservedQuote, ReservedBase: m.reservedBase,
+		AvailableQuote: m.totalQuote - m.reservedQuote,
+		AvailableBase:  m.totalBase - m.reservedBase,
+		Portfolio:      port, Limits: m.limits, PeakNetWorth: m.peakNetWorth,
+	}
+	m.mu.Unlock()
+	if st.TotalQuote > 0 {
+		st.TotalBudgetPct = st.ReservedQuote / st.TotalQuote * 100
+	}
+	if port.TotalNetWorth > 0 && st.PeakNetWorth > 0 {
+		st.DrawdownPct = (st.PeakNetWorth - port.TotalNetWorth) / st.PeakNetWorth * 100
+		if st.DrawdownPct < 0 {
+			st.DrawdownPct = 0
+		}
+	}
+	return st
+}

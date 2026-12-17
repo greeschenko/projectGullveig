@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -21,9 +22,20 @@ type Hub struct {
 func NewHub(bus *events.Bus) *Hub {
 	return &Hub{
 		bus: bus,
-		// Localhost panel: allow any origin. Restrict if exposed remotely.
-		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
-		done:     make(chan struct{}),
+		// Allow same-origin browsers (and non-browser clients without Origin);
+		// reject cross-origin WebSocket upgrades.
+		upgrader: websocket.Upgrader{CheckOrigin: func(r *http.Request) bool {
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				return true
+			}
+			u, err := url.Parse(origin)
+			if err != nil {
+				return false
+			}
+			return u.Host == r.Host
+		}},
+		done: make(chan struct{}),
 	}
 }
 

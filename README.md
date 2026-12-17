@@ -119,9 +119,25 @@ make gullveigd
 ./gullveigd                    # dashboard: http://localhost:18090/ (default -addr :18090)
 ```
 
-Flags: `-addr` (listen address), `-token` (optional bearer token for API/UI/WS),
-`-dry-run` (simulate orders, no exchange calls), `-allow-live` (required for
-`mode: live`). The API is served both at the root and under `/api/`.
+Flags: `-addr` (listen address, default `:18090`), `-token` (optional bearer/cookie
+token for API/UI/WS), `-dry-run` (simulate orders, no exchange calls),
+`-allow-live` (required for `mode: live`), `-alert-webhook`,
+`-alert-telegram-token`, `-alert-telegram-chat` (optional outbound alerts).
+The API is served both at the root and under `/api/`.
+
+Observability surface:
+- `/` dashboard (status cards, halted banner, risk usage, reconcile drift,
+  alerts, bot table auto-refresh, budget chart, reconnecting WS live feed);
+- `/obs/forecast`, `/obs/history`, `/obs/trades`, `/obs/audit`,
+  `/obs/decisions`, `/obs/alerts`, `/obs/logs`;
+- `GET /status` (risk/reconcile/alerts/forward JSON), `GET /metrics`
+  (Prometheus text), `GET /audit`, `GET /trades`, `GET /equity/totals`,
+  `GET /decisions`, `GET /forward`, `POST /forward/{name}` (runner summary).
+- With `-token`, open `/?token=<token>` once: the token is exchanged for an
+  HttpOnly SameSite=Strict cookie and removed from the URL; browser UI/WS then
+  authenticate via cookie, API clients use `Authorization: Bearer <token>`.
+- `forecastfw -daemon-url http://localhost:18090 -run-name 15m` can push its
+  `summary.json` for live monitoring on `/obs/forecast` (stale runs alert).
 
 In `mode: live` the daemon boots **halted** (no trading, no auto-restore); an
 operator must `POST /resume` (or use the Settings/Resume control) to confirm
@@ -137,8 +153,10 @@ make mcp
 
 Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
 `get_budget`, `emergency_stop`, `report_decision`, `list_symbols`,
-`get_market_stats`, `get_klines`, `backtest_grid`, `update_bot_params`,
-`get_portfolio`, `get_risk_limits`, `set_risk_limits`, `suggest_grid`.
+`get_market_stats`, `get_market_forecast`, `get_news_sentiment`, `get_klines`,
+`backtest_grid`, `update_bot_params`, `get_portfolio`, `get_status`,
+`get_reconcile`, `get_audit`, `get_trades`, `get_equity`, `get_decisions`,
+`get_risk_limits`, `set_risk_limits`, `suggest_grid`.
 
 Register it in your OpenCode MCP configuration (schema varies by version):
 

@@ -1,0 +1,9 @@
+{{define "logs"}}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gullveig — Logs</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
+{{template "nav" .}}
+<main><div class="card"><h2>Daemon log (tail)</h2>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<pre class="log">{{range .Lines}}{{.}}
+{{end}}</pre></div></main></body></html>
+{{end}}

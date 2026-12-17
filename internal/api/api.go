@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"greeschenko/projectGullveig/internal/backtest"
@@ -15,6 +18,7 @@ import (
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/news"
+	"greeschenko/projectGullveig/internal/observability"
 )
 
 var errNoKlines = errors.New("klines source not configured")
@@ -43,6 +47,16 @@ type ReconcileFunc func(ctx context.Context) (Reconcile, error)
 // NewsFunc returns an aggregated news sentiment summary.
 type NewsFunc func(ctx context.Context, symbol string, windowHours int) (news.Summary, error)
 
+// AuditFunc, TradesFunc, EquityTotalsFunc and DecisionsFunc expose persisted
+// operational history.
+type (
+	AuditFunc        func(limit int) (any, error)
+	TradesFunc       func(botID string, limit int) (any, error)
+	EquityTotalsFunc func(limit int) (any, error)
+	DecisionsFunc    func(limit int) (any, error)
+	DecisionSaver    func(summary, rationale, action string) error
+)
+
 // Server exposes the control plane over HTTP.
 type Server struct {
 	mgr     *manager.Manager
@@ -55,6 +69,13 @@ type Server struct {
 	settingsSaver func(manager.RiskLimits) error
 	reconcile     ReconcileFunc
 	news          NewsFunc
+	tracker       *observability.Tracker
+	forward       *observability.ForwardRegistry
+	audit         AuditFunc
+	trades        TradesFunc
+	equityTotals  EquityTotalsFunc
+	decisions     DecisionsFunc
+	decisionSaver DecisionSaver
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -81,6 +102,27 @@ func (s *Server) SetReconcile(f ReconcileFunc) { s.reconcile = f }
 
 // SetNews attaches a news sentiment source.
 func (s *Server) SetNews(f NewsFunc) { s.news = f }
+
+// SetTracker attaches the live observability tracker.
+func (s *Server) SetTracker(t *observability.Tracker) { s.tracker = t }
+
+// SetForwardRegistry attaches the forward-run summary registry.
+func (s *Server) SetForwardRegistry(r *observability.ForwardRegistry) { s.forward = r }
+
+// SetAudit attaches an audit-log source.
+func (s *Server) SetAudit(f AuditFunc) { s.audit = f }
+
+// SetTrades attaches a trades source.
+func (s *Server) SetTrades(f TradesFunc) { s.trades = f }
+
+// SetEquityTotals attaches an aggregated equity-history source.
+func (s *Server) SetEquityTotals(f EquityTotalsFunc) { s.equityTotals = f }
+
+// SetDecisions attaches an agent-decisions source.
+func (s *Server) SetDecisions(f DecisionsFunc) { s.decisions = f }
+
+// SetDecisionSaver attaches a persistence hook for agent decisions.
+func (s *Server) SetDecisionSaver(f DecisionSaver) { s.decisionSaver = f }
 
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
@@ -127,6 +169,15 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /settings/risk", s.handlePutRisk)
 	mux.HandleFunc("GET /bots/{id}/equity", s.handleBotEquity)
 	mux.HandleFunc("GET /reconcile", s.handleReconcile)
+	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	mux.HandleFunc("GET /audit", s.handleAudit)
+	mux.HandleFunc("GET /trades", s.handleTrades)
+	mux.HandleFunc("GET /equity/totals", s.handleEquityTotals)
+	mux.HandleFunc("GET /decisions", s.handleDecisions)
+	mux.HandleFunc("GET /forward", s.handleForwardList)
+	mux.HandleFunc("POST /forward/{name}", s.handleForwardPut)
+	mux.HandleFunc("GET /forward/{name}", s.handleForwardGet)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -267,6 +318,12 @@ func (s *Server) handleAgentDecision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "summary is required")
 		return
 	}
+	if s.decisionSaver != nil {
+		if err := s.decisionSaver(d.Summary, d.Rationale, d.Action); err != nil {
+			writeError(w, http.StatusInternalServerError, "persist decision: "+err.Error())
+			return
+		}
+	}
 	s.publish("agent.action", map[string]any{
 		"summary":   d.Summary,
 		"rationale": d.Rationale,
@@ -318,6 +375,12 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if s.tracker != nil {
+		s.tracker.RecordReconcile(observability.ReconcileStatus{
+			CheckedAt: time.Now().UTC(), QuoteExpected: data.QuoteExpected, QuoteActual: data.QuoteActual,
+			BaseExpected: data.BaseExpected, BaseActual: data.BaseActual,
+		})
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -555,6 +618,195 @@ func toView(rec manager.Record) botView {
 		Ticks:       st.Ticks,
 		LastError:   st.LastError,
 	}
+}
+
+type statusResponse struct {
+	Time      time.Time                     `json:"time"`
+	Risk      manager.RiskStatus            `json:"risk"`
+	Reconcile observability.ReconcileStatus `json:"reconcile"`
+	Alerts    []observability.Alert         `json:"alerts"`
+	Forward   []observability.ForwardRun    `json:"forward,omitempty"`
+}
+
+func (s *Server) buildStatus() statusResponse {
+	resp := statusResponse{
+		Time: time.Now().UTC(), Risk: s.mgr.Status(),
+		Alerts: []observability.Alert{},
+	}
+	if s.tracker != nil {
+		resp.Reconcile = s.tracker.Reconcile()
+		resp.Alerts = s.tracker.Alerts(20)
+	}
+	if s.forward != nil {
+		resp.Forward = s.forward.All()
+	}
+	return resp
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildStatus())
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	st := s.mgr.Status()
+	rec := observability.ReconcileStatus{}
+	alerts := 0
+	if s.tracker != nil {
+		rec = s.tracker.Reconcile()
+		alerts = len(s.tracker.Alerts(0))
+	}
+	var b strings.Builder
+	writeMetric := func(name, typ, help string, values ...string) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, typ)
+		for _, v := range values {
+			b.WriteString(v + "\n")
+		}
+	}
+	bf := func(v bool) string {
+		if v {
+			return "1"
+		}
+		return "0"
+	}
+	writeMetric("gullveig_up", "gauge", "Daemon is serving metrics.", "gullveig_up 1")
+	writeMetric("gullveig_halted", "gauge", "Kill switch engaged.", "gullveig_halted "+bf(st.Halted))
+	writeMetric("gullveig_bots", "gauge", "Active bots.", fmt.Sprintf("gullveig_bots %d", st.Bots))
+	writeMetric("gullveig_net_worth", "gauge", "Portfolio net worth.", fmt.Sprintf("gullveig_net_worth %.6f", st.Portfolio.TotalNetWorth))
+	writeMetric("gullveig_realized", "gauge", "Portfolio realized PnL.", fmt.Sprintf("gullveig_realized %.6f", st.Portfolio.Realized))
+	writeMetric("gullveig_unrealized", "gauge", "Portfolio unrealized PnL.", fmt.Sprintf("gullveig_unrealized %.6f", st.Portfolio.Unrealized))
+	writeMetric("gullveig_reserved_quote", "gauge", "Reserved quote budget.", fmt.Sprintf("gullveig_reserved_quote %.6f", st.ReservedQuote))
+	writeMetric("gullveig_available_quote", "gauge", "Available quote budget.", fmt.Sprintf("gullveig_available_quote %.6f", st.AvailableQuote))
+	writeMetric("gullveig_drawdown_pct", "gauge", "Current drawdown percent.", fmt.Sprintf("gullveig_drawdown_pct %.6f", st.DrawdownPct))
+	writeMetric("gullveig_budget_usage_pct", "gauge", "Reserved quote as percent of total quote.", fmt.Sprintf("gullveig_budget_usage_pct %.6f", st.TotalBudgetPct))
+	writeMetric("gullveig_risk_limit_max_bots", "gauge", "Configured maxBots limit.", fmt.Sprintf("gullveig_risk_limit_max_bots %d", st.Limits.MaxBots))
+	writeMetric("gullveig_risk_limit_max_drawdown_pct", "gauge", "Configured auto-stop drawdown limit.", fmt.Sprintf("gullveig_risk_limit_max_drawdown_pct %.6f", st.Limits.GlobalMaxDrawdownPct))
+	writeMetric("gullveig_reconcile_ok", "gauge", "Latest reconcile status (1=ok).", "gullveig_reconcile_ok "+bf(rec.OK))
+	writeMetric("gullveig_reconcile_quote_drift", "gauge", "Latest quote drift actual-expected.", fmt.Sprintf("gullveig_reconcile_quote_drift %.6f", rec.QuoteDrift))
+	writeMetric("gullveig_reconcile_base_drift", "gauge", "Latest base drift actual-expected.", fmt.Sprintf("gullveig_reconcile_base_drift %.8f", rec.BaseDrift))
+	ts := 0.0
+	if !rec.CheckedAt.IsZero() {
+		ts = float64(rec.CheckedAt.Unix())
+	}
+	writeMetric("gullveig_reconcile_checked_timestamp_seconds", "gauge", "Unix time of latest reconcile.", fmt.Sprintf("gullveig_reconcile_checked_timestamp_seconds %.0f", ts))
+	writeMetric("gullveig_alerts_recent", "gauge", "Number of retained recent alerts.", fmt.Sprintf("gullveig_alerts_recent %d", alerts))
+	if s.forward != nil {
+		var lines []string
+		for _, run := range s.forward.All() {
+			stale := 0
+			if run.Stale {
+				stale = 1
+			}
+			label := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(run.Name)
+			lines = append(lines, fmt.Sprintf(`gullveig_forward_run_stale{name="%s"} %d`, label, stale))
+		}
+		writeMetric("gullveig_forward_run_stale", "gauge", "Forward runner summary is stale (1) or fresh (0).", lines...)
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = io.WriteString(w, b.String())
+}
+
+func clampLimit(r *http.Request, def, max int) int {
+	n := queryInt(r, "limit", def)
+	if n <= 0 {
+		n = def
+	}
+	if n > max {
+		n = max
+	}
+	return n
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	if s.audit == nil {
+		writeError(w, http.StatusNotImplemented, "audit source not configured")
+		return
+	}
+	data, err := s.audit(clampLimit(r, 100, 1000))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audit": data})
+}
+
+func (s *Server) handleTrades(w http.ResponseWriter, r *http.Request) {
+	if s.trades == nil {
+		writeError(w, http.StatusNotImplemented, "trades source not configured")
+		return
+	}
+	data, err := s.trades(r.URL.Query().Get("bot"), clampLimit(r, 100, 1000))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"trades": data})
+}
+
+func (s *Server) handleEquityTotals(w http.ResponseWriter, r *http.Request) {
+	if s.equityTotals == nil {
+		writeError(w, http.StatusNotImplemented, "equity totals source not configured")
+		return
+	}
+	data, err := s.equityTotals(clampLimit(r, 500, 5000))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"equity": data})
+}
+
+func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
+	if s.decisions == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"decisions": []any{}})
+		return
+	}
+	data, err := s.decisions(clampLimit(r, 100, 1000))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"decisions": data})
+}
+
+func (s *Server) handleForwardList(w http.ResponseWriter, _ *http.Request) {
+	if s.forward == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"runs": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": s.forward.All()})
+}
+
+func (s *Server) handleForwardGet(w http.ResponseWriter, r *http.Request) {
+	if s.forward == nil {
+		writeError(w, http.StatusNotImplemented, "forward registry not configured")
+		return
+	}
+	run, ok := s.forward.Get(r.PathValue("name"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "forward run not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleForwardPut(w http.ResponseWriter, r *http.Request) {
+	if s.forward == nil {
+		writeError(w, http.StatusNotImplemented, "forward registry not configured")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read body: "+err.Error())
+		return
+	}
+	name := r.PathValue("name")
+	run, err := s.forward.Put(name, body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.publish("forward.updated", map[string]any{"name": name, "updatedAt": run.UpdatedAt})
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "receivedAt": run.ReceivedAt})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

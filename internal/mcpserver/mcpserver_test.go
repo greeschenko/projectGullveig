@@ -63,6 +63,13 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 	srv.SetNews(func(_ context.Context, symbol string, hours int) (news.Summary, error) {
 		return news.Summary{Symbol: symbol, WindowHours: hours, Score: 0.3, MarketScore: 0.05, Label: news.LabelBullish, Articles: 5, Relevant: 2}, nil
 	})
+	srv.SetReconcile(func(context.Context) (api.Reconcile, error) {
+		return api.Reconcile{QuoteExpected: 100, QuoteActual: 100, BaseExpected: 1, BaseActual: 1}, nil
+	})
+	srv.SetAudit(func(int) (any, error) { return []map[string]any{{"action": "bot.started"}}, nil })
+	srv.SetTrades(func(string, int) (any, error) { return []map[string]any{{"symbol": "ETHUSDT"}}, nil })
+	srv.SetEquityTotals(func(int) (any, error) { return []map[string]any{{"NetWorth": 100.0}}, nil })
+	srv.SetDecisions(func(int) (any, error) { return []map[string]any{{"summary": "start grid"}}, nil })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return mcpbridge.New(ts.URL)
@@ -104,6 +111,7 @@ func TestMCPToolsListed(t *testing.T) {
 		"get_klines", "backtest_grid", "update_bot_params", "get_portfolio",
 		"get_risk_limits", "set_risk_limits", "suggest_grid",
 		"get_market_forecast", "get_news_sentiment",
+		"get_status", "get_reconcile", "get_audit", "get_trades", "get_equity", "get_decisions",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -180,6 +188,28 @@ func TestMCPToolCalls(t *testing.T) {
 	}
 	if txt := contentText(r.Content); !strings.Contains(txt, "ETHUSDT") || !strings.Contains(txt, "bullish") {
 		t.Fatalf("news content unexpected: %s", txt)
+	}
+
+	// observability tools
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"get_status", nil, "risk"},
+		{"get_reconcile", nil, "quoteExpected"},
+		{"get_audit", map[string]any{"limit": 5}, "bot.started"},
+		{"get_trades", map[string]any{"limit": 5}, "ETHUSDT"},
+		{"get_equity", map[string]any{"limit": 5}, "NetWorth"},
+		{"get_decisions", map[string]any{"limit": 5}, "start grid"},
+	} {
+		r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: tc.name, Arguments: tc.args}})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if txt := contentText(r.Content); !strings.Contains(txt, tc.want) {
+			t.Fatalf("%s content missing %q: %s", tc.name, tc.want, txt)
+		}
 	}
 }
 

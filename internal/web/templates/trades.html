@@ -1,0 +1,12 @@
+{{define "trades"}}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gullveig — Trades</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
+{{template "nav" .}}
+<main><div class="card"><h2>Trades {{if .Bot}}— {{.Bot}}{{end}}</h2>
+<form method="get" action="/obs/trades" class="inline"><input name="bot" value="{{.Bot}}" placeholder="bot id filter"><button type="submit">Filter</button></form>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<table><thead><tr><th>Time (UTC)</th><th>Bot</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Fee</th><th>Order</th></tr></thead><tbody>
+{{range .Trades}}<tr><td>{{.TS.Format "01-02 15:04:05"}}</td><td>{{.BotID}}</td><td>{{.Symbol}}</td><td>{{.Side}}</td><td>{{printf "%.6f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td><td>{{printf "%.6f" .Fee}}</td><td>{{.OrderID}}</td></tr>
+{{else}}<tr><td colspan="8" class="muted">No trades recorded.</td></tr>{{end}}
+</tbody></table></div></main></body></html>
+{{end}}

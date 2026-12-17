@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"time"
 
 	"greeschenko/projectGullveig/internal/api"
 	"greeschenko/projectGullveig/internal/backtest"
@@ -12,8 +13,12 @@ import (
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/exec"
+	"greeschenko/projectGullveig/internal/forecast"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/news"
+	"greeschenko/projectGullveig/internal/observability"
+	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/web"
 )
@@ -22,6 +27,7 @@ import (
 // the Playwright end-to-end tests.
 func main() {
 	addr := flag.String("addr", ":18080", "listen address")
+	token := flag.String("token", "", "optional bearer/cookie token (for e2e auth tests)")
 	flag.Parse()
 
 	mock := exchange.NewMockClient()
@@ -45,13 +51,70 @@ func main() {
 	)
 
 	bus := events.NewBus(100)
+	tracker := observability.NewTracker()
+	tracker.RecordReconcile(observability.ReconcileStatus{
+		CheckedAt: time.Now().UTC(), QuoteExpected: 100000, QuoteActual: 100001.5,
+		BaseExpected: 100, BaseActual: 100,
+	})
+	tracker.Raise(observability.Alert{
+		Severity: observability.SeverityWarning, Type: "reconcile_drift", Message: "quote drift detected (demo)",
+	})
+	forwardReg := observability.NewForwardRegistry()
+	_, _ = forwardReg.Put("15m", []byte(`{"updatedAt":"2026-12-17T10:00:00Z","forecast":{"overall":{"n":10,"directionHitRate":50}},"news":{"overall":{"n":5}}}`))
+
+	now := time.Now().UTC()
+	auditRows := []store.AuditRecord{
+		{ID: 1, Actor: "system", Action: "bot.started", Detail: "bot-1", TS: now},
+	}
+	tradeRows := []store.TradeRecord{
+		{ID: 1, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 1990, Qty: 0.01, Fee: 0.0199, OrderID: "sim-1", TS: now},
+	}
+	decisionRows := []store.DecisionRecord{
+		{ID: 1, TS: now, Action: "start_bot", Summary: "Start grid", Rationale: "forecast=range; news=neutral"},
+	}
+	equityRows := []store.EquityTotal{
+		{Bucket: now.Add(-2 * time.Minute).Format("2006-01-02T15:04"), TS: now.Add(-2 * time.Minute), NetWorth: 100000},
+		{Bucket: now.Add(-time.Minute).Format("2006-01-02T15:04"), TS: now.Add(-time.Minute), NetWorth: 100010},
+	}
+
 	apiSrv := api.New(mgr, exec.SymbolPrice(mock))
 	apiSrv.SetBus(bus)
 	apiSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
 	apiSrv.SetKlines(mock.GetKlines)
+	apiSrv.SetTracker(tracker)
+	apiSrv.SetForwardRegistry(forwardReg)
+	apiSrv.SetAudit(func(limit int) (any, error) { return auditRows, nil })
+	apiSrv.SetTrades(func(string, int) (any, error) { return tradeRows, nil })
+	apiSrv.SetEquityTotals(func(int) (any, error) { return equityRows, nil })
+	apiSrv.SetDecisions(func(int) (any, error) { return decisionRows, nil })
+	apiSrv.SetReconcile(func(context.Context) (api.Reconcile, error) {
+		return api.Reconcile{QuoteExpected: 100000, QuoteActual: 100000, BaseExpected: 100, BaseActual: 100}, nil
+	})
 
 	webSrv := web.New(mgr, bus)
 	webSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
+	webSrv.SetReconcileStatus(tracker.Reconcile)
+	webSrv.SetAlerts(tracker.Alerts)
+	webSrv.SetForward(forwardReg.All)
+	webSrv.SetAudit(func(int) ([]store.AuditRecord, error) { return auditRows, nil })
+	webSrv.SetTrades(func(string, int) ([]store.TradeRecord, error) { return tradeRows, nil })
+	webSrv.SetDecisions(func(int) ([]store.DecisionRecord, error) { return decisionRows, nil })
+	webSrv.SetEquityTotals(func(int) ([]store.EquityTotal, error) { return equityRows, nil })
+	webSrv.SetLogs(func(int) ([]string, error) { return []string{"INFO webdemo started", "INFO mock exchange ready"}, nil })
+	webSrv.SetForecast(func(_ context.Context, symbol, _ string) (forecast.Forecast, error) {
+		return forecast.Forecast{
+			Symbol: symbol, LastPrice: 2000, Regime: forecast.RegimeRange, GridViable: true,
+			Direction: forecast.DirectionFlat, VolForecastPct: 0.4, AbsVolForecastPct: 0.3,
+			RangeForecastPct: 0.7, SuggestedPriceRange: 80, Reason: "demo forecast",
+		}, nil
+	})
+	webSrv.SetNews(func(_ context.Context, symbol string, hours int) (news.Summary, error) {
+		return news.Summary{
+			Symbol: symbol, WindowHours: hours, Score: 0.1, MarketScore: 0, Label: news.LabelNeutral,
+			Articles: 3, Relevant: 1, Bullish: 0, Bearish: 0, Neutral: 1,
+			Headlines: []news.Headline{{Source: "Demo", Title: "Demo headline", Sentiment: 0, SentimentLabel: news.LabelNeutral, PublishedAt: time.Now().UTC()}},
+		}, nil
+	})
 	webSrv.SetStats(func(ctx context.Context, symbol string) (market.Stats, error) {
 		ks, err := mock.GetKlines(ctx, symbol, "1h", 200)
 		if err != nil {
@@ -80,10 +143,11 @@ func main() {
 
 	root := http.NewServeMux()
 	apiSrv.Register(root)
+	apiSrv.Mount(root, "/api")
 	webSrv.Register(root)
 
 	fmt.Printf("webdemo listening on %s\n", *addr)
-	if err := http.ListenAndServe(*addr, root); err != nil {
+	if err := http.ListenAndServe(*addr, api.RequireToken(root, *token)); err != nil {
 		fmt.Printf("webdemo error: %v\n", err)
 	}
 }

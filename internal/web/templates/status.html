@@ -1,0 +1,42 @@
+{{define "status"}}
+<div class="status-panel">
+  {{if .Risk.Halted}}<div class="banner danger">⛔ TRADING HALTED — kill switch engaged. Use Resume to re-enable new bots.</div>{{end}}
+  <div class="cards">
+    <div class="card mini">
+      <h2>Health</h2>
+      <div class="ok">● Daemon OK</div>
+      <div class="muted">Bots: {{.Risk.Bots}}{{if gt .Risk.Limits.MaxBots 0}} / {{.Risk.Limits.MaxBots}}{{end}}</div>
+      <div class="muted">Mode: {{if .Risk.Mode}}{{.Risk.Mode}}{{else}}n/a{{end}}</div>
+    </div>
+    <div class="card mini">
+      <h2>Portfolio</h2>
+      <div>Net worth: <b>{{printf "%.2f" .Risk.Portfolio.TotalNetWorth}}</b></div>
+      <div>Realized: {{printf "%.4f" .Risk.Portfolio.Realized}}</div>
+      <div>Unrealized: {{printf "%.4f" .Risk.Portfolio.Unrealized}}</div>
+    </div>
+    <div class="card mini">
+      <h2>Risk usage</h2>
+      <div>Budget: {{printf "%.2f" .Risk.ReservedQuote}} / {{printf "%.2f" .Risk.TotalQuote}} ({{printf "%.1f" .Risk.TotalBudgetPct}}%)</div>
+      <div>Available quote: {{printf "%.2f" .Risk.AvailableQuote}}</div>
+      <div>Drawdown: {{printf "%.2f" .Risk.DrawdownPct}}%{{if gt .Risk.Limits.GlobalMaxDrawdownPct 0.0}} / limit {{printf "%.2f" .Risk.Limits.GlobalMaxDrawdownPct}}%{{end}}</div>
+    </div>
+    <div class="card mini">
+      <h2>Reconcile</h2>
+      {{if .HasReconcile}}
+        {{if .Reconcile.Error}}<div class="badge crit">ERROR</div> <span class="muted">{{.Reconcile.Error}}</span>
+        {{else if .Reconcile.OK}}<div class="badge ok">OK</div>
+        {{else}}<div class="badge crit">DRIFT WARN</div>{{end}}
+        <div>quoteDrift: <b>{{printf "%+.4f" .Reconcile.QuoteDrift}}</b></div>
+        <div>baseDrift: <b>{{printf "%+.6f" .Reconcile.BaseDrift}}</b></div>
+        <div class="muted">checked {{.Reconcile.CheckedAt.Format "15:04:05"}} UTC</div>
+      {{else}}<div class="muted">No reconcile data yet.</div>{{end}}
+    </div>
+  </div>
+  {{if .Alerts}}
+  <div class="card">
+    <h2>Recent alerts</h2>
+    <ul class="alerts">{{range .Alerts}}<li class="{{.Severity}}"><span class="badge {{.Severity}}">{{.Severity}}</span> {{.Time.Format "15:04:05"}} <b>{{.Type}}</b> — {{.Message}}</li>{{end}}</ul>
+  </div>
+  {{end}}
+</div>
+{{end}}

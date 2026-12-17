@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gullveig — {{.ID}}</title>
   <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/htmx.min.js"></script>
   <link rel="stylesheet" href="/assets/uplot.min.css">
   <script src="/assets/uplot.min.js"></script>
 </head>
@@ -23,6 +24,8 @@
       <tr><th>Net worth</th><td>{{printf "%.2f" .NetWorth}}</td></tr>
       <tr><th>Realized</th><td>{{printf "%.4f" .Realized}}</td></tr>
       <tr><th>Unrealized</th><td>{{printf "%.4f" .Unrealized}}</td></tr>
+      <tr><th>Ticks</th><td>{{.Ticks}}</td></tr>
+      <tr><th>Last error</th><td>{{if .LastError}}<span class="stopped">{{.LastError}}</span>{{else}}<span class="muted">none</span>{{end}}</td></tr>
     </table>
   </div>
   <div class="card">
@@ -33,8 +36,7 @@
 <script>
 (function () {
   const botID = {{printf "%q" .ID}};
-  const token = new URLSearchParams(location.search).get('token') || '';
-  const url = '/bots/' + encodeURIComponent(botID) + '/equity?limit=500' + (token ? '&token=' + encodeURIComponent(token) : '');
+  const url = '/bots/' + encodeURIComponent(botID) + '/equity?limit=500';
   const el = document.getElementById('chart');
   fetch(url).then(r => r.json()).then(d => {
     const rows = d.equity || [];

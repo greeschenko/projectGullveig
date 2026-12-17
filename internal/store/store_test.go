@@ -175,3 +175,32 @@ func TestSettings(t *testing.T) {
 		t.Fatalf("GetSetting = %q,%v,%v", v, ok, err)
 	}
 }
+
+func TestDecisionsAndEquityTotals(t *testing.T) {
+	s := newStore(t)
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	if err := s.SaveDecision("start grid", "low vol", "start_bot", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveDecision("stop grid", "trend", "stop_bot", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := s.ListDecisions(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds) != 2 || ds[0].Action != "stop_bot" || ds[1].Summary != "start grid" {
+		t.Fatalf("decisions = %+v", ds)
+	}
+	// Two bots saved in the same minute should aggregate into one bucket.
+	_ = s.SaveEquity(EquityRecord{BotID: "bot-1", TS: t0, NetWorth: 100, Realized: 1, Unrealized: 2})
+	_ = s.SaveEquity(EquityRecord{BotID: "bot-2", TS: t0.Add(2 * time.Second), NetWorth: 50, Realized: 0, Unrealized: 1})
+	_ = s.SaveEquity(EquityRecord{BotID: "bot-1", TS: t0.Add(time.Minute), NetWorth: 120, Realized: 2, Unrealized: 3})
+	ts, err := s.ListEquityTotals(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 2 || ts[0].NetWorth != 150 || ts[1].NetWorth != 120 {
+		t.Fatalf("totals = %+v", ts)
+	}
+}

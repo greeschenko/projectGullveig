@@ -3,7 +3,15 @@
   <h1>⚙️ Gullveig</h1>
   <a href="/">Dashboard</a>
   <a href="/markets">Markets</a>
+  <a href="/obs/forecast">Forecast</a>
+  <a href="/obs/history">History</a>
+  <a href="/obs/trades">Trades</a>
+  <a href="/obs/audit">Audit</a>
+  <a href="/obs/decisions">Decisions</a>
+  <a href="/obs/alerts">Alerts</a>
+  <a href="/obs/logs">Logs</a>
   <a href="/backtest">Backtest</a>
   <a href="/settings">Settings</a>
 </header>
+<div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 5s" hx-swap="innerHTML">Loading status…</div>
 {{end}}

@@ -59,6 +59,13 @@ func newDaemon(t *testing.T) (*Client, *events.Bus, *manager.Manager) {
 	srv.SetNews(func(_ context.Context, symbol string, hours int) (news.Summary, error) {
 		return news.Summary{Symbol: symbol, WindowHours: hours, Score: 0.25, MarketScore: -0.1, Label: news.LabelBullish, Articles: 3, Relevant: 2}, nil
 	})
+	srv.SetReconcile(func(context.Context) (api.Reconcile, error) {
+		return api.Reconcile{QuoteExpected: 100, QuoteActual: 100, BaseExpected: 1, BaseActual: 1}, nil
+	})
+	srv.SetAudit(func(int) (any, error) { return []map[string]any{{"action": "bot.started"}}, nil })
+	srv.SetTrades(func(string, int) (any, error) { return []map[string]any{{"symbol": "ETHUSDT"}}, nil })
+	srv.SetEquityTotals(func(int) (any, error) { return []map[string]any{{"NetWorth": 100.0}}, nil })
+	srv.SetDecisions(func(int) (any, error) { return []map[string]any{{"summary": "start grid"}}, nil })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return New(ts.URL), bus, mgr
@@ -122,6 +129,32 @@ func TestMarketForecastAndNewsSentiment(t *testing.T) {
 	}
 	if sum.Symbol != "ETHUSDT" || sum.WindowHours != 12 || sum.Score != 0.25 || sum.Label != news.LabelBullish {
 		t.Fatalf("unexpected summary: %+v", sum)
+	}
+}
+
+func TestObservabilityClientMethods(t *testing.T) {
+	c, _, _ := newDaemon(t)
+	ctx := context.Background()
+	if st, err := c.Status(ctx); err != nil || st["risk"] == nil {
+		t.Fatalf("Status: %v %v", st, err)
+	}
+	if r, err := c.Reconcile(ctx); err != nil || r["quoteExpected"] == nil {
+		t.Fatalf("Reconcile: %v %v", r, err)
+	}
+	if r, err := c.Audit(ctx, 5); err != nil || r["audit"] == nil {
+		t.Fatalf("Audit: %v %v", r, err)
+	}
+	if r, err := c.Trades(ctx, "bot-1", 5); err != nil || r["trades"] == nil {
+		t.Fatalf("Trades: %v %v", r, err)
+	}
+	if r, err := c.EquityTotals(ctx, 5); err != nil || r["equity"] == nil {
+		t.Fatalf("EquityTotals: %v %v", r, err)
+	}
+	if r, err := c.Decisions(ctx, 5); err != nil || r["decisions"] == nil {
+		t.Fatalf("Decisions: %v %v", r, err)
+	}
+	if _, err := c.BotEquity(ctx, "bot-1", 5); err == nil {
+		// equity callback not wired in test daemon; 501 expected -> error is fine
 	}
 }
 

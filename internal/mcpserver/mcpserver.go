@@ -195,6 +195,81 @@ func New(client *mcpbridge.Client) *server.MCPServer {
 		return jsonResult(sum)
 	})
 
+	s.AddTool(mcp.NewTool("get_status",
+		mcp.WithDescription("Get observability status: budgets, risk usage/drawdown, halted state, reconcile drift, recent alerts."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := client.Status(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(st)
+	})
+
+	s.AddTool(mcp.NewTool("get_reconcile",
+		mcp.WithDescription("Get latest expected-vs-actual account balances and drift."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		r, err := client.Reconcile(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(r)
+	})
+
+	s.AddTool(mcp.NewTool("get_audit",
+		mcp.WithDescription("Get recent audit log entries."),
+		mcp.WithNumber("limit", mcp.Description("Max entries (default 50)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		r, err := client.Audit(ctx, req.GetInt("limit", 50))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(r)
+	})
+
+	s.AddTool(mcp.NewTool("get_trades",
+		mcp.WithDescription("Get recent filled trades, optionally filtered by bot id."),
+		mcp.WithString("bot", mcp.Description("Bot id (optional)")),
+		mcp.WithNumber("limit", mcp.Description("Max entries (default 50)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		r, err := client.Trades(ctx, req.GetString("bot", ""), req.GetInt("limit", 50))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(r)
+	})
+
+	s.AddTool(mcp.NewTool("get_equity",
+		mcp.WithDescription("Get equity history: aggregate totals, or a single bot when bot is set."),
+		mcp.WithString("bot", mcp.Description("Bot id (optional; omit for account totals)")),
+		mcp.WithNumber("limit", mcp.Description("Max points (default 100)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		bot := req.GetString("bot", "")
+		var (
+			r   map[string]any
+			err error
+		)
+		if bot != "" {
+			r, err = client.BotEquity(ctx, bot, req.GetInt("limit", 100))
+		} else {
+			r, err = client.EquityTotals(ctx, req.GetInt("limit", 100))
+		}
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(r)
+	})
+
+	s.AddTool(mcp.NewTool("get_decisions",
+		mcp.WithDescription("Get recent agent decisions with rationale."),
+		mcp.WithNumber("limit", mcp.Description("Max entries (default 50)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		r, err := client.Decisions(ctx, req.GetInt("limit", 50))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(r)
+	})
+
 	s.AddTool(mcp.NewTool("get_klines",
 		mcp.WithDescription("Fetch recent candles (OHLCV) for a symbol."),
 		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair")),

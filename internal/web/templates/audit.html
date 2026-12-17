@@ -1,0 +1,11 @@
+{{define "audit"}}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gullveig — Audit</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
+{{template "nav" .}}
+<main><div class="card"><h2>Audit log</h2>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<table><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>
+{{range .Records}}<tr><td>{{.TS.Format "2006-01-02 15:04:05"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Detail}}</td></tr>
+{{else}}<tr><td colspan="4" class="muted">No audit records.</td></tr>{{end}}
+</tbody></table></div></main></body></html>
+{{end}}

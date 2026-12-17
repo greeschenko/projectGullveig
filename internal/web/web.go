@@ -32,6 +32,17 @@ type Server struct {
 	backtestFn    BacktestFunc
 	settingsSaver func(manager.RiskLimits) error
 	symbols       []string
+
+	audit           AuditFunc
+	trades          TradesFunc
+	decisions       DecisionsFunc
+	equityTotals    EquityTotalsFunc
+	logs            LogFunc
+	forecastFn      ForecastFunc
+	newsFn          NewsFunc
+	reconcileStatus ReconcileStatusFunc
+	alerts          AlertsFunc
+	forward         ForwardFunc
 }
 
 // EquityFunc returns a bot's equity history.
@@ -98,6 +109,14 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings", s.handleSettings)
 	mux.HandleFunc("POST /ui/settings", s.handleUISettings)
 	mux.HandleFunc("GET /ui/bots/{id}", s.handleBotDetail)
+	mux.HandleFunc("GET /ui/status", s.handleUIStatus)
+	mux.HandleFunc("GET /obs/audit", s.handleAuditPage)
+	mux.HandleFunc("GET /obs/trades", s.handleTradesPage)
+	mux.HandleFunc("GET /obs/decisions", s.handleDecisionsPage)
+	mux.HandleFunc("GET /obs/history", s.handleHistoryPage)
+	mux.HandleFunc("GET /obs/forecast", s.handleForecastPage)
+	mux.HandleFunc("GET /obs/logs", s.handleLogsPage)
+	mux.HandleFunc("GET /obs/alerts", s.handleAlertsPage)
 }
 
 type botRow struct {
@@ -108,6 +127,8 @@ type botRow struct {
 	BudgetQuote float64
 	BudgetBase  float64
 	Realized    float64
+	Ticks       int64
+	LastError   string
 }
 
 type dashboardData struct {
@@ -133,6 +154,8 @@ func (s *Server) buildData(errMsg string) dashboardData {
 			BudgetQuote: r.BudgetQuote,
 			BudgetBase:  r.BudgetBase,
 			Realized:    r.Ledger.Realized(),
+			Ticks:       st.Ticks,
+			LastError:   st.LastError,
 		})
 	}
 	p := s.mgr.Portfolio()
@@ -384,6 +407,8 @@ type botDetailData struct {
 	BudgetQuote, BudgetBase float64
 	NetWorth, Realized      float64
 	Unrealized              float64
+	Ticks                   int64
+	LastError               string
 }
 
 func (s *Server) handleBotDetail(w http.ResponseWriter, r *http.Request) {
@@ -398,5 +423,6 @@ func (s *Server) handleBotDetail(w http.ResponseWriter, r *http.Request) {
 		ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, Running: st.Running,
 		BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
 		NetWorth: snap.NetWorth, Realized: snap.Realized, Unrealized: snap.Unrealized,
+		Ticks: st.Ticks, LastError: st.LastError,
 	})
 }

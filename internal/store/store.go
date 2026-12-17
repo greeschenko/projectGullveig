@@ -54,6 +54,24 @@ type EquityRecord struct {
 	Drawdown   float64
 }
 
+// DecisionRecord is a persisted agent decision.
+type DecisionRecord struct {
+	ID        int64
+	TS        time.Time
+	Summary   string
+	Rationale string
+	Action    string
+}
+
+// EquityTotal is an aggregated account equity snapshot per time bucket.
+type EquityTotal struct {
+	Bucket     string
+	TS         time.Time
+	NetWorth   float64
+	Realized   float64
+	Unrealized float64
+}
+
 // Store is a SQLite-backed persistence layer.
 type Store struct {
 	db *sql.DB
@@ -103,6 +121,13 @@ CREATE INDEX IF NOT EXISTS idx_equity_bot ON equity(bot_id);
 CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decisions (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts        TEXT NOT NULL,
+	summary   TEXT NOT NULL,
+	rationale TEXT NOT NULL DEFAULT '',
+	action    TEXT NOT NULL DEFAULT ''
 );
 `
 
@@ -312,6 +337,71 @@ func (s *Store) ListTrades(botID string, limit int) ([]TradeRecord, error) {
 		}
 		t.TS, _ = time.Parse(time.RFC3339, ts)
 		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// SaveDecision persists an agent decision.
+func (s *Store) SaveDecision(summary, rationale, action string, ts time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO decisions (ts, summary, rationale, action) VALUES (?, ?, ?, ?)`,
+		ts.UTC().Format(time.RFC3339), summary, rationale, action)
+	return err
+}
+
+// ListDecisions returns agent decisions, most recent first.
+func (s *Store) ListDecisions(limit int) ([]DecisionRecord, error) {
+	q := `SELECT id, ts, summary, rationale, action FROM decisions ORDER BY id DESC`
+	var args []any
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DecisionRecord
+	for rows.Next() {
+		var d DecisionRecord
+		var ts string
+		if err := rows.Scan(&d.ID, &ts, &d.Summary, &d.Rationale, &d.Action); err != nil {
+			return nil, err
+		}
+		d.TS, _ = time.Parse(time.RFC3339, ts)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ListEquityTotals returns aggregated equity per minute bucket, chronological
+// order, capped to the most recent limit buckets (<=0 means all).
+func (s *Store) ListEquityTotals(limit int) ([]EquityTotal, error) {
+	q := `SELECT substr(ts,1,16) AS bucket, SUM(net_worth), SUM(realized), SUM(unrealized)
+FROM equity GROUP BY bucket ORDER BY bucket DESC`
+	var args []any
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EquityTotal
+	for rows.Next() {
+		var e EquityTotal
+		if err := rows.Scan(&e.Bucket, &e.NetWorth, &e.Realized, &e.Unrealized); err != nil {
+			return nil, err
+		}
+		if t, err := time.Parse("2006-01-02T15:04", e.Bucket); err == nil {
+			e.TS = t.UTC()
+		}
+		out = append(out, e)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out, rows.Err()
 }

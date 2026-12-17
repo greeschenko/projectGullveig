@@ -320,6 +320,76 @@ func (c *Client) NewsSentiment(ctx context.Context, symbol string, windowHours i
 	return out, nil
 }
 
+func (c *Client) getJSON(ctx context.Context, path string) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Status returns the daemon observability status snapshot.
+func (c *Client) Status(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/status")
+}
+
+// Reconcile returns the latest expected-vs-actual balance snapshot.
+func (c *Client) Reconcile(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/reconcile")
+}
+
+// Audit returns recent audit records.
+func (c *Client) Audit(ctx context.Context, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return c.getJSON(ctx, fmt.Sprintf("/audit?limit=%d", limit))
+}
+
+// Trades returns recent fills, optionally filtered by bot id.
+func (c *Client) Trades(ctx context.Context, botID string, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := url.Values{}
+	q.Set("limit", fmt.Sprintf("%d", limit))
+	if botID != "" {
+		q.Set("bot", botID)
+	}
+	return c.getJSON(ctx, "/trades?"+q.Encode())
+}
+
+// EquityTotals returns aggregated account equity history.
+func (c *Client) EquityTotals(ctx context.Context, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	return c.getJSON(ctx, fmt.Sprintf("/equity/totals?limit=%d", limit))
+}
+
+// BotEquity returns equity history for a single bot.
+func (c *Client) BotEquity(ctx context.Context, botID string, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	return c.getJSON(ctx, fmt.Sprintf("/bots/%s/equity?limit=%d", url.PathEscape(botID), limit))
+}
+
+// Decisions returns recent agent decisions.
+func (c *Client) Decisions(ctx context.Context, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return c.getJSON(ctx, fmt.Sprintf("/decisions?limit=%d", limit))
+}
+
 func (c *Client) Klines(ctx context.Context, symbol, interval string, limit int) ([]Kline, error) {
 	q := url.Values{}
 	q.Set("symbol", symbol)

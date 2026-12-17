@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gullveig — Trading Control</title>
+  <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/htmx.min.js"></script>
   <link rel="stylesheet" href="/assets/uplot.min.css">
   <script src="/assets/uplot.min.js"></script>
@@ -39,6 +40,13 @@
     <h1>⚙️ Gullveig</h1>
     <a href="/">Dashboard</a>
     <a href="/markets">Markets</a>
+    <a href="/obs/forecast">Forecast</a>
+    <a href="/obs/history">History</a>
+    <a href="/obs/trades">Trades</a>
+    <a href="/obs/audit">Audit</a>
+    <a href="/obs/decisions">Decisions</a>
+    <a href="/obs/alerts">Alerts</a>
+    <a href="/obs/logs">Logs</a>
     <a href="/backtest">Backtest</a>
     <a href="/settings">Settings</a>
     <span class="muted">Reserved: {{printf "%.2f" .ReservedQuote}}</span>
@@ -47,10 +55,12 @@
     <span class="muted">Realized: {{printf "%.4f" .Realized}}</span>
     <span class="muted">Unrealized: {{printf "%.4f" .Unrealized}}</span>
     <span class="muted">Bots: {{len .Bots}}</span>
+    <span class="muted">WS: <span id="ws-status" class="badge info">connecting…</span></span>
     <span class="spacer"></span>
     <button hx-post="/ui/resume" hx-target="#bots-table" hx-swap="outerHTML">Resume</button>
     <button class="danger" hx-post="/ui/emergency-stop" hx-target="#bots-table" hx-swap="outerHTML">Emergency stop</button>
   </header>
+  <div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 5s" hx-swap="innerHTML">Loading status…</div>
   <main>
     <section class="card">
       <h2>Start bot</h2>
@@ -79,8 +89,12 @@
     (function () {
       const feed = document.getElementById('feed');
       const chartEl = document.getElementById('chart');
+      const wsStatus = document.getElementById('ws-status');
       const xs = [], reserved = [], available = [];
       let chart = null;
+      let ws = null;
+      let retry = 0;
+      let reconnectTimer = null;
 
       function ensureChart() {
         if (chart || !window.uPlot) return;
@@ -93,6 +107,12 @@
       }
       window.addEventListener('load', ensureChart);
 
+      function setWS(state, cls) {
+        if (!wsStatus) return;
+        wsStatus.textContent = state;
+        wsStatus.className = 'badge ' + cls;
+      }
+
       function onBudget(d) {
         xs.push(Date.now() / 1000);
         reserved.push(d.reservedQuote || 0);
@@ -102,22 +122,60 @@
         if (chart) chart.setData([xs, reserved, available]);
       }
 
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const token = new URLSearchParams(location.search).get('token') || '';
-      if (token) {
-        document.body.setAttribute('hx-headers', JSON.stringify({ Authorization: 'Bearer ' + token }));
+      function eventClass(e) {
+        if (!e || !e.type) return '';
+        if (e.type.indexOf('risk.') === 0 || e.type === 'reconcile') return 'event-warn';
+        if (e.type.indexOf('agent.') === 0) return 'event-agent';
+        if (e.type.indexOf('forward.') === 0) return 'event-info';
+        return '';
       }
-      const wsURL = proto + '://' + location.host + '/ws' + (token ? '?token=' + encodeURIComponent(token) : '');
-      const ws = new WebSocket(wsURL);
-      ws.onmessage = function (m) {
-        let e; try { e = JSON.parse(m.data); } catch (_) { return; }
-        if (e.type === 'budget') onBudget(e.data || {});
-        const li = document.createElement('li');
-        const t = e.time ? new Date(e.time).toLocaleTimeString() : '';
-        li.textContent = t + '  ' + e.type + '  ' + JSON.stringify(e.data || {});
-        feed.prepend(li);
-        while (feed.children.length > 50) feed.removeChild(feed.lastChild);
+
+      function connectWS() {
+        clearTimeout(reconnectTimer);
+        if (ws) {
+          ws.onclose = null; ws.onerror = null;
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        setWS('connecting…', 'info');
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        let sock;
+        try { sock = new WebSocket(proto + '://' + location.host + '/ws'); } catch (_) { scheduleReconnect(); return; }
+        ws = sock;
+        sock.onopen = function () { if (ws !== sock) return; retry = 0; setWS('● live', 'ok'); };
+        sock.onmessage = function (m) {
+          if (ws !== sock) return;
+          let e; try { e = JSON.parse(m.data); } catch (_) { return; }
+          if (e.type === 'budget') onBudget(e.data || {});
+          const li = document.createElement('li');
+          const t = e.time ? new Date(e.time).toLocaleTimeString() : '';
+          li.className = eventClass(e);
+          li.textContent = t + '  ' + e.type + '  ' + JSON.stringify(e.data || {});
+          feed.prepend(li);
+          while (feed.children.length > 50) feed.removeChild(feed.lastChild);
+        };
+        sock.onclose = function () {
+          if (ws !== sock) return;
+          ws = null;
+          setWS('reconnecting…', 'warn');
+          scheduleReconnect();
+        };
+        sock.onerror = function () { if (ws === sock) sock.close(); };
+      }
+
+      function scheduleReconnect() {
+        clearTimeout(reconnectTimer);
+        retry = Math.min(retry + 1, 10);
+        reconnectTimer = setTimeout(connectWS, Math.min(500 * retry, 5000));
+      }
+
+      // Exposed for diagnostics and e2e reconnect test.
+      window.__gullveig = {
+        ws: function () { return ws; },
+        reconnect: function () { if (ws) ws.close(); },
+        wsState: function () { return wsStatus ? wsStatus.textContent : ''; },
       };
+      connectWS();
     })();
   </script>
 </body>

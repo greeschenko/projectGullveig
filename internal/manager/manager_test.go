@@ -566,3 +566,22 @@ func TestExpectedBalances(t *testing.T) {
 		t.Errorf("expected base = %v, want 10", b)
 	}
 }
+
+func TestStatusSnapshot(t *testing.T) {
+	m := newMgr(1000, 10)
+	m.SetLimits(RiskLimits{MaxBots: 3, MaxTotalBudgetPct: 0.5})
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 400, 1)); err != nil {
+		t.Fatal(err)
+	}
+	m.Halt()
+	st := m.Status()
+	if !st.Halted || st.Bots != 1 || st.Limits.MaxBots != 3 {
+		t.Fatalf("status = %+v", st)
+	}
+	if st.TotalQuote != 1000 || st.ReservedQuote != 400 || st.TotalBudgetPct != 40 {
+		t.Fatalf("budget fields wrong: %+v", st)
+	}
+	if st.Portfolio.TotalNetWorth <= 0 {
+		t.Fatalf("portfolio missing: %+v", st)
+	}
+}

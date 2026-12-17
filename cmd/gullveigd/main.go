@@ -19,10 +19,12 @@ import (
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/exec"
+	"greeschenko/projectGullveig/internal/forecast"
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/news"
+	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/persist"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
@@ -35,6 +37,9 @@ func main() {
 	allowLive := flag.Bool("allow-live", false, "allow live trading (required when mode=live)")
 	apiToken := flag.String("token", "", "optional bearer token required for API/UI/WS")
 	dryRun := flag.Bool("dry-run", false, "simulate orders without sending them to the exchange")
+	alertWebhook := flag.String("alert-webhook", "", "optional webhook URL for operational alerts")
+	alertTelegramToken := flag.String("alert-telegram-token", "", "optional Telegram bot token for alerts")
+	alertTelegramChat := flag.String("alert-telegram-chat", "", "optional Telegram chat id for alerts")
 	flag.Parse()
 
 	cfg, err := config.LoadConfig("config.yaml")
@@ -58,6 +63,14 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	tracker := observability.NewTracker()
+	if *alertWebhook != "" || (*alertTelegramToken != "" && *alertTelegramChat != "") {
+		tracker.SetNotifier(&observability.Notifier{
+			WebhookURL: *alertWebhook, TelegramToken: *alertTelegramToken, TelegramChatID: *alertTelegramChat,
+		})
+	}
+	forwardReg := observability.NewForwardRegistry()
 
 	baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
 	acc, err := client.GetAccount(ctx)
@@ -143,9 +156,18 @@ func main() {
 	apiServer.SetNews(func(ctx context.Context, symbol string, windowHours int) (news.Summary, error) {
 		return newsSvc.Sentiment(ctx, symbol, windowHours)
 	})
+	apiServer.SetTracker(tracker)
+	apiServer.SetForwardRegistry(forwardReg)
 	if st != nil {
 		apiServer.SetEquity(func(botID string, limit int) (any, error) {
 			return st.ListEquity(botID, limit)
+		})
+		apiServer.SetAudit(func(limit int) (any, error) { return st.ListAudit(limit) })
+		apiServer.SetTrades(func(botID string, limit int) (any, error) { return st.ListTrades(botID, limit) })
+		apiServer.SetEquityTotals(func(limit int) (any, error) { return st.ListEquityTotals(limit) })
+		apiServer.SetDecisions(func(limit int) (any, error) { return st.ListDecisions(limit) })
+		apiServer.SetDecisionSaver(func(summary, rationale, action string) error {
+			return st.SaveDecision(summary, rationale, action, time.Now())
 		})
 		apiServer.SetSettingsSaver(func(l manager.RiskLimits) error {
 			b, err := json.Marshal(l)
@@ -159,6 +181,22 @@ func main() {
 	apiServer.SetBus(bus)
 	webServer := web.New(mgr, bus)
 	webServer.SetSymbols(cfg.TradableSymbols())
+	webServer.SetReconcileStatus(tracker.Reconcile)
+	webServer.SetAlerts(tracker.Alerts)
+	webServer.SetForward(forwardReg.All)
+	webServer.SetForecast(func(ctx context.Context, symbol, interval string) (forecast.Forecast, error) {
+		ks, err := client.GetKlines(ctx, symbol, interval, 200)
+		if err != nil {
+			return forecast.Forecast{}, err
+		}
+		return forecast.Analyze(symbol, interval, ks, forecast.Params{FeeRate: cfg.FeeRate(), GridSize: 20}), nil
+	})
+	webServer.SetNews(func(ctx context.Context, symbol string, windowHours int) (news.Summary, error) {
+		return newsSvc.Sentiment(ctx, symbol, windowHours)
+	})
+	webServer.SetLogs(func(lines int) ([]string, error) {
+		return observability.TailFile(cfg.LogFile, lines)
+	})
 	webServer.SetStats(func(ctx context.Context, symbol string) (market.Stats, error) {
 		ks, err := client.GetKlines(ctx, symbol, "1h", 200)
 		if err != nil {
@@ -190,6 +228,10 @@ func main() {
 		webServer.SetEquity(func(botID string, limit int) (any, error) {
 			return st.ListEquity(botID, limit)
 		})
+		webServer.SetAudit(func(limit int) ([]store.AuditRecord, error) { return st.ListAudit(limit) })
+		webServer.SetTrades(func(botID string, limit int) ([]store.TradeRecord, error) { return st.ListTrades(botID, limit) })
+		webServer.SetDecisions(func(limit int) ([]store.DecisionRecord, error) { return st.ListDecisions(limit) })
+		webServer.SetEquityTotals(func(limit int) ([]store.EquityTotal, error) { return st.ListEquityTotals(limit) })
 		webServer.SetSettingsSaver(func(l manager.RiskLimits) error {
 			b, err := json.Marshal(l)
 			if err != nil {
@@ -208,6 +250,8 @@ func main() {
 	reconcileFn := func(ctx context.Context) (api.Reconcile, error) {
 		acc, err := client.GetAccount(ctx)
 		if err != nil {
+			tracker.RecordReconcileError(err)
+			tracker.Raise(observability.Alert{Severity: observability.SeverityWarning, Type: "reconcile_error", Message: err.Error()})
 			return api.Reconcile{}, err
 		}
 		qe, be := mgr.ExpectedBalances()
@@ -217,6 +261,16 @@ func main() {
 		}
 		if b := acc[baseAsset]; b != nil {
 			ba = b.Free + b.Locked
+		}
+		tracker.RecordReconcile(observability.ReconcileStatus{
+			CheckedAt: time.Now().UTC(), QuoteExpected: qe, QuoteActual: qa,
+			BaseExpected: be, BaseActual: ba,
+		})
+		if st := tracker.Reconcile(); !st.OK {
+			tracker.Raise(observability.Alert{
+				Severity: observability.SeverityWarning, Type: "reconcile_drift",
+				Message: fmt.Sprintf("quoteDrift=%+.4f baseDrift=%+.6f", st.QuoteDrift, st.BaseDrift),
+			})
 		}
 		return api.Reconcile{QuoteExpected: qe, QuoteActual: qa, BaseExpected: be, BaseActual: ba}, nil
 	}
@@ -248,10 +302,11 @@ func main() {
 		}
 	}()
 
-	// Publish a periodic budget snapshot for the live dashboard feed.
+	// Publish a periodic budget snapshot and watch kill-switch transitions.
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
+		lastHalted := mgr.Halted()
 		for {
 			select {
 			case <-ctx.Done():
@@ -262,6 +317,34 @@ func main() {
 					"availableQuote": mgr.AvailableQuote(),
 					"bots":           len(mgr.List()),
 				}})
+				halted := mgr.Halted()
+				if halted != lastHalted {
+					if halted {
+						tracker.Raise(observability.Alert{Severity: observability.SeverityCritical, Type: "trading_halted", Message: "kill switch engaged"})
+					} else {
+						tracker.Raise(observability.Alert{Severity: observability.SeverityInfo, Type: "trading_resumed", Message: "kill switch disengaged"})
+					}
+					lastHalted = halted
+				}
+			}
+		}
+	}()
+
+	// Alert if a forwarded forward-run summary stops updating.
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				for _, name := range forwardReg.StaleNames(3 * time.Hour) {
+					tracker.Raise(observability.Alert{
+						Severity: observability.SeverityWarning, Type: "forward_stale:" + name,
+						Message: "forward summary is stale: " + name,
+					})
+				}
 			}
 		}
 	}()

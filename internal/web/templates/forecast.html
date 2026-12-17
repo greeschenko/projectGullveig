@@ -1,0 +1,35 @@
+{{define "forecast"}}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gullveig — Forecast & News</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
+{{template "nav" .}}
+<main>
+<div class="card"><h2>Market forecast</h2>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<table><thead><tr><th>Symbol</th><th>Price</th><th>Regime</th><th>Grid viable</th><th>Direction</th><th>Vol %</th><th>Abs %</th><th>Range %</th><th>Grid range</th><th>Reason</th></tr></thead><tbody>
+{{range .Rows}}<tr><td>{{.Symbol}}</td>
+{{if .HasForecast}}<td>{{printf "%.4f" .F.LastPrice}}</td><td>{{.F.Regime}}</td><td>{{.F.GridViable}}</td><td>{{.F.Direction}} ({{printf "%+.2f" .F.DirectionScore}})</td><td>{{printf "%.3f" .F.VolForecastPct}}</td><td>{{printf "%.3f" .F.AbsVolForecastPct}}</td><td>{{printf "%.3f" .F.RangeForecastPct}}</td><td>{{printf "%.2f" .F.SuggestedPriceRange}}</td><td class="muted">{{.F.Reason}}</td>
+{{else}}<td colspan="9" class="error">{{.ErrForecast}}</td>{{end}}</tr>{{else}}<tr><td colspan="10" class="muted">No symbols configured.</td></tr>{{end}}
+</tbody></table></div>
+
+<div class="card"><h2>News sentiment (24h)</h2>
+<div class="cards">
+{{range .Rows}}<div class="card mini">
+  <h3>{{.Symbol}}</h3>
+  {{if .HasNews}}
+    <div><span class="badge {{.News.Label}}">{{.News.Label}}</span> score <b>{{printf "%+.3f" .News.Score}}</b> · market {{printf "%+.3f" .News.MarketScore}}</div>
+    <div class="muted">relevant {{.News.Relevant}}/{{.News.Articles}} articles · bullish {{.News.Bullish}} bearish {{.News.Bearish}} neutral {{.News.Neutral}}</div>
+    {{if .News.Events}}<div class="muted">events: {{range $k,$v := .News.Events}}{{$k}}={{$v}} {{end}}</div>{{end}}
+    <ul class="headlines">{{range .News.Headlines}}<li><span class="badge {{.SentimentLabel}}">{{printf "%+.2f" .Sentiment}}</span> <a href="{{.Link}}" target="_blank" rel="noopener">{{.Title}}</a> <span class="muted">{{.Source}} {{.PublishedAt.Format "01-02 15:04"}}</span></li>{{end}}</ul>
+  {{else}}<div class="error">{{.ErrNews}}</div>{{end}}
+</div>{{end}}
+</div></div>
+
+<div class="card"><h2>Forward runners</h2>
+{{range .Forward}}<div class="card mini">
+  <h3>{{.Name}} {{if .Stale}}<span class="badge crit">STALE</span>{{else}}<span class="badge ok">FRESH</span>{{end}}</h3>
+  <div class="muted">updated {{.UpdatedAt}} · received {{.ReceivedAt.Format "2006-01-02 15:04:05"}} UTC</div>
+  <pre class="log">{{.Pretty}}</pre>
+</div>{{else}}<div class="muted">No forward summaries pushed yet. Run forecastfw with -daemon-url to publish them.</div>{{end}}
+</div>
+</main></body></html>
+{{end}}
