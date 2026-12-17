@@ -31,7 +31,7 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", ":8080", "HTTP listen address")
+	addr := flag.String("addr", config.DefaultDaemonAddr, "HTTP listen address")
 	allowLive := flag.Bool("allow-live", false, "allow live trading (required when mode=live)")
 	apiToken := flag.String("token", "", "optional bearer token required for API/UI/WS")
 	dryRun := flag.Bool("dry-run", false, "simulate orders without sending them to the exchange")

@@ -116,7 +116,7 @@ dashboard (real-time events over WebSocket, uPlot chart, HTMX controls):
 
 ```bash
 make gullveigd
-./gullveigd -addr :8080        # dashboard: http://localhost:8080/
+./gullveigd                    # dashboard: http://localhost:18090/ (default -addr :18090)
 ```
 
 Flags: `-addr` (listen address), `-token` (optional bearer token for API/UI/WS),
@@ -132,7 +132,7 @@ OpenCode agent) to the daemon:
 
 ```bash
 make mcp
-./gullveig-mcp -daemon http://localhost:8080
+./gullveig-mcp -daemon http://localhost:18090
 ```
 
 Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
@@ -147,7 +147,7 @@ Register it in your OpenCode MCP configuration (schema varies by version):
   "mcp": {
     "gullveig": {
       "type": "local",
-      "command": ["./gullveig-mcp", "-daemon", "http://localhost:8080"],
+      "command": ["./gullveig-mcp", "-daemon", "http://localhost:18090"],
       "enabled": true
     }
   }

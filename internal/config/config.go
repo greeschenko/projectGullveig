@@ -7,6 +7,13 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
+// Default daemon listen/connect addresses. A non-standard port is used so the
+// control panel does not collide with other local services on :8080.
+const (
+	DefaultDaemonAddr = ":18090"
+	DefaultDaemonURL  = "http://localhost:18090"
+)
+
 // Config structure for reading YAML settings
 type Config struct {
 	Mode      string `yaml:"mode"`

@@ -7,12 +7,13 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
+	"greeschenko/projectGullveig/internal/config"
 	"greeschenko/projectGullveig/internal/mcpbridge"
 	"greeschenko/projectGullveig/internal/mcpserver"
 )
 
 func main() {
-	daemon := flag.String("daemon", "http://localhost:8080", "gullveigd base URL")
+	daemon := flag.String("daemon", config.DefaultDaemonURL, "gullveigd base URL")
 	flag.Parse()
 
 	s := mcpserver.New(mcpbridge.New(*daemon))

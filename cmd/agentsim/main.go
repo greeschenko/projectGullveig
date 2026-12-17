@@ -15,6 +15,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"greeschenko/projectGullveig/internal/config"
 	"greeschenko/projectGullveig/internal/mcpbridge"
 	"greeschenko/projectGullveig/internal/mcpserver"
 )
@@ -280,7 +281,7 @@ func num(v any) float64 {
 }
 
 func main() {
-	daemon := flag.String("daemon", "http://127.0.0.1:18090", "daemon URL")
+	daemon := flag.String("daemon", config.DefaultDaemonURL, "daemon URL")
 	duration := flag.Duration("duration", 3*time.Hour, "total run duration")
 	reviewInt := flag.Duration("review", 30*time.Minute, "agent review interval")
 	sampleInt := flag.Duration("sample", 2*time.Minute, "sampling interval")

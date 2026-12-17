@@ -26,6 +26,15 @@ func TestConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestDefaultDaemonAddress(t *testing.T) {
+	if DefaultDaemonAddr != ":18090" || DefaultDaemonURL != "http://localhost:18090" {
+		t.Fatalf("unexpected daemon defaults: %q / %q", DefaultDaemonAddr, DefaultDaemonURL)
+	}
+	if DefaultDaemonAddr == ":8080" {
+		t.Fatal("default daemon port must not collide with :8080")
+	}
+}
+
 func TestConfigOverrides(t *testing.T) {
 	c := &Config{}
 	c.State.OrdersFile = "o.json"
