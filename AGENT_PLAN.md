@@ -340,3 +340,19 @@ backtest, коли зупиняти).
   - 4h 5000 барів (~833д): **BTC profit −8906→+7422, alpha 972→+17299, maxDD 41→22.6%**; ETH/SOL/BNB суттєво менші збитки/оборот.
   - Directional walk-forward залишається слабким (1–4/6–11 фолдів, ETH 4h +2.0% alpha, решта негативна).
 - **Висновок:** прогноз працює як **defensive regime/risk-фільтр** (менші просадки/оборот; на окремих символах/TF виходить у плюс OOS), але не як напрямкова альфа; live 15m-тест підтвердив, що фільтр може стояти в паузі весь selloff. News і direction ще не готові до грошей; наступне — калібрування vol-прогнозу, дедуплікація news-снапшотів, довший (дні/тижні) збір і перевірка на кількох режимах.
+
+### 24-годинний forward-тест (15m + 1h, 4 символи, calibrated vol, dedup news, resume)
+Запуск: 2026-12-16 10:08 → 2026-12-17 10:08 UTC; ETH/BTC/SOL/BNB; `forecastfw` з persisted `state.json`, RSS кожні 5 хв; артефакти `/tmp/opencode/forecast_fw_24h_15m/`, `/tmp/opencode/forecast_fw_24h_1h/`.
+- **15m**: 384 прогнози, 368 оцінено (horizon 4 = 1h); 265 статей у store; news-снапшотів 22 (дедуп по label/Δscore≥0.05; 21 оцінено).
+  - Direction: 170/321 = **53.0%** hit (up 93/136=68.4%, down 77/185=41.6%); але безумовно 62.0% 4-барних вікон були додатні, а long-on-up після 2×fee дає **−0.033%/сигнал** (сума −12.2%) → це beta/ринок, не edge; down-сигнал 41.6% і short −0.137%/сигнал.
+  - Vol calibration: abs pred 0.233% vs real 0.226% (MAE 0.156п.п., corr 0.06); range pred 0.503% vs real 0.515% (MAE 0.189п.п., corr **0.21**); 1h: abs 0.510 vs 0.548 (corr −0.03), range 1.081 vs 1.100 (corr −0.04) — калібрування середніх точне, але на 24h вибірці кореляція слабка/шумна (на 10k історії range corr 0.47–0.54).
+  - Grid counterfactual (avg alpha): viable −0.0513 (n=200) vs nonviable −0.0386 (n=168); high_vol (n=5) avgReturn −1.10%, alpha −0.767 → фільтр рятує від екстремальних вікон, але загалом grid з fee все ще мінусовий; viable-вікна не кращі за nonviable.
+  - News: applicable 15, hits 7 (46.7%), avg directional net −0.445% (bullish 1/4, bearish 6/11).
+- **1h**: 96 прогнозів, 80 оцінено (horizon 4 = 4h); news-снапшотів 21 (19 оцінено).
+  - Direction: 19/55 = **34.5%** (down 18/53=34.0%, up 1/2); ринок зростав (71.2% вікон додатні), модель була down-біасною → не працює; long-on-up −0.008%, short-on-down −0.306%/сигнал.
+  - Vol: abs pred 0.510 vs real 0.548 (corr −0.03), range pred 1.081 vs 1.100 (corr −0.04).
+  - Grid alpha: viable −0.4648 (n=68) vs nonviable −0.4381 (n=12); всі негативні.
+  - News: applicable 14, hits 5 (35.7%), avg net −0.753%.
+- Article-level event study (265 статей store, 1h bars, n=259 на h1): bullish h1 −0.41%/hit 38.6%, bearish −0.37%/hit 28.2%; h4 bullish −0.60%/40.4%, bearish −0.52%/39.1%; h24 bearish +1.07%/56.8% (n=44, мала вибірка), bullish h24 −2.24%/10%. News-сигнал не має стійкого короткострокового edge.
+- RSS: періодичні поодинокі помилки фідів (0–2), обидва процеси завершились exit 0; state/resume перевірено тестом і smoke.
+- **Висновок 24h:** calibrated vol дає правильні середні (abs/range), але короткострокова кореляція нестабільна; напрямковий сигнал і news не мають підтвердженої альфи; regime-фільтр корисний лише як defensive (пропускає high_vol/trend), але навіть viable-вікна grid з fee мінусові. Потрібні: довший збір (тижні) + інші таргети/фічі для напрямку (напр. mean-reversion у trend_down, фільтр за режимом), maker-виконання/нижчі fee, news-скоринг по подіях/силі.
