@@ -6,6 +6,7 @@ test('observability status panel and history pages render', async ({ page }) => 
   await expect(status).toContainText('Daemon OK');
   await expect(status).toContainText('DRIFT WARN');
   await expect(status).toContainText('quote drift detected');
+  await expect(status).toContainText('Recent agent decisions');
 
   await page.getByRole('link', { name: 'Audit' }).click();
   await expect(page).toHaveURL(/\/obs\/audit/);
@@ -31,6 +32,11 @@ test('observability status panel and history pages render', async ({ page }) => 
   await page.getByRole('link', { name: 'Logs' }).click();
   await expect(page).toHaveURL(/\/obs\/logs/);
   await expect(page.locator('pre.log')).toContainText('INFO webdemo started');
+
+  await page.getByRole('link', { name: 'Agent' }).click();
+  await expect(page).toHaveURL(/\/obs\/agent/);
+  await expect(page.locator('body')).toContainText('Agent timeline');
+  await expect(page.locator('body')).toContainText('started bot bot-1');
 
   await page.getByRole('link', { name: 'Alerts' }).click();
   await expect(page).toHaveURL(/\/obs\/alerts/);

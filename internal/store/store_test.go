@@ -204,3 +204,32 @@ func TestDecisionsAndEquityTotals(t *testing.T) {
 		t.Fatalf("totals = %+v", ts)
 	}
 }
+
+func TestAgentActionsAndDecisionIDs(t *testing.T) {
+	s := newStore(t)
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	id, err := s.SaveDecisionFull("start grid", "range regime", "start_bot", "agent-1", "sess-1", t0)
+	if err != nil || id == 0 {
+		t.Fatalf("SaveDecisionFull id=%d err=%v", id, err)
+	}
+	d, err := s.GetDecision(id)
+	if err != nil || d.Agent != "agent-1" || d.Session != "sess-1" || d.Action != "start_bot" {
+		t.Fatalf("GetDecision = %+v err=%v", d, err)
+	}
+	aid, err := s.SaveAgentAction(AgentAction{
+		TS: t0, Agent: "agent-1", Session: "sess-1", DecisionID: id, Tool: "start_bot",
+		Args: `{"symbol":"ETHUSDT"}`, Result: "started", DurationMS: 12, Mutating: true,
+	})
+	if err != nil || aid == 0 {
+		t.Fatalf("SaveAgentAction id=%d err=%v", aid, err)
+	}
+	_, _ = s.SaveAgentAction(AgentAction{TS: t0.Add(time.Second), Agent: "agent-1", Tool: "get_status", Result: "ok"})
+	all, err := s.ListAgentActions(0, 10)
+	if err != nil || len(all) != 2 || all[0].Tool != "get_status" || !all[1].Mutating {
+		t.Fatalf("ListAgentActions = %+v err=%v", all, err)
+	}
+	linked, err := s.ListAgentActions(id, 10)
+	if err != nil || len(linked) != 1 || linked[0].DecisionID != id || linked[0].Agent != "agent-1" {
+		t.Fatalf("linked actions = %+v err=%v", linked, err)
+	}
+}

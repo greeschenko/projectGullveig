@@ -132,6 +132,57 @@ func TestMarketForecastAndNewsSentiment(t *testing.T) {
 	}
 }
 
+func TestAgentTracingClientAndToken(t *testing.T) {
+	mgr := manager.New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return testStrategy{}, nil },
+	)
+	srv := api.New(mgr, nil)
+	var next int64
+	srv.SetDecisionSaver(func(summary, rationale, action, agent, session string) (int64, error) {
+		next++
+		return next, nil
+	})
+	var got []api.AgentActionInput
+	srv.SetAgentActionSaver(func(in api.AgentActionInput) (int64, error) {
+		got = append(got, in)
+		return int64(len(got)), nil
+	})
+	srv.SetAgentActions(func(decisionID int64, limit int) (any, error) { return got, nil })
+	ts := httptest.NewServer(api.RequireToken(srv.Handler(), "tok"))
+	t.Cleanup(ts.Close)
+
+	// No token -> unauthorized.
+	noTok := New(ts.URL)
+	if _, err := noTok.ReportDecisionID(context.Background(), "s", "r", "start_bot", "a", "sess"); err == nil {
+		t.Fatal("expected unauthorized without token")
+	}
+	c := New(ts.URL)
+	c.SetToken("tok")
+	id, err := c.ReportDecisionID(context.Background(), "s", "r", "start_bot", "a", "sess")
+	if err != nil || id != 1 {
+		t.Fatalf("ReportDecisionID id=%d err=%v", id, err)
+	}
+	aid, err := c.RecordAgentAction(context.Background(), AgentActionInput{
+		Agent: "a", Session: "sess", DecisionID: id, Tool: "start_bot", Mutating: true,
+	})
+	if err != nil || aid != 1 {
+		t.Fatalf("RecordAgentAction id=%d err=%v", aid, err)
+	}
+	if len(got) != 1 || got[0].DecisionID != 1 || got[0].Tool != "start_bot" {
+		t.Fatalf("actions = %+v", got)
+	}
+	res, err := c.AgentActions(context.Background(), 1, 10)
+	if err != nil || res["actions"] == nil {
+		t.Fatalf("AgentActions: %v %v", res, err)
+	}
+	ctx := WithDecisionID(context.Background(), 42)
+	if DecisionIDFromContext(ctx) != 42 || DecisionIDFromContext(context.Background()) != 0 {
+		t.Fatal("decision context helpers failed")
+	}
+}
+
 func TestObservabilityClientMethods(t *testing.T) {
 	c, _, _ := newDaemon(t)
 	ctx := context.Background()

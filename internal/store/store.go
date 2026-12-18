@@ -61,6 +61,23 @@ type DecisionRecord struct {
 	Summary   string
 	Rationale string
 	Action    string
+	Agent     string
+	Session   string
+}
+
+// AgentAction is a traced MCP/agent tool invocation.
+type AgentAction struct {
+	ID         int64
+	TS         time.Time
+	Agent      string
+	Session    string
+	DecisionID int64
+	Tool       string
+	Args       string
+	Result     string
+	Error      string
+	DurationMS int64
+	Mutating   bool
 }
 
 // EquityTotal is an aggregated account equity snapshot per time bucket.
@@ -127,8 +144,24 @@ CREATE TABLE IF NOT EXISTS decisions (
 	ts        TEXT NOT NULL,
 	summary   TEXT NOT NULL,
 	rationale TEXT NOT NULL DEFAULT '',
-	action    TEXT NOT NULL DEFAULT ''
+	action    TEXT NOT NULL DEFAULT '',
+	agent     TEXT NOT NULL DEFAULT '',
+	session   TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS agent_actions (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts          TEXT NOT NULL,
+	agent       TEXT NOT NULL DEFAULT '',
+	session     TEXT NOT NULL DEFAULT '',
+	decision_id INTEGER NOT NULL DEFAULT 0,
+	tool        TEXT NOT NULL,
+	args        TEXT NOT NULL DEFAULT '',
+	result      TEXT NOT NULL DEFAULT '',
+	error       TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	mutating    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_agent_actions_decision ON agent_actions(decision_id);
 `
 
 // Open opens (creating if needed) a SQLite database at path and ensures schema.
@@ -142,6 +175,13 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
+	}
+	// Lightweight migration for databases created before agent tracing columns.
+	for _, stmt := range []string{
+		`ALTER TABLE decisions ADD COLUMN agent TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE decisions ADD COLUMN session TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = db.Exec(stmt)
 	}
 	return &Store{db: db}, nil
 }
@@ -343,14 +383,37 @@ func (s *Store) ListTrades(botID string, limit int) ([]TradeRecord, error) {
 
 // SaveDecision persists an agent decision.
 func (s *Store) SaveDecision(summary, rationale, action string, ts time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO decisions (ts, summary, rationale, action) VALUES (?, ?, ?, ?)`,
-		ts.UTC().Format(time.RFC3339), summary, rationale, action)
+	_, err := s.SaveDecisionFull(summary, rationale, action, "", "", ts)
 	return err
+}
+
+// SaveDecisionFull persists an agent decision with agent/session identity and
+// returns its assigned id.
+func (s *Store) SaveDecisionFull(summary, rationale, action, agent, session string, ts time.Time) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO decisions (ts, summary, rationale, action, agent, session) VALUES (?, ?, ?, ?, ?, ?)`,
+		ts.UTC().Format(time.RFC3339), summary, rationale, action, agent, session)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// GetDecision returns one decision by id.
+func (s *Store) GetDecision(id int64) (DecisionRecord, error) {
+	var d DecisionRecord
+	var ts string
+	err := s.db.QueryRow(`SELECT id, ts, summary, rationale, action, agent, session FROM decisions WHERE id = ?`, id).
+		Scan(&d.ID, &ts, &d.Summary, &d.Rationale, &d.Action, &d.Agent, &d.Session)
+	if err != nil {
+		return DecisionRecord{}, err
+	}
+	d.TS, _ = time.Parse(time.RFC3339, ts)
+	return d, nil
 }
 
 // ListDecisions returns agent decisions, most recent first.
 func (s *Store) ListDecisions(limit int) ([]DecisionRecord, error) {
-	q := `SELECT id, ts, summary, rationale, action FROM decisions ORDER BY id DESC`
+	q := `SELECT id, ts, summary, rationale, action, agent, session FROM decisions ORDER BY id DESC`
 	var args []any
 	if limit > 0 {
 		q += ` LIMIT ?`
@@ -365,7 +428,7 @@ func (s *Store) ListDecisions(limit int) ([]DecisionRecord, error) {
 	for rows.Next() {
 		var d DecisionRecord
 		var ts string
-		if err := rows.Scan(&d.ID, &ts, &d.Summary, &d.Rationale, &d.Action); err != nil {
+		if err := rows.Scan(&d.ID, &ts, &d.Summary, &d.Rationale, &d.Action, &d.Agent, &d.Session); err != nil {
 			return nil, err
 		}
 		d.TS, _ = time.Parse(time.RFC3339, ts)
@@ -402,6 +465,63 @@ FROM equity GROUP BY bucket ORDER BY bucket DESC`
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// SaveAgentAction persists a traced agent tool invocation and returns its id.
+func (s *Store) SaveAgentAction(a AgentAction) (int64, error) {
+	if a.TS.IsZero() {
+		a.TS = time.Now().UTC()
+	}
+	res, err := s.db.Exec(`INSERT INTO agent_actions
+(ts, agent, session, decision_id, tool, args, result, error, duration_ms, mutating)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.TS.UTC().Format(time.RFC3339), a.Agent, a.Session, a.DecisionID, a.Tool,
+		a.Args, a.Result, a.Error, a.DurationMS, boolInt(a.Mutating))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ListAgentActions returns recent traced tool invocations, newest first.
+// decisionID > 0 filters to actions linked to that decision.
+func (s *Store) ListAgentActions(decisionID int64, limit int) ([]AgentAction, error) {
+	q := `SELECT id, ts, agent, session, decision_id, tool, args, result, error, duration_ms, mutating FROM agent_actions`
+	var args []any
+	if decisionID > 0 {
+		q += ` WHERE decision_id = ?`
+		args = append(args, decisionID)
+	}
+	q += ` ORDER BY id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentAction
+	for rows.Next() {
+		var a AgentAction
+		var ts string
+		var mut int
+		if err := rows.Scan(&a.ID, &ts, &a.Agent, &a.Session, &a.DecisionID, &a.Tool, &a.Args, &a.Result, &a.Error, &a.DurationMS, &mut); err != nil {
+			return nil, err
+		}
+		a.TS, _ = time.Parse(time.RFC3339, ts)
+		a.Mutating = mut != 0
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }

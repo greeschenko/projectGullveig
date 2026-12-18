@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,12 +18,45 @@ import (
 
 // Client talks to the gullveigd HTTP control API.
 type Client struct {
-	base string
-	hc   *http.Client
+	base  string
+	hc    *http.Client
+	token string
 }
 
 func New(base string) *Client {
 	return &Client{base: strings.TrimRight(base, "/"), hc: &http.Client{Timeout: 90 * time.Second}}
+}
+
+// SetToken configures an optional bearer token sent with every request.
+func (c *Client) SetToken(token string) { c.token = token }
+
+type decisionCtxKey struct{}
+
+// WithDecisionID attaches a decision id to the request context; mcpbridge sends
+// it as X-Decision-ID so daemon events can be correlated with the decision.
+func WithDecisionID(ctx context.Context, id int64) context.Context {
+	return context.WithValue(ctx, decisionCtxKey{}, id)
+}
+
+// DecisionIDFromContext returns the decision id attached to ctx (0 if none).
+func DecisionIDFromContext(ctx context.Context) int64 {
+	if v, ok := ctx.Value(decisionCtxKey{}).(int64); ok {
+		return v
+	}
+	return 0
+}
+
+// AgentActionInput describes one traced MCP tool invocation.
+type AgentActionInput struct {
+	Agent      string `json:"agent"`
+	Session    string `json:"session"`
+	DecisionID int64  `json:"decisionId"`
+	Tool       string `json:"tool"`
+	Args       string `json:"args"`
+	Result     string `json:"result"`
+	Error      string `json:"error"`
+	DurationMS int64  `json:"durationMs"`
+	Mutating   bool   `json:"mutating"`
 }
 
 type BotView struct {
@@ -68,6 +102,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (int, []
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if id := DecisionIDFromContext(ctx); id > 0 {
+		req.Header.Set("X-Decision-ID", strconv.FormatInt(id, 10))
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
@@ -175,16 +215,56 @@ func (c *Client) EmergencyStop(ctx context.Context) error {
 }
 
 func (c *Client) ReportDecision(ctx context.Context, summary, rationale, action string) error {
+	_, err := c.ReportDecisionID(ctx, summary, rationale, action, "", "")
+	return err
+}
+
+// ReportDecisionID records a decision with optional agent/session identity and
+// returns the assigned decision id.
+func (c *Client) ReportDecisionID(ctx context.Context, summary, rationale, action, agent, session string) (int64, error) {
 	status, data, err := c.do(ctx, http.MethodPost, "/agent/decision", map[string]any{
-		"summary": summary, "rationale": rationale, "action": action,
+		"summary": summary, "rationale": rationale, "action": action, "agent": agent, "session": session,
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if status != http.StatusOK {
-		return apiError(status, data)
+		return 0, apiError(status, data)
 	}
-	return nil
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(data, &out)
+	return out.ID, nil
+}
+
+// RecordAgentAction persists a traced MCP tool invocation.
+func (c *Client) RecordAgentAction(ctx context.Context, in AgentActionInput) (int64, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/agent/actions", in)
+	if err != nil {
+		return 0, err
+	}
+	if status != http.StatusOK {
+		return 0, apiError(status, data)
+	}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(data, &out)
+	return out.ID, nil
+}
+
+// AgentActions returns recent traced agent tool invocations.
+func (c *Client) AgentActions(ctx context.Context, decisionID int64, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q := url.Values{}
+	q.Set("limit", fmt.Sprintf("%d", limit))
+	if decisionID > 0 {
+		q.Set("decision_id", fmt.Sprintf("%d", decisionID))
+	}
+	return c.getJSON(ctx, "/agent/actions?"+q.Encode())
 }
 
 // Market analytics.

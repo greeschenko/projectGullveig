@@ -32,11 +32,26 @@ func newObsServer(t *testing.T) (*httptest.Server, *observability.Tracker, *obse
 	srv.SetEquityTotals(func(limit int) (any, error) { return equityRows, nil })
 	srv.SetDecisions(func(limit int) (any, error) { return decisionRows, nil })
 	var saved []string
-	srv.SetDecisionSaver(func(summary, rationale, action string) error {
-		saved = append(saved, action)
-		return nil
+	srv.SetDecisionSaver(func(summary, rationale, action, agent, session string) (int64, error) {
+		saved = append(saved, action+"|"+agent+"|"+session)
+		return int64(len(saved)), nil
 	})
 	savedDecisions = &saved
+	var actions []AgentActionInput
+	srv.SetAgentActionSaver(func(in AgentActionInput) (int64, error) {
+		actions = append(actions, in)
+		return int64(len(actions)), nil
+	})
+	srv.SetAgentActions(func(decisionID int64, limit int) (any, error) {
+		out := []map[string]any{}
+		for _, a := range actions {
+			if decisionID > 0 && a.DecisionID != decisionID {
+				continue
+			}
+			out = append(out, map[string]any{"tool": a.Tool, "decisionId": a.DecisionID, "agent": a.Agent, "mutating": a.Mutating})
+		}
+		return out, nil
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, tracker, reg, mgr
@@ -99,12 +114,15 @@ func TestObservabilityHistoryEndpoints(t *testing.T) {
 	ts, _, _, _ := newObsServer(t)
 	// decision save via agent/decision
 	resp, out := doJSON(t, http.MethodPost, ts.URL+"/agent/decision", map[string]any{
-		"summary": "Start grid", "rationale": "ok", "action": "start_bot",
+		"summary": "Start grid", "rationale": "ok", "action": "start_bot", "agent": "agent-x", "session": "s1",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("decision save code=%d body=%v", resp.StatusCode, out)
 	}
-	if savedDecisions == nil || len(*savedDecisions) != 1 || (*savedDecisions)[0] != "start_bot" {
+	if out["id"] != float64(1) {
+		t.Fatalf("decision id missing: %v", out)
+	}
+	if savedDecisions == nil || len(*savedDecisions) != 1 || (*savedDecisions)[0] != "start_bot|agent-x|s1" {
 		t.Fatalf("decision saver not called: %v", savedDecisions)
 	}
 	checks := []struct {
@@ -146,6 +164,26 @@ func TestObservabilityHistoryEndpoints(t *testing.T) {
 	bad.Body.Close()
 	if bad.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid forward payload code=%d", bad.StatusCode)
+	}
+	// agent action tracing + alert for mutating action without decision
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/agent/actions", map[string]any{
+		"agent": "agent-x", "session": "s1", "decisionId": 1, "tool": "start_bot",
+		"args": `{"symbol":"ETHUSDT"}`, "result": "started", "durationMs": 7, "mutating": true,
+	})
+	if resp.StatusCode != http.StatusOK || out["id"] != float64(1) {
+		t.Fatalf("agent action post code=%d body=%v", resp.StatusCode, out)
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/agent/actions?decision_id=1", nil)
+	if arr, _ := out["actions"].([]any); resp.StatusCode != http.StatusOK || len(arr) != 1 {
+		t.Fatalf("agent actions list %d %v", resp.StatusCode, out)
+	}
+	// mutating without decision raises alert
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/agent/actions", map[string]any{
+		"agent": "agent-x", "tool": "stop_bot", "mutating": true,
+	})
+	_, stOut := doJSON(t, http.MethodGet, ts.URL+"/status", nil)
+	if alerts, _ := stOut["alerts"].([]any); len(alerts) < 1 {
+		t.Fatalf("expected unlinked action alert, alerts=%v", stOut["alerts"])
 	}
 	// verify reconcile handler records tracker
 	_ = context.Background()

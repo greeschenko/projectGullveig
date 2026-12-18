@@ -54,8 +54,23 @@ type (
 	TradesFunc       func(botID string, limit int) (any, error)
 	EquityTotalsFunc func(limit int) (any, error)
 	DecisionsFunc    func(limit int) (any, error)
-	DecisionSaver    func(summary, rationale, action string) error
+	DecisionSaver    func(summary, rationale, action, agent, session string) (int64, error)
+	AgentActionsFunc func(decisionID int64, limit int) (any, error)
+	AgentActionSaver func(AgentActionInput) (int64, error)
 )
+
+// AgentActionInput is a traced MCP/agent tool invocation sent by mcpserver.
+type AgentActionInput struct {
+	Agent      string `json:"agent"`
+	Session    string `json:"session"`
+	DecisionID int64  `json:"decisionId"`
+	Tool       string `json:"tool"`
+	Args       string `json:"args"`
+	Result     string `json:"result"`
+	Error      string `json:"error"`
+	DurationMS int64  `json:"durationMs"`
+	Mutating   bool   `json:"mutating"`
+}
 
 // Server exposes the control plane over HTTP.
 type Server struct {
@@ -76,6 +91,8 @@ type Server struct {
 	equityTotals  EquityTotalsFunc
 	decisions     DecisionsFunc
 	decisionSaver DecisionSaver
+	agentActions  AgentActionsFunc
+	actionSaver   AgentActionSaver
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -124,6 +141,12 @@ func (s *Server) SetDecisions(f DecisionsFunc) { s.decisions = f }
 // SetDecisionSaver attaches a persistence hook for agent decisions.
 func (s *Server) SetDecisionSaver(f DecisionSaver) { s.decisionSaver = f }
 
+// SetAgentActions attaches an agent tool-invocation history source.
+func (s *Server) SetAgentActions(f AgentActionsFunc) { s.agentActions = f }
+
+// SetAgentActionSaver attaches a persistence hook for agent tool invocations.
+func (s *Server) SetAgentActionSaver(f AgentActionSaver) { s.actionSaver = f }
+
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
 		s.bus.Publish(events.Event{Type: eventType, Data: data})
@@ -156,6 +179,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
 	mux.HandleFunc("POST /resume", s.handleResume)
 	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
+	mux.HandleFunc("POST /agent/actions", s.handlePostAgentAction)
+	mux.HandleFunc("GET /agent/actions", s.handleGetAgentActions)
 	mux.HandleFunc("GET /symbols", s.handleSymbols)
 	mux.HandleFunc("GET /market/stats", s.handleMarketStats)
 	mux.HandleFunc("GET /market/forecast", s.handleMarketForecast)
@@ -265,7 +290,7 @@ func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.publish("bot.started", map[string]any{"id": id, "symbol": req.Symbol, "strategy": req.Strategy})
+	s.publish("bot.started", withDecisionID(map[string]any{"id": id, "symbol": req.Symbol, "strategy": req.Strategy}, decisionIDFromRequest(r)))
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
@@ -277,7 +302,7 @@ func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	s.publish("bot.stopped", map[string]any{"id": id})
+	s.publish("bot.stopped", withDecisionID(map[string]any{"id": id}, decisionIDFromRequest(r)))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -290,14 +315,14 @@ func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.publish("risk.emergency_stop", map[string]any{})
+	s.publish("risk.emergency_stop", withDecisionID(map[string]any{}, decisionIDFromRequest(r)))
 	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped"})
 }
 
 // handleResume disengages the kill switch so new bots may start.
-func (s *Server) handleResume(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	s.mgr.Resume()
-	s.publish("risk.resume", map[string]any{})
+	s.publish("risk.resume", withDecisionID(map[string]any{}, decisionIDFromRequest(r)))
 	writeJSON(w, http.StatusOK, map[string]any{"status": "resumed"})
 }
 
@@ -305,6 +330,8 @@ type decisionRequest struct {
 	Summary   string `json:"summary"`
 	Rationale string `json:"rationale"`
 	Action    string `json:"action"`
+	Agent     string `json:"agent,omitempty"`
+	Session   string `json:"session,omitempty"`
 }
 
 // handleAgentDecision records an agent's reasoning and publishes it for the UI.
@@ -318,18 +345,78 @@ func (s *Server) handleAgentDecision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "summary is required")
 		return
 	}
+	var id int64
 	if s.decisionSaver != nil {
-		if err := s.decisionSaver(d.Summary, d.Rationale, d.Action); err != nil {
+		var err error
+		id, err = s.decisionSaver(d.Summary, d.Rationale, d.Action, d.Agent, d.Session)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, "persist decision: "+err.Error())
 			return
 		}
 	}
 	s.publish("agent.action", map[string]any{
-		"summary":   d.Summary,
-		"rationale": d.Rationale,
-		"action":    d.Action,
+		"id": id, "summary": d.Summary, "rationale": d.Rationale, "action": d.Action,
+		"agent": d.Agent, "session": d.Session,
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"status": "recorded"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "recorded", "id": id})
+}
+
+func (s *Server) handlePostAgentAction(w http.ResponseWriter, r *http.Request) {
+	var in AgentActionInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if in.Tool == "" {
+		writeError(w, http.StatusBadRequest, "tool is required")
+		return
+	}
+	if s.actionSaver == nil {
+		writeError(w, http.StatusNotImplemented, "agent action sink not configured")
+		return
+	}
+	id, err := s.actionSaver(in)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "persist agent action: "+err.Error())
+		return
+	}
+	if in.Mutating && in.DecisionID == 0 && s.tracker != nil {
+		s.tracker.Raise(observability.Alert{
+			Severity: observability.SeverityWarning, Type: "agent_action_without_decision",
+			Message: fmt.Sprintf("%s called %s without a linked decision", in.Agent, in.Tool),
+		})
+	}
+	s.publish("agent.tool", map[string]any{
+		"id": id, "agent": in.Agent, "session": in.Session, "decisionId": in.DecisionID,
+		"tool": in.Tool, "durationMs": in.DurationMS, "error": in.Error, "mutating": in.Mutating,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func (s *Server) handleGetAgentActions(w http.ResponseWriter, r *http.Request) {
+	if s.agentActions == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"actions": []any{}})
+		return
+	}
+	decisionID, _ := strconv.ParseInt(r.URL.Query().Get("decision_id"), 10, 64)
+	data, err := s.agentActions(decisionID, clampLimit(r, 100, 1000))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actions": data})
+}
+
+func decisionIDFromRequest(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(r.Header.Get("X-Decision-ID"), 10, 64)
+	return id
+}
+
+func withDecisionID(data map[string]any, id int64) map[string]any {
+	if id > 0 {
+		data["decisionId"] = id
+	}
+	return data
 }
 
 func (s *Server) handleSymbols(w http.ResponseWriter, _ *http.Request) {
@@ -395,7 +482,7 @@ func (s *Server) handlePutRisk(w http.ResponseWriter, r *http.Request) {
 	if s.settingsSaver != nil {
 		_ = s.settingsSaver(l)
 	}
-	s.publish("settings.risk", map[string]any{})
+	s.publish("settings.risk", withDecisionID(map[string]any{}, decisionIDFromRequest(r)))
 	writeJSON(w, http.StatusOK, l)
 }
 
@@ -438,7 +525,7 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.publish("bot.updated", map[string]any{"id": id})
+	s.publish("bot.updated", withDecisionID(map[string]any{"id": id}, decisionIDFromRequest(r)))
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
 

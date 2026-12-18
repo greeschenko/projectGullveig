@@ -42,7 +42,10 @@ func newObsWebServer(t *testing.T) (*httptest.Server, *Server) {
 		return []store.TradeRecord{{ID: 1, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 2000, Qty: 0.01, Fee: 0.02, OrderID: "o-1", TS: now}}, nil
 	})
 	srv.SetDecisions(func(int) ([]store.DecisionRecord, error) {
-		return []store.DecisionRecord{{ID: 1, TS: now, Action: "start_bot", Summary: "Start grid", Rationale: "forecast range"}}, nil
+		return []store.DecisionRecord{{ID: 1, TS: now, Action: "start_bot", Summary: "Start grid", Rationale: "forecast range", Agent: "test-agent", Session: "s1"}}, nil
+	})
+	srv.SetAgentActions(func(decisionID int64, limit int) ([]store.AgentAction, error) {
+		return []store.AgentAction{{ID: 1, TS: now.Add(time.Second), Agent: "test-agent", Session: "s1", DecisionID: 1, Tool: "start_bot", Args: `{"symbol":"ETHUSDT"}`, Result: "started bot bot-1", DurationMS: 5, Mutating: true}}, nil
 	})
 	srv.SetEquityTotals(func(int) ([]store.EquityTotal, error) {
 		return []store.EquityTotal{{Bucket: "2026-12-17T10:00", TS: now, NetWorth: 1000, Realized: 1, Unrealized: 2}}, nil
@@ -76,7 +79,7 @@ func TestStatusPartialShowsHaltedDriftAndAlerts(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	text := string(body)
-	for _, want := range []string{"Daemon OK", "DRIFT WARN", "quote drift detected", "Budget:"} {
+	for _, want := range []string{"Daemon OK", "DRIFT WARN", "quote drift detected", "Budget:", "Recent agent decisions", "Start grid", "/obs/agent?decision=1"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status partial missing %q:\n%s", want, text)
 		}
@@ -142,6 +145,30 @@ func TestDashboardHasReconnectAndPolling(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("dashboard missing %q", want)
 		}
+	}
+}
+
+func TestAgentTimelineFilterAndExport(t *testing.T) {
+	ts, _ := newObsWebServer(t)
+	resp, err := http.Get(ts.URL + "/obs/agent?decision=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	text := string(body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(text, "decision #1") || !strings.Contains(text, "started bot bot-1") {
+		t.Fatalf("agent page bad: %d %s", resp.StatusCode, text)
+	}
+	if strings.Contains(text, "bot.started") {
+		// filtered timeline should not include unrelated audit entries
+		t.Fatalf("filtered timeline should exclude audit: %s", text)
+	}
+	resp, _ = http.Get(ts.URL + "/obs/agent?format=json")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), `"timeline"`) || !strings.Contains(string(body), `test-agent/s1`) {
+		t.Fatalf("json export bad: %s", body)
 	}
 }
 

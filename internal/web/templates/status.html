@@ -32,6 +32,12 @@
       {{else}}<div class="muted">No reconcile data yet.</div>{{end}}
     </div>
   </div>
+  {{if .Decisions}}
+  <div class="card">
+    <h2>Recent agent decisions</h2>
+    <ul class="alerts">{{range .Decisions}}<li><span class="badge info">#{{.ID}}</span> {{.TS.Format "15:04:05"}} <b>{{.Action}}</b> — {{.Summary}} <span class="muted">{{.Agent}}{{if .Session}}/{{.Session}}{{end}}</span> <a href="/obs/agent?decision={{.ID}}">trace</a></li>{{end}}</ul>
+  </div>
+  {{end}}
   {{if .Alerts}}
   <div class="card">
     <h2>Recent alerts</h2>

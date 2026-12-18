@@ -166,8 +166,27 @@ func main() {
 		apiServer.SetTrades(func(botID string, limit int) (any, error) { return st.ListTrades(botID, limit) })
 		apiServer.SetEquityTotals(func(limit int) (any, error) { return st.ListEquityTotals(limit) })
 		apiServer.SetDecisions(func(limit int) (any, error) { return st.ListDecisions(limit) })
-		apiServer.SetDecisionSaver(func(summary, rationale, action string) error {
-			return st.SaveDecision(summary, rationale, action, time.Now())
+		apiServer.SetDecisionSaver(func(summary, rationale, action, agent, session string) (int64, error) {
+			now := time.Now()
+			id, err := st.SaveDecisionFull(summary, rationale, action, agent, session, now)
+			if err == nil {
+				actor := agent
+				if actor == "" {
+					actor = "agent"
+				}
+				_ = st.RecordAudit(actor, "agent.decision", fmt.Sprintf("#%d %s session=%s", id, action, session), now)
+			}
+			return id, err
+		})
+		apiServer.SetAgentActionSaver(func(in api.AgentActionInput) (int64, error) {
+			return st.SaveAgentAction(store.AgentAction{
+				TS: time.Now(), Agent: in.Agent, Session: in.Session, DecisionID: in.DecisionID,
+				Tool: in.Tool, Args: in.Args, Result: in.Result, Error: in.Error,
+				DurationMS: in.DurationMS, Mutating: in.Mutating,
+			})
+		})
+		apiServer.SetAgentActions(func(decisionID int64, limit int) (any, error) {
+			return st.ListAgentActions(decisionID, limit)
 		})
 		apiServer.SetSettingsSaver(func(l manager.RiskLimits) error {
 			b, err := json.Marshal(l)

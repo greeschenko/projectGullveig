@@ -4,8 +4,8 @@
 {{template "nav" .}}
 <main><div class="card"><h2>Agent decisions</h2>
 {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
-<table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Summary</th><th>Rationale</th></tr></thead><tbody>
-{{range .Decisions}}<tr><td>{{.TS.Format "2006-01-02 15:04:05"}}</td><td>{{.Action}}</td><td>{{.Summary}}</td><td>{{.Rationale}}</td></tr>
-{{else}}<tr><td colspan="4" class="muted">No decisions recorded.</td></tr>{{end}}
+<table><thead><tr><th>#</th><th>Time (UTC)</th><th>Agent</th><th>Action</th><th>Summary</th><th>Rationale</th><th>Trace</th></tr></thead><tbody>
+{{range .Decisions}}<tr><td>{{.ID}}</td><td>{{.TS.Format "2006-01-02 15:04:05"}}</td><td>{{.Agent}}{{if .Session}}/{{.Session}}{{end}}</td><td>{{.Action}}</td><td>{{.Summary}}</td><td>{{.Rationale}}</td><td><a href="/obs/agent?decision={{.ID}}">trace</a></td></tr>
+{{else}}<tr><td colspan="7" class="muted">No decisions recorded.</td></tr>{{end}}
 </tbody></table></div></main></body></html>
 {{end}}

@@ -39,6 +39,8 @@ func (testStrategy) OnTick(context.Context, strategy.Market) error { return nil 
 func (testStrategy) OnFill(context.Context, strategy.Fill) error   { return nil }
 func (testStrategy) State() any                                    { return nil }
 
+var testActions *[]api.AgentActionInput
+
 func newDaemon(t *testing.T) *mcpbridge.Client {
 	t.Helper()
 	mgr := manager.New(1000, 10,
@@ -70,6 +72,27 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 	srv.SetTrades(func(string, int) (any, error) { return []map[string]any{{"symbol": "ETHUSDT"}}, nil })
 	srv.SetEquityTotals(func(int) (any, error) { return []map[string]any{{"NetWorth": 100.0}}, nil })
 	srv.SetDecisions(func(int) (any, error) { return []map[string]any{{"summary": "start grid"}}, nil })
+	var nextDecision int64
+	srv.SetDecisionSaver(func(summary, rationale, action, agent, session string) (int64, error) {
+		nextDecision++
+		return nextDecision, nil
+	})
+	actions := &[]api.AgentActionInput{}
+	srv.SetAgentActionSaver(func(in api.AgentActionInput) (int64, error) {
+		*actions = append(*actions, in)
+		return int64(len(*actions)), nil
+	})
+	srv.SetAgentActions(func(decisionID int64, limit int) (any, error) {
+		out := []api.AgentActionInput{}
+		for _, a := range *actions {
+			if decisionID > 0 && a.DecisionID != decisionID {
+				continue
+			}
+			out = append(out, a)
+		}
+		return out, nil
+	})
+	testActions = actions
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return mcpbridge.New(ts.URL)
@@ -112,6 +135,7 @@ func TestMCPToolsListed(t *testing.T) {
 		"get_risk_limits", "set_risk_limits", "suggest_grid",
 		"get_market_forecast", "get_news_sentiment",
 		"get_status", "get_reconcile", "get_audit", "get_trades", "get_equity", "get_decisions",
+		"get_agent_actions",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -129,7 +153,7 @@ func TestMCPToolCalls(t *testing.T) {
 	ic := newClient(t, cl)
 	ctx := context.Background()
 
-	// report_decision
+	// report_decision -> returns decision id
 	r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{
 		Name:      "report_decision",
 		Arguments: map[string]any{"summary": "hello", "action": "none"},
@@ -139,6 +163,9 @@ func TestMCPToolCalls(t *testing.T) {
 	}
 	if len(r.Content) == 0 {
 		t.Fatal("report_decision returned no content")
+	}
+	if txt := contentText(r.Content); !strings.Contains(txt, `"id": 1`) {
+		t.Fatalf("report_decision should return id 1: %s", txt)
 	}
 
 	// start_bot
@@ -189,6 +216,18 @@ func TestMCPToolCalls(t *testing.T) {
 	if txt := contentText(r.Content); !strings.Contains(txt, "ETHUSDT") || !strings.Contains(txt, "bullish") {
 		t.Fatalf("news content unexpected: %s", txt)
 	}
+	if testActions == nil || len(*testActions) == 0 {
+		t.Fatal("expected traced agent actions")
+	}
+	foundLinked := false
+	for _, a := range *testActions {
+		if a.Tool == "start_bot" && a.DecisionID == 1 && a.Mutating && a.Agent == "mcp-agent" {
+			foundLinked = true
+		}
+	}
+	if !foundLinked {
+		t.Fatalf("start_bot action not linked to decision: %+v", *testActions)
+	}
 
 	// observability tools
 	for _, tc := range []struct {
@@ -202,6 +241,7 @@ func TestMCPToolCalls(t *testing.T) {
 		{"get_trades", map[string]any{"limit": 5}, "ETHUSDT"},
 		{"get_equity", map[string]any{"limit": 5}, "NetWorth"},
 		{"get_decisions", map[string]any{"limit": 5}, "start grid"},
+		{"get_agent_actions", map[string]any{"limit": 5}, "start_bot"},
 	} {
 		r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: tc.name, Arguments: tc.args}})
 		if err != nil {

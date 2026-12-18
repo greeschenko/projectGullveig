@@ -3,8 +3,12 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net/http"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"greeschenko/projectGullveig/internal/forecast"
@@ -26,6 +30,7 @@ type (
 	ReconcileStatusFunc func() observability.ReconcileStatus
 	AlertsFunc          func(limit int) []observability.Alert
 	ForwardFunc         func() []observability.ForwardRun
+	AgentActionsFunc    func(decisionID int64, limit int) ([]store.AgentAction, error)
 )
 
 // SetAudit attaches an audit-log source.
@@ -58,11 +63,15 @@ func (s *Server) SetAlerts(f AlertsFunc) { s.alerts = f }
 // SetForward attaches a forward-run summary source.
 func (s *Server) SetForward(f ForwardFunc) { s.forward = f }
 
+// SetAgentActions attaches an agent tool-invocation source.
+func (s *Server) SetAgentActions(f AgentActionsFunc) { s.agentActions = f }
+
 type statusData struct {
 	Risk         manager.RiskStatus
 	Reconcile    observability.ReconcileStatus
 	HasReconcile bool
 	Alerts       []observability.Alert
+	Decisions    []store.DecisionRecord
 	Now          time.Time
 }
 
@@ -75,6 +84,11 @@ func (s *Server) buildStatusData() statusData {
 	}
 	if s.alerts != nil {
 		data.Alerts = s.alerts(5)
+	}
+	if s.decisions != nil {
+		if ds, err := s.decisions(5); err == nil {
+			data.Decisions = ds
+		}
 	}
 	return data
 }
@@ -266,4 +280,115 @@ func (s *Server) handleAlertsPage(w http.ResponseWriter, _ *http.Request) {
 		data.Alerts = s.alerts(100)
 	}
 	s.render(w, "alerts", data)
+}
+
+type timelineEntry struct {
+	Time       time.Time `json:"time"`
+	Kind       string    `json:"kind"`
+	Agent      string    `json:"agent,omitempty"`
+	Summary    string    `json:"summary"`
+	Detail     string    `json:"detail,omitempty"`
+	DecisionID int64     `json:"decisionId,omitempty"`
+	Warning    bool      `json:"warning,omitempty"`
+}
+
+type agentPageData struct {
+	Entries        []timelineEntry
+	DecisionFilter int64
+	Error          string
+}
+
+func (s *Server) handleAgentPage(w http.ResponseWriter, r *http.Request) {
+	filter, _ := strconv.ParseInt(r.URL.Query().Get("decision"), 10, 64)
+	data := agentPageData{DecisionFilter: filter}
+	var entries []timelineEntry
+
+	if s.decisions != nil {
+		if ds, err := s.decisions(300); err != nil {
+			data.Error = err.Error()
+		} else {
+			for _, d := range ds {
+				if filter > 0 && d.ID != filter {
+					continue
+				}
+				agent := d.Agent
+				if d.Session != "" {
+					if agent != "" {
+						agent += "/"
+					}
+					agent += d.Session
+				}
+				entries = append(entries, timelineEntry{
+					Time: d.TS, Kind: "decision", Agent: agent,
+					Summary:    fmt.Sprintf("#%d %s", d.ID, d.Action),
+					Detail:     strings.TrimSpace(d.Summary + " — " + d.Rationale),
+					DecisionID: d.ID,
+				})
+			}
+		}
+	}
+	if s.agentActions != nil {
+		acts, err := s.agentActions(filter, 300)
+		if err != nil {
+			data.Error = err.Error()
+		} else {
+			for _, a := range acts {
+				agent := a.Agent
+				if a.Session != "" {
+					if agent != "" {
+						agent += "/"
+					}
+					agent += a.Session
+				}
+				detail := a.Args
+				if a.Result != "" {
+					detail += " → " + a.Result
+				}
+				if a.Error != "" {
+					detail += " ERROR: " + a.Error
+				}
+				detail = fmt.Sprintf("%s (%dms)", detail, a.DurationMS)
+				entries = append(entries, timelineEntry{
+					Time: a.TS, Kind: "tool", Agent: agent,
+					Summary: a.Tool, Detail: detail, DecisionID: a.DecisionID,
+					Warning: a.Mutating && a.DecisionID == 0,
+				})
+			}
+		}
+	}
+	if filter == 0 {
+		if s.audit != nil {
+			if recs, err := s.audit(100); err == nil {
+				for _, a := range recs {
+					entries = append(entries, timelineEntry{
+						Time: a.TS, Kind: "audit", Agent: a.Actor, Summary: a.Action, Detail: a.Detail,
+					})
+				}
+			}
+		}
+		if s.trades != nil {
+			if trs, err := s.trades("", 100); err == nil {
+				for _, tr := range trs {
+					entries = append(entries, timelineEntry{
+						Time: tr.TS, Kind: "trade", Agent: tr.BotID,
+						Summary: fmt.Sprintf("%s %s @ %.4f x %.6f", tr.Side, tr.Symbol, tr.Price, tr.Qty),
+						Detail:  fmt.Sprintf("fee=%.6f order=%s", tr.Fee, tr.OrderID),
+					})
+				}
+			}
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Time.After(entries[j].Time) })
+	if len(entries) > 300 {
+		entries = entries[:300]
+	}
+	data.Entries = entries
+	if r.URL.Query().Get("format") == "json" {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"decision": filter, "generatedAt": time.Now().UTC(), "timeline": entries,
+		})
+		return
+	}
+	s.render(w, "agent", data)
 }

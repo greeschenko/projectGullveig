@@ -43,6 +43,7 @@ type Server struct {
 	reconcileStatus ReconcileStatusFunc
 	alerts          AlertsFunc
 	forward         ForwardFunc
+	agentActions    AgentActionsFunc
 }
 
 // EquityFunc returns a bot's equity history.
@@ -117,6 +118,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /obs/forecast", s.handleForecastPage)
 	mux.HandleFunc("GET /obs/logs", s.handleLogsPage)
 	mux.HandleFunc("GET /obs/alerts", s.handleAlertsPage)
+	mux.HandleFunc("GET /obs/agent", s.handleAgentPage)
 }
 
 type botRow struct {

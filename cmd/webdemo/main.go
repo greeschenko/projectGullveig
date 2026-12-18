@@ -70,7 +70,10 @@ func main() {
 		{ID: 1, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 1990, Qty: 0.01, Fee: 0.0199, OrderID: "sim-1", TS: now},
 	}
 	decisionRows := []store.DecisionRecord{
-		{ID: 1, TS: now, Action: "start_bot", Summary: "Start grid", Rationale: "forecast=range; news=neutral"},
+		{ID: 1, TS: now, Action: "start_bot", Summary: "Start grid", Rationale: "forecast=range; news=neutral", Agent: "webdemo-agent", Session: "demo-1"},
+	}
+	actionRows := []store.AgentAction{
+		{ID: 1, TS: now.Add(time.Second), Agent: "webdemo-agent", Session: "demo-1", DecisionID: 1, Tool: "start_bot", Args: `{"symbol":"ETHUSDT"}`, Result: "started bot bot-1", DurationMS: 12, Mutating: true},
 	}
 	equityRows := []store.EquityTotal{
 		{Bucket: now.Add(-2 * time.Minute).Format("2006-01-02T15:04"), TS: now.Add(-2 * time.Minute), NetWorth: 100000},
@@ -87,6 +90,7 @@ func main() {
 	apiSrv.SetTrades(func(string, int) (any, error) { return tradeRows, nil })
 	apiSrv.SetEquityTotals(func(int) (any, error) { return equityRows, nil })
 	apiSrv.SetDecisions(func(int) (any, error) { return decisionRows, nil })
+	apiSrv.SetAgentActions(func(int64, int) (any, error) { return actionRows, nil })
 	apiSrv.SetReconcile(func(context.Context) (api.Reconcile, error) {
 		return api.Reconcile{QuoteExpected: 100000, QuoteActual: 100000, BaseExpected: 100, BaseActual: 100}, nil
 	})
@@ -99,6 +103,7 @@ func main() {
 	webSrv.SetAudit(func(int) ([]store.AuditRecord, error) { return auditRows, nil })
 	webSrv.SetTrades(func(string, int) ([]store.TradeRecord, error) { return tradeRows, nil })
 	webSrv.SetDecisions(func(int) ([]store.DecisionRecord, error) { return decisionRows, nil })
+	webSrv.SetAgentActions(func(int64, int) ([]store.AgentAction, error) { return actionRows, nil })
 	webSrv.SetEquityTotals(func(int) ([]store.EquityTotal, error) { return equityRows, nil })
 	webSrv.SetLogs(func(int) ([]string, error) { return []string{"INFO webdemo started", "INFO mock exchange ready"}, nil })
 	webSrv.SetForecast(func(_ context.Context, symbol, _ string) (forecast.Forecast, error) {

@@ -57,14 +57,23 @@ func (a *simAgent) call(ctx context.Context, name string, args map[string]any) (
 	return b.String(), nil
 }
 
-func (a *simAgent) logDecision(action, summary, rationale string) {
+func (a *simAgent) logDecision(action, summary, rationale string) int64 {
 	ts := time.Now().UTC().Format(time.RFC3339)
 	fmt.Fprintf(a.decisions, "%s | %s | %s | %s\n", ts, action, summary, rationale)
 	_ = a.decisions.Sync()
 	// Publish via MCP report_decision (what a real agent would call).
-	_, _ = a.call(context.Background(), "report_decision", map[string]any{
+	text, err := a.call(context.Background(), "report_decision", map[string]any{
 		"summary": summary, "rationale": rationale, "action": action,
 	})
+	if err != nil {
+		fmt.Println("report_decision err:", err)
+		return 0
+	}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(text), &out)
+	return out.ID
 }
 
 func (a *simAgent) httpJSON(path string) (map[string]any, error) {
@@ -194,10 +203,10 @@ func (a *simAgent) review(ctx context.Context) {
 			why = fmt.Sprintf("atr=%.2f < breakEven*1.05 (be=%.2f)", st.ATR, sg.BreakEvenStep)
 		}
 		if running > 0 {
-			a.logDecision("stop_bot", "Stop bot: grid not viable", why)
+			decisionID := a.logDecision("stop_bot", "Stop bot: grid not viable", why)
 			for _, b := range br {
 				if b.Running && b.Symbol == a.symbol {
-					_, _ = a.call(ctx, "stop_bot", map[string]any{"id": b.ID})
+					_, _ = a.call(ctx, "stop_bot", map[string]any{"id": b.ID, "decision_id": decisionID})
 				}
 			}
 		} else {
@@ -222,11 +231,11 @@ func (a *simAgent) review(ctx context.Context) {
 		if fcAvailable && fc.SuggestedPriceRange > 0 {
 			priceRange = fc.SuggestedPriceRange
 		}
-		a.logDecision("recenter_or_start", "Start/re-center grid",
+		decisionID := a.logDecision("recenter_or_start", "Start/re-center grid",
 			fmt.Sprintf("price=%.2f atr=%.2f step=%.2f viable=%v (%s)", st.LastPrice, st.ATR, sg.Step, viable, reason))
 		for _, b := range br {
 			if b.Running && b.Symbol == a.symbol {
-				_, _ = a.call(ctx, "stop_bot", map[string]any{"id": b.ID})
+				_, _ = a.call(ctx, "stop_bot", map[string]any{"id": b.ID, "decision_id": decisionID})
 			}
 		}
 		startText, err := a.call(ctx, "start_bot", map[string]any{
@@ -234,6 +243,7 @@ func (a *simAgent) review(ctx context.Context) {
 			"budgetQuote": a.budgetQ, "budgetBase": a.budgetB,
 			"startPrice": st.LastPrice, "intervalSeconds": 15,
 			"priceRange": priceRange, "gridSize": float64(a.gridSize), "tradeAmount": a.tradeAmt,
+			"decision_id": decisionID,
 		})
 		fmt.Printf("[review] start_bot -> %s\n", strings.TrimSpace(startText))
 		if err == nil {
@@ -304,7 +314,9 @@ func main() {
 
 	ctx := context.Background()
 	cl := mcpbridge.New(*daemon)
-	srv := mcpserver.New(cl)
+	srv := mcpserver.NewWithOptions(cl, mcpserver.Options{
+		Agent: "agentsim", Session: fmt.Sprintf("agentsim-%d", time.Now().Unix()),
+	})
 	ic, err := mcpclient.NewInProcessClient(srv)
 	if err != nil {
 		fmt.Println("mcp client:", err)
@@ -359,8 +371,8 @@ func main() {
 	}
 
 finish:
-	a.logDecision("emergency_stop", "Experiment complete", fmt.Sprintf("duration=%s", *duration))
-	stopText, err := a.call(ctx, "emergency_stop", nil)
+	decisionID := a.logDecision("emergency_stop", "Experiment complete", fmt.Sprintf("duration=%s", *duration))
+	stopText, err := a.call(ctx, "emergency_stop", map[string]any{"decision_id": decisionID})
 	if err != nil {
 		fmt.Println("emergency_stop err:", err)
 	} else {

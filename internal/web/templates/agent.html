@@ -1,0 +1,21 @@
+{{define "agent"}}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gullveig — Agent timeline</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
+{{template "nav" .}}
+<main><div class="card"><h2>Agent timeline {{if .DecisionFilter}}— decision #{{.DecisionFilter}}{{end}}</h2>
+<div class="inline">
+  {{if .DecisionFilter}}<a href="/obs/agent">Show all</a>{{end}}
+  <a href="/obs/agent?format=json{{if .DecisionFilter}}&decision={{.DecisionFilter}}{{end}}">Export JSON</a>
+</div>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<table><thead><tr><th>Time (UTC)</th><th>Kind</th><th>Agent</th><th>Summary</th><th>Detail</th><th>Decision</th></tr></thead><tbody>
+{{range .Entries}}<tr class="{{if .Warning}}event-warn{{end}}">
+  <td>{{.Time.Format "01-02 15:04:05"}}</td>
+  <td><span class="badge {{if eq .Kind "decision"}}info{{else if eq .Kind "tool"}}neutral{{else if eq .Kind "trade"}}ok{{else}}warning{{end}}">{{.Kind}}</span>{{if .Warning}} <span class="badge crit">unlinked</span>{{end}}</td>
+  <td>{{.Agent}}</td>
+  <td>{{.Summary}}</td>
+  <td class="muted">{{.Detail}}</td>
+  <td>{{if .DecisionID}}<a href="/obs/agent?decision={{.DecisionID}}">#{{.DecisionID}}</a>{{end}}</td>
+</tr>{{else}}<tr><td colspan="6" class="muted">No agent activity recorded.</td></tr>{{end}}
+</tbody></table></div></main></body></html>
+{{end}}

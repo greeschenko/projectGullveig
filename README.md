@@ -129,7 +129,10 @@ Observability surface:
 - `/` dashboard (status cards, halted banner, risk usage, reconcile drift,
   alerts, bot table auto-refresh, budget chart, reconnecting WS live feed);
 - `/obs/forecast`, `/obs/history`, `/obs/trades`, `/obs/audit`,
-  `/obs/decisions`, `/obs/alerts`, `/obs/logs`;
+  `/obs/decisions`, `/obs/agent`, `/obs/alerts`, `/obs/logs`;
+- `/obs/agent` merges agent decisions, traced MCP tool calls, audit and trades
+  into one timeline; `?decision=<id>` filters one decision trace and
+  `?format=json` exports it; dashboard/status panel shows recent agent decisions;
 - `GET /status` (risk/reconcile/alerts/forward JSON), `GET /metrics`
   (Prometheus text), `GET /audit`, `GET /trades`, `GET /equity/totals`,
   `GET /decisions`, `GET /forward`, `POST /forward/{name}` (runner summary).
@@ -156,7 +159,15 @@ Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
 `get_market_stats`, `get_market_forecast`, `get_news_sentiment`, `get_klines`,
 `backtest_grid`, `update_bot_params`, `get_portfolio`, `get_status`,
 `get_reconcile`, `get_audit`, `get_trades`, `get_equity`, `get_decisions`,
-`get_risk_limits`, `set_risk_limits`, `suggest_grid`.
+`get_agent_actions`, `get_risk_limits`, `set_risk_limits`, `suggest_grid`.
+
+`gullveig-mcp` flags: `-agent` (identity recorded in traces), `-session`
+(default generated), `-token` (daemon bearer token). `report_decision` returns a
+decision `id`; mutating tools accept optional `decision_id` to link the action
+to the decision (if omitted, a recent decision from the same session is used;
+unlinked mutating actions raise an `agent_action_without_decision` alert).
+Every MCP tool call is traced (tool, redacted args, result, duration, error)
+and visible on `/obs/agent` / `GET /agent/actions` / `get_agent_actions`.
 
 Register it in your OpenCode MCP configuration (schema varies by version):
 
