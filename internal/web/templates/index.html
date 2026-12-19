@@ -45,22 +45,26 @@
     <a href="/obs/trades">Trades</a>
     <a href="/obs/audit">Audit</a>
     <a href="/obs/decisions">Decisions</a>
-  <a href="/obs/agent">Agent</a>
+    <a href="/obs/agent">Agent</a>
     <a href="/obs/alerts">Alerts</a>
     <a href="/obs/logs">Logs</a>
     <a href="/backtest">Backtest</a>
     <a href="/settings">Settings</a>
-    <span class="muted">Reserved: {{printf "%.2f" .ReservedQuote}}</span>
-    <span class="muted">Available: {{printf "%.2f" .AvailableQuote}}</span>
-    <span class="muted">Net worth: {{printf "%.2f" .NetWorth}}</span>
-    <span class="muted">Realized: {{printf "%.4f" .Realized}}</span>
-    <span class="muted">Unrealized: {{printf "%.4f" .Unrealized}}</span>
-    <span class="muted">Bots: {{len .Bots}}</span>
     <span class="muted">WS: <span id="ws-status" class="badge info">connecting…</span></span>
     <span class="spacer"></span>
     <button hx-post="/ui/resume" hx-target="#bots-table" hx-swap="outerHTML">Resume</button>
     <button class="danger" hx-post="/ui/emergency-stop" hx-target="#bots-table" hx-swap="outerHTML">Emergency stop</button>
   </header>
+  <div class="metrics-bar" id="metrics-bar">
+    <div class="metric"><span class="metric-label">Reserved</span><b>{{printf "%.2f" .ReservedQuote}}</b></div>
+    <div class="metric"><span class="metric-label">Available</span><b>{{printf "%.2f" .AvailableQuote}}</b></div>
+    <div class="metric"><span class="metric-label">Bots equity</span><b>{{printf "%.2f" .NetWorth}}</b></div>
+    <div class="metric"><span class="metric-label">Total PnL</span><b class="{{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} <small>({{printf "%+.2f" .ReturnPct}}%)</small></b></div>
+    <div class="metric"><span class="metric-label">Realized</span><b class="{{if lt .Realized 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .Realized}}</b></div>
+    <div class="metric"><span class="metric-label">Unrealized</span><b class="{{if lt .Unrealized 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .Unrealized}}</b></div>
+    <div class="metric"><span class="metric-label">Fees</span><b>{{printf "%.4f" .Fees}}</b></div>
+    <div class="metric"><span class="metric-label">Bots</span><b>{{len .Bots}}</b></div>
+  </div>
   <div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 5s" hx-swap="innerHTML">Loading status…</div>
   <main>
     <section class="card">

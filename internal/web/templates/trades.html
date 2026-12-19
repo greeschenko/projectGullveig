@@ -2,11 +2,27 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gullveig — Trades</title><link rel="stylesheet" href="/assets/app.css"><script src="/assets/htmx.min.js"></script></head><body>
 {{template "nav" .}}
-<main><div class="card"><h2>Trades {{if .Bot}}— {{.Bot}}{{end}}</h2>
-<form method="get" action="/obs/trades" class="inline"><input name="bot" value="{{.Bot}}" placeholder="bot id filter"><button type="submit">Filter</button></form>
+<main>
+<div class="cards">
+  <div class="card mini"><h2>Trades</h2><b>{{.Stats.Count}}</b> <span class="muted">({{.Stats.Buys}} buy / {{.Stats.Sells}} sell)</span></div>
+  <div class="card mini"><h2>Realized PnL</h2><b class="{{if lt .Stats.Realized 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .Stats.Realized}}</b></div>
+  <div class="card mini"><h2>Fees</h2><b>{{printf "%.4f" .Stats.Fees}}</b></div>
+  <div class="card mini"><h2>Closed win rate</h2><b>{{if gt .Stats.Sells 0}}{{printf "%.1f%%" .Stats.WinRate}}{{else}}n/a{{end}}</b> <span class="muted">{{.Stats.Winners}} / {{.Stats.Sells}}</span></div>
+  <div class="card mini"><h2>Position</h2><b>{{printf "%.6f" .Stats.Position}}</b> <span class="muted">avg {{printf "%.4f" .Stats.AvgEntry}}</span></div>
+</div>
+<div class="card"><h2>Trade log {{if .Bot}}— {{.Bot}}{{end}}</h2>
+<form method="get" action="/obs/trades" class="inline"><input name="bot" value="{{.Bot}}" placeholder="bot id filter"><button type="submit">Filter</button>
+{{if .Bot}}<a href="/ui/bots/{{.Bot}}">Open bot {{.Bot}}</a>{{end}}</form>
 {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
-<table><thead><tr><th>Time (UTC)</th><th>Bot</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Fee</th><th>Order</th></tr></thead><tbody>
-{{range .Trades}}<tr><td>{{.TS.Format "01-02 15:04:05"}}</td><td>{{.BotID}}</td><td>{{.Symbol}}</td><td>{{.Side}}</td><td>{{printf "%.6f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td><td>{{printf "%.6f" .Fee}}</td><td>{{.OrderID}}</td></tr>
-{{else}}<tr><td colspan="8" class="muted">No trades recorded.</td></tr>{{end}}
+<table><thead><tr><th>Time (UTC)</th><th>Bot</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Notional</th><th>Fee</th><th>Pos after</th><th>Avg entry</th><th>Trade PnL</th><th>Cum PnL</th><th>Order</th></tr></thead><tbody>
+{{range .Rows}}<tr class="{{if .IsBuy}}trade-buy{{else}}trade-sell{{end}}">
+<td>{{.Time.Format "01-02 15:04:05"}}</td><td><a href="/ui/bots/{{.BotID}}">{{.BotID}}</a></td><td>{{.Symbol}}</td>
+<td><span class="side {{if .IsBuy}}buy{{else}}sell{{end}}">{{.Side}}</span></td>
+<td>{{printf "%.4f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td><td>{{printf "%.2f" .Notional}}</td><td>{{printf "%.4f" .Fee}}</td>
+<td>{{printf "%.6f" .Position}}</td><td>{{printf "%.4f" .AvgEntry}}</td>
+<td class="{{if lt .Realized 0.0}}neg{{else}}pos{{end}}">{{if not .IsBuy}}{{printf "%+.4f" .Realized}}{{end}}</td>
+<td class="{{if lt .CumulativePnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .CumulativePnL}}</td>
+<td class="muted">{{.OrderID}}</td></tr>
+{{else}}<tr><td colspan="13" class="muted">No trades recorded.</td></tr>{{end}}
 </tbody></table></div></main></body></html>
 {{end}}

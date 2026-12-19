@@ -233,3 +233,22 @@ func TestAgentActionsAndDecisionIDs(t *testing.T) {
 		t.Fatalf("linked actions = %+v err=%v", linked, err)
 	}
 }
+
+func TestGetBotAndFirstLastEquity(t *testing.T) {
+	s := newStore(t)
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	_ = s.SaveBot(BotRecord{ID: "bot-1", Symbol: "ETHUSDT", Strategy: "grid", Status: "stopped", CreatedAt: t0})
+	rec, ok, err := s.GetBot("bot-1")
+	if err != nil || !ok || rec.Status != "stopped" {
+		t.Fatalf("GetBot = %+v ok=%v err=%v", rec, ok, err)
+	}
+	if _, ok, err := s.GetBot("missing"); err != nil || ok {
+		t.Fatalf("missing GetBot ok=%v err=%v", ok, err)
+	}
+	_ = s.SaveEquity(EquityRecord{BotID: "bot-1", TS: t0, NetWorth: 100})
+	_ = s.SaveEquity(EquityRecord{BotID: "bot-1", TS: t0.Add(time.Minute), NetWorth: 110})
+	first, last, err := s.FirstLastEquity("bot-1")
+	if err != nil || first == nil || last == nil || first.NetWorth != 100 || last.NetWorth != 110 {
+		t.Fatalf("FirstLastEquity = %+v %+v err=%v", first, last, err)
+	}
+}

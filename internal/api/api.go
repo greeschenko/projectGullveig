@@ -783,6 +783,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	writeMetric("gullveig_net_worth", "gauge", "Portfolio net worth.", fmt.Sprintf("gullveig_net_worth %.6f", st.Portfolio.TotalNetWorth))
 	writeMetric("gullveig_realized", "gauge", "Portfolio realized PnL.", fmt.Sprintf("gullveig_realized %.6f", st.Portfolio.Realized))
 	writeMetric("gullveig_unrealized", "gauge", "Portfolio unrealized PnL.", fmt.Sprintf("gullveig_unrealized %.6f", st.Portfolio.Unrealized))
+	writeMetric("gullveig_total_pnl", "gauge", "Portfolio total PnL (net worth - initial worth).", fmt.Sprintf("gullveig_total_pnl %.6f", st.Portfolio.TotalPnL))
+	writeMetric("gullveig_fees", "gauge", "Portfolio accumulated fees.", fmt.Sprintf("gullveig_fees %.6f", st.Portfolio.Fees))
 	writeMetric("gullveig_reserved_quote", "gauge", "Reserved quote budget.", fmt.Sprintf("gullveig_reserved_quote %.6f", st.ReservedQuote))
 	writeMetric("gullveig_available_quote", "gauge", "Available quote budget.", fmt.Sprintf("gullveig_available_quote %.6f", st.AvailableQuote))
 	writeMetric("gullveig_drawdown_pct", "gauge", "Current drawdown percent.", fmt.Sprintf("gullveig_drawdown_pct %.6f", st.DrawdownPct))

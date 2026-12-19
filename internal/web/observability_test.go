@@ -200,3 +200,130 @@ func TestWebSocketRejectsCrossOrigin(t *testing.T) {
 		t.Fatalf("expected 403, got resp=%v err=%v", resp, err)
 	}
 }
+
+func TestEnrichTradesAndStats(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	// store returns newest first; chronological sequence: buy 2@100, sell 1@110, buy 1@120, sell 2@130
+	tradesNewestFirst := []store.TradeRecord{
+		{ID: 4, BotID: "bot-1", Symbol: "ETHUSDT", Side: "SELL", Price: 130, Qty: 2, Fee: 0.26, OrderID: "o4", TS: now.Add(3 * time.Minute)},
+		{ID: 3, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 120, Qty: 1, Fee: 0.12, OrderID: "o3", TS: now.Add(2 * time.Minute)},
+		{ID: 2, BotID: "bot-1", Symbol: "ETHUSDT", Side: "SELL", Price: 110, Qty: 1, Fee: 0.11, OrderID: "o2", TS: now.Add(time.Minute)},
+		{ID: 1, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 100, Qty: 2, Fee: 0.20, OrderID: "o1", TS: now},
+	}
+	rows := enrichTrades(tradesNewestFirst)
+	if len(rows) != 4 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	// newest row: sell 2@130 after avg ((2*100+1*120)/3=106.6667) -> realized = (130-106.6667)*2 = 46.6667
+	latest := rows[0]
+	if !approxFloat(latest.Realized, 40) || latest.Position != 0 || !approxFloat(latest.CumulativePnL, 50) {
+		t.Fatalf("latest row wrong: %+v", latest)
+	}
+	// row for sell 1@110 realized +10
+	var sell1 tradeLogRow
+	for _, r := range rows {
+		if r.OrderID == "o2" {
+			sell1 = r
+		}
+	}
+	if !approxFloat(sell1.Realized, 10) || sell1.Position != 1 || !approxFloat(sell1.AvgEntry, 100) {
+		t.Fatalf("sell1 row wrong: %+v", sell1)
+	}
+	st := computeTradeStats(rows)
+	if st.Count != 4 || st.Buys != 2 || st.Sells != 2 || st.Winners != 2 || st.WinRate != 100 {
+		t.Fatalf("stats wrong: %+v", st)
+	}
+	if !approxFloat(st.Fees, 0.69) {
+		t.Fatalf("fees = %v", st.Fees)
+	}
+}
+
+func approxFloat(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < 1e-6
+}
+
+func TestBotDetailRichLiveAndArchived(t *testing.T) {
+	ts, srv := newObsWebServer(t)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	srv.SetTrades(func(botID string, limit int) ([]store.TradeRecord, error) {
+		return []store.TradeRecord{{ID: 1, BotID: botID, Symbol: "ETHUSDT", Side: "BUY", Price: 100, Qty: 1, Fee: 0.1, OrderID: "o1", TS: now}}, nil
+	})
+	if _, err := srv.mgr.Start(context.Background(), manager.StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", Params: map[string]any{"foo": 1.0}, BudgetQuote: 100, BudgetBase: 1, StartPrice: 2000, Interval: time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(ts.URL + "/ui/bots/bot-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	text := string(body)
+	for _, want := range []string{"Total PnL", "Trade log", "Fees", "Strategy:", `hx-get="/ui/bots/bot-1/live"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("bot detail missing %q", want)
+		}
+	}
+	resp, _ = http.Get(ts.URL + "/ui/bots/bot-1/live")
+	b2, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b2), "Trade log") || !strings.Contains(string(b2), "Total PnL") {
+		t.Fatalf("bot live partial bad: %d %s", resp.StatusCode, b2)
+	}
+
+	// Archived bot lookup for stopped/historical bots.
+	srv.SetBotArchive(func(id string) (ArchivedBot, bool) {
+		if id != "bot-old" {
+			return ArchivedBot{}, false
+		}
+		return ArchivedBot{
+			Record: store.BotRecord{ID: "bot-old", Symbol: "ETHUSDT", Strategy: "dca", ParamsJSON: `{"buyQuote":100}`, Status: "stopped", BudgetQuote: 100, BudgetBase: 0, CreatedAt: now},
+			First:  &store.EquityRecord{BotID: "bot-old", TS: now, NetWorth: 100},
+			Last:   &store.EquityRecord{BotID: "bot-old", TS: now.Add(time.Hour), NetWorth: 105, Realized: 5},
+		}, true
+	})
+	resp, err = http.Get(ts.URL + "/ui/bots/bot-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b3, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b3), "archived") || !strings.Contains(string(b3), "5.0000") || !strings.Contains(string(b3), `class="pos"`) {
+		t.Fatalf("archived bot page bad: %d %s", resp.StatusCode, b3)
+	}
+	// Trades page should link to bot and include PnL/cumulative columns.
+	resp, _ = http.Get(ts.URL + "/obs/trades?bot=bot-old")
+	b4, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(b4), "Cum PnL") || !strings.Contains(string(b4), `/ui/bots/bot-old`) {
+		t.Fatalf("trades page lacks enriched log/link: %s", b4)
+	}
+}
+
+func TestDashboardMetricsBar(t *testing.T) {
+	ts, mgr, _ := newTestServer(t)
+	mgr.SetLimits(manager.RiskLimits{MaxBots: 5})
+	if _, err := mgr.Start(context.Background(), manager.StartRequest{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, BudgetBase: 1, StartPrice: 2000, Interval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := http.Get(ts.URL + "/")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	text := string(body)
+	for _, want := range []string{`class="metrics-bar"`, "Total PnL", "Bots equity", "Reserved", "Available", "Fees", "Unrealized"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("dashboard missing metric %q", want)
+		}
+	}
+	// Metrics should live outside the navigation header.
+	headerEnd := strings.Index(text, "</header>")
+	metricsPos := strings.Index(text, `class="metrics-bar"`)
+	if headerEnd < 0 || metricsPos < headerEnd {
+		t.Errorf("metrics bar should be after header (headerEnd=%d metricsPos=%d)", headerEnd, metricsPos)
+	}
+}

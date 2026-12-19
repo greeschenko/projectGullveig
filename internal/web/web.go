@@ -44,6 +44,7 @@ type Server struct {
 	alerts          AlertsFunc
 	forward         ForwardFunc
 	agentActions    AgentActionsFunc
+	botArchive      BotArchiveFunc
 }
 
 // EquityFunc returns a bot's equity history.
@@ -110,6 +111,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings", s.handleSettings)
 	mux.HandleFunc("POST /ui/settings", s.handleUISettings)
 	mux.HandleFunc("GET /ui/bots/{id}", s.handleBotDetail)
+	mux.HandleFunc("GET /ui/bots/{id}/live", s.handleBotDetailLive)
 	mux.HandleFunc("GET /ui/status", s.handleUIStatus)
 	mux.HandleFunc("GET /obs/audit", s.handleAuditPage)
 	mux.HandleFunc("GET /obs/trades", s.handleTradesPage)
@@ -129,6 +131,11 @@ type botRow struct {
 	BudgetQuote float64
 	BudgetBase  float64
 	Realized    float64
+	Unrealized  float64
+	PnL         float64
+	ReturnPct   float64
+	Fees        float64
+	Trades      int
 	Ticks       int64
 	LastError   string
 }
@@ -138,8 +145,12 @@ type dashboardData struct {
 	ReservedQuote  float64
 	AvailableQuote float64
 	NetWorth       float64
+	InitialWorth   float64
+	TotalPnL       float64
+	ReturnPct      float64
 	Realized       float64
 	Unrealized     float64
+	Fees           float64
 	Error          string
 }
 
@@ -148,27 +159,31 @@ func (s *Server) buildData(errMsg string) dashboardData {
 	rows := make([]botRow, 0, len(recs))
 	for _, r := range recs {
 		st := r.Bot.Status()
+		snap := r.Ledger.Snapshot(r.Bot.MarketPrice())
+		init := r.Ledger.InitialWorth()
+		pnl := snap.NetWorth - init
+		ret := 0.0
+		if init > 0 {
+			ret = pnl / init * 100
+		}
+		trades := 0
+		if s.trades != nil {
+			if trs, err := s.trades(r.ID, 0); err == nil {
+				trades = len(trs)
+			}
+		}
 		rows = append(rows, botRow{
-			ID:          r.ID,
-			Symbol:      r.Symbol,
-			Strategy:    r.Strategy,
-			Running:     st.Running,
-			BudgetQuote: r.BudgetQuote,
-			BudgetBase:  r.BudgetBase,
-			Realized:    r.Ledger.Realized(),
-			Ticks:       st.Ticks,
-			LastError:   st.LastError,
+			ID: r.ID, Symbol: r.Symbol, Strategy: r.Strategy, Running: st.Running,
+			BudgetQuote: r.BudgetQuote, BudgetBase: r.BudgetBase,
+			Realized: snap.Realized, Unrealized: snap.Unrealized, PnL: pnl, ReturnPct: ret, Fees: snap.Fees,
+			Trades: trades, Ticks: st.Ticks, LastError: st.LastError,
 		})
 	}
 	p := s.mgr.Portfolio()
 	return dashboardData{
-		Bots:           rows,
-		ReservedQuote:  s.mgr.ReservedQuote(),
-		AvailableQuote: s.mgr.AvailableQuote(),
-		NetWorth:       p.TotalNetWorth,
-		Realized:       p.Realized,
-		Unrealized:     p.Unrealized,
-		Error:          errMsg,
+		Bots: rows, ReservedQuote: s.mgr.ReservedQuote(), AvailableQuote: s.mgr.AvailableQuote(),
+		NetWorth: p.TotalNetWorth, InitialWorth: p.InitialWorth, TotalPnL: p.TotalPnL, ReturnPct: p.ReturnPct,
+		Realized: p.Realized, Unrealized: p.Unrealized, Fees: p.Fees, Error: errMsg,
 	}
 }
 
@@ -426,34 +441,4 @@ func (s *Server) handleUISettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, "settings", settingsData{Limits: l, Message: "Saved."})
-}
-
-// ---- Bot detail ----
-
-type botDetailData struct {
-	ID                      string
-	Symbol                  string
-	Strategy                string
-	Running                 bool
-	BudgetQuote, BudgetBase float64
-	NetWorth, Realized      float64
-	Unrealized              float64
-	Ticks                   int64
-	LastError               string
-}
-
-func (s *Server) handleBotDetail(w http.ResponseWriter, r *http.Request) {
-	rec, ok := s.mgr.Get(r.PathValue("id"))
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	st := rec.Bot.Status()
-	snap := rec.Ledger.Snapshot(rec.Bot.MarketPrice())
-	s.render(w, "botdetail", botDetailData{
-		ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, Running: st.Running,
-		BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
-		NetWorth: snap.NetWorth, Realized: snap.Realized, Unrealized: snap.Unrealized,
-		Ticks: st.Ticks, LastError: st.LastError,
-	})
 }

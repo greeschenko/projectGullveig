@@ -270,6 +270,17 @@ func main() {
 		webServer.SetTrades(func(botID string, limit int) ([]store.TradeRecord, error) { return st.ListTrades(botID, limit) })
 		webServer.SetDecisions(func(limit int) ([]store.DecisionRecord, error) { return st.ListDecisions(limit) })
 		webServer.SetEquityTotals(func(limit int) ([]store.EquityTotal, error) { return st.ListEquityTotals(limit) })
+		webServer.SetBotArchive(func(id string) (web.ArchivedBot, bool) {
+			rec, ok, err := st.GetBot(id)
+			if err != nil || !ok {
+				return web.ArchivedBot{}, false
+			}
+			first, last, err := st.FirstLastEquity(id)
+			if err != nil {
+				first, last = nil, nil
+			}
+			return web.ArchivedBot{Record: rec, First: first, Last: last}, true
+		})
 		webServer.SetSettingsSaver(func(l manager.RiskLimits) error {
 			b, err := json.Marshal(l)
 			if err != nil {

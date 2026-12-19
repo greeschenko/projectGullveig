@@ -13,44 +13,99 @@
 <body>
 {{template "nav" .}}
 <main>
-  <div class="card">
-    <h2>Bot {{.ID}}</h2>
-    <table>
-      <tr><th>Symbol</th><td>{{.Symbol}}</td></tr>
-      <tr><th>Strategy</th><td>{{.Strategy}}</td></tr>
-      <tr><th>Status</th><td>{{if .Running}}<span class="running">running</span>{{else}}<span class="stopped">stopped</span>{{end}}</td></tr>
-      <tr><th>Budget quote</th><td>{{printf "%.2f" .BudgetQuote}}</td></tr>
-      <tr><th>Budget base</th><td>{{printf "%.4f" .BudgetBase}}</td></tr>
-      <tr><th>Net worth</th><td>{{printf "%.2f" .NetWorth}}</td></tr>
-      <tr><th>Realized</th><td>{{printf "%.4f" .Realized}}</td></tr>
-      <tr><th>Unrealized</th><td>{{printf "%.4f" .Unrealized}}</td></tr>
-      <tr><th>Ticks</th><td>{{.Ticks}}</td></tr>
-      <tr><th>Last error</th><td>{{if .LastError}}<span class="stopped">{{.LastError}}</span>{{else}}<span class="muted">none</span>{{end}}</td></tr>
-    </table>
+  <div class="inline"><h2>Bot {{.ID}} {{if .Archived}}<span class="badge neutral">archived</span>{{else if .Running}}<span class="badge ok">running</span>{{else}}<span class="badge crit">stopped</span>{{end}}</h2>
+    <a href="/obs/trades?bot={{.ID}}">Trade log page</a>
+    <a href="/obs/agent">Agent trace</a></div>
+  <div id="bot-live" hx-get="/ui/bots/{{.ID}}/live" hx-trigger="every 5s" hx-swap="outerHTML">
+    {{template "botlive" .}}
   </div>
-  <div class="card">
-    <h2>Equity</h2>
-    <div id="chart" style="width:100%;height:240px"></div>
-  </div>
+  <div class="card"><h2>Equity</h2><div id="chart" style="width:100%;height:260px"></div></div>
 </main>
 <script>
 (function () {
-  const botID = {{printf "%q" .ID}};
-  const url = '/bots/' + encodeURIComponent(botID) + '/equity?limit=500';
+  const botID = {{.ID}};
+  const url = '/bots/' + encodeURIComponent(botID) + '/equity?limit=1000';
   const el = document.getElementById('chart');
-  fetch(url).then(r => r.json()).then(d => {
-    const rows = d.equity || [];
-    const xs = [], ys = [];
-    rows.forEach(p => { xs.push(new Date(p.TS).getTime() / 1000); ys.push(p.NetWorth); });
-    if (!window.uPlot) return;
-    new uPlot({
-      width: el.clientWidth || 600, height: 240,
-      scales: { x: { time: true } },
-      series: [{}, { label: 'net worth', stroke: '#4ade80' }],
-    }, [xs, ys], el);
-  }).catch(() => {});
+  let chart = null;
+  function render(rows) {
+    if (!window.uPlot || !el) return;
+    const xs = [], ys = [], real = [];
+    (rows || []).forEach(p => {
+      const ts = p.TS || p.ts;
+      xs.push(new Date(ts).getTime() / 1000);
+      ys.push(p.NetWorth !== undefined ? p.NetWorth : p.netWorth);
+      real.push(p.Realized !== undefined ? p.Realized : p.realized);
+    });
+    if (!chart) {
+      chart = new uPlot({width: el.clientWidth || 600, height: 260, scales: {x: {time: true}},
+        series: [{}, {label: 'net worth', stroke: '#4ade80'}, {label: 'realized', stroke: '#93c5fd'}]}, [xs, ys, real], el);
+    } else {
+      chart.setData([xs, ys, real]);
+    }
+  }
+  function refresh() {
+    fetch(url, {credentials: 'same-origin'}).then(r => r.json()).then(d => render(d.equity || [])).catch(() => {});
+  }
+  refresh();
+  setInterval(refresh, 5000);
 })();
 </script>
 </body>
 </html>
+{{end}}
+
+{{define "botlive"}}
+<div class="cards">
+  <div class="card mini"><h2>Summary</h2>
+    <div>Symbol: <b>{{.Symbol}}</b> · Strategy: <b>{{.Strategy}}</b></div>
+    <div>Status: {{if .Archived}}archived/stopped{{else if .Running}}running{{else}}stopped{{end}}</div>
+    <div>Created: {{.CreatedAt.Format "2006-01-02 15:04:05"}} UTC</div>
+    {{if .LastError}}<div class="error">{{.LastError}}</div>{{end}}
+  </div>
+  <div class="card mini"><h2>PnL</h2>
+    <div>Initial worth: {{printf "%.4f" .InitialWorth}}</div>
+    <div>Net worth: <b>{{printf "%.4f" .NetWorth}}</b></div>
+    <div>Total PnL: <b class="{{if lt .PnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .PnL}} ({{printf "%+.2f" .ReturnPct}}%)</b></div>
+    <div>Realized: {{printf "%+.4f" .Realized}} · Unrealized: {{printf "%+.4f" .Unrealized}}</div>
+    <div>Fees: {{printf "%.4f" .Fees}}</div>
+  </div>
+  <div class="card mini"><h2>Trading</h2>
+    <div>Trades: <b>{{.Stats.Count}}</b> ({{.Stats.Buys}} buy / {{.Stats.Sells}} sell)</div>
+    <div>Closed win rate: {{if gt .Stats.Sells 0}}{{printf "%.1f%%" .Stats.WinRate}} ({{.Stats.Winners}}/{{.Stats.Sells}}){{else}}n/a{{end}}</div>
+    <div>Position: {{printf "%.6f" .Stats.Position}} · avg entry {{printf "%.4f" .Stats.AvgEntry}}</div>
+    <div>Ticks: {{.Ticks}} · open orders: {{len .OpenOrders}}</div>
+  </div>
+  <div class="card mini"><h2>Budget</h2>
+    <div>Quote: {{printf "%.2f" .BudgetQuote}} · Base: {{printf "%.6f" .BudgetBase}}</div>
+    <div>Market price: {{printf "%.4f" .MarketPrice}}</div>
+    <div class="muted">Params: {{.ParamsJSON}}</div>
+  </div>
+</div>
+
+<div class="card"><h2>Open orders / strategy state</h2>
+{{if .OpenOrders}}
+<table><thead><tr><th>Order</th><th>Side</th><th>Price</th><th>Qty</th></tr></thead><tbody>
+{{range .OpenOrders}}<tr><td>{{.ID}}</td><td><span class="side {{.Side}}">{{.Side}}</span></td><td>{{printf "%.4f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td></tr>{{end}}
+</tbody></table>
+{{else}}<div class="muted">No open orders exposed by the strategy.</div>{{end}}
+<details><summary class="muted">Raw strategy state</summary><pre class="log">{{.StateJSON}}</pre></details>
+</div>
+
+<div class="card"><h2>Trade log</h2>
+<table><thead><tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Notional</th><th>Fee</th><th>Pos after</th><th>Avg entry</th><th>Trade PnL</th><th>Cum PnL</th><th>Order</th></tr></thead><tbody>
+{{range .Trades}}<tr class="{{if .IsBuy}}trade-buy{{else}}trade-sell{{end}}">
+<td>{{.Time.Format "01-02 15:04:05"}}</td><td>{{.Symbol}}</td><td><span class="side {{if .IsBuy}}buy{{else}}sell{{end}}">{{.Side}}</span></td>
+<td>{{printf "%.4f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td><td>{{printf "%.2f" .Notional}}</td><td>{{printf "%.4f" .Fee}}</td>
+<td>{{printf "%.6f" .Position}}</td><td>{{printf "%.4f" .AvgEntry}}</td>
+<td class="{{if lt .Realized 0.0}}neg{{else}}pos{{end}}">{{if not .IsBuy}}{{printf "%+.4f" .Realized}}{{end}}</td>
+<td class="{{if lt .CumulativePnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .CumulativePnL}}</td>
+<td class="muted">{{.OrderID}}</td></tr>
+{{else}}<tr><td colspan="12" class="muted">No trades for this bot yet.</td></tr>{{end}}
+</tbody></table></div>
+
+<div class="card"><h2>Bot audit</h2>
+<table><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>
+{{range .Audit}}<tr><td>{{.TS.Format "01-02 15:04:05"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Detail}}</td></tr>
+{{else}}<tr><td colspan="4" class="muted">No audit events for this bot.</td></tr>{{end}}
+</tbody></table></div>
 {{end}}

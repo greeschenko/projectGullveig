@@ -150,6 +150,17 @@ Observability surface:
   alerts, bot table auto-refresh, budget chart, reconnecting WS live feed);
 - `/obs/forecast`, `/obs/history`, `/obs/trades`, `/obs/audit`,
   `/obs/decisions`, `/obs/agent`, `/obs/alerts`, `/obs/logs`;
+- Dashboard has a separate highlighted `metrics-bar` (Reserved, Available,
+  Bots equity, Total PnL, Realized, Unrealized, Fees, Bots); Total PnL =
+  net worth − initial worth = realized + unrealized − fees with Return %.
+- `/obs/trades` is a human-readable trade log with running position, average
+  entry, per-trade realized PnL, cumulative PnL and closed win rate;
+- `/ui/bots/{id}` shows rich bot stats (PnL/return/fees/trade counts/win rate),
+  open orders + strategy state, per-bot trade log, audit trail and an
+  auto-refreshing equity chart; stopped bots are archived in SQLite and remain
+  viewable at `/ui/bots/{id}`;
+- Chat renders assistant Markdown safely (vendored marked + DOMPurify) with
+  code blocks, lists, tables and links;
 - `/obs/agent` merges agent decisions, traced MCP tool calls, audit and trades
   into one timeline; `?decision=<id>` filters one decision trace and
   `?format=json` exports it; dashboard/status panel shows recent agent decisions;

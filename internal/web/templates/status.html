@@ -10,9 +10,10 @@
     </div>
     <div class="card mini">
       <h2>Portfolio</h2>
-      <div>Net worth: <b>{{printf "%.2f" .Risk.Portfolio.TotalNetWorth}}</b></div>
-      <div>Realized: {{printf "%.4f" .Risk.Portfolio.Realized}}</div>
-      <div>Unrealized: {{printf "%.4f" .Risk.Portfolio.Unrealized}}</div>
+      <div>Bots equity: <b>{{printf "%.2f" .Risk.Portfolio.TotalNetWorth}}</b></div>
+      <div>Total PnL: <b class="{{if lt .Risk.Portfolio.TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .Risk.Portfolio.TotalPnL}} ({{printf "%+.2f" .Risk.Portfolio.ReturnPct}}%)</b></div>
+      <div>Realized: {{printf "%.4f" .Risk.Portfolio.Realized}} · Unrealized: {{printf "%.4f" .Risk.Portfolio.Unrealized}}</div>
+      <div class="muted">Fees: {{printf "%.4f" .Risk.Portfolio.Fees}} · PnL = net worth − initial worth</div>
     </div>
     <div class="card mini">
       <h2>Risk usage</h2>

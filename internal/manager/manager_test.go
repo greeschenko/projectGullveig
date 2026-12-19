@@ -242,8 +242,11 @@ func TestPersistenceHooks(t *testing.T) {
 	if err := m.Stop(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	if fp.deletedBots != 1 {
-		t.Errorf("DeleteBot called %d times, want 1", fp.deletedBots)
+	if fp.savedBots != 2 {
+		t.Errorf("SaveBot called %d times, want 2 (start + stopped archive)", fp.savedBots)
+	}
+	if fp.deletedBots != 0 {
+		t.Errorf("DeleteBot called %d times, want 0 (bot is archived, not deleted)", fp.deletedBots)
 	}
 }
 

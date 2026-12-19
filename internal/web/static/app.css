@@ -77,3 +77,33 @@ header { flex-wrap: wrap; }
 .chat-form textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .chat-actions { display: flex; gap: 8px; justify-content: flex-end; }
 @media (max-width: 800px) { .chat-panel { width: 100vw; } }
+
+/* Metrics summary bar + PnL colors + trade log */
+.metrics-bar { display: flex; gap: 10px; padding: 10px 20px; overflow-x: auto; background: #12161d; border-bottom: 1px solid #23262d; align-items: stretch; }
+.metric { display: flex; flex-direction: column; gap: 2px; padding: 7px 12px; min-width: 120px; background: #161a21; border: 1px solid #23262d; border-radius: 8px; }
+.metric-label { font-size: 11px; color: #8b93a1; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.metric b { font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.metric small { font-size: 11px; font-weight: 500; }
+.pos { color: #4ade80; }
+.neg { color: #f87171; }
+.side { font-weight: 600; font-size: 11px; padding: 1px 6px; border-radius: 6px; }
+.side.BUY, .side.buy { background: #14532d; color: #86efac; }
+.side.SELL, .side.sell { background: #7f1d1d; color: #fecaca; }
+tr.trade-buy td:first-child { border-left: 3px solid #22c55e; }
+tr.trade-sell td:first-child { border-left: 3px solid #ef4444; }
+
+
+/* Markdown inside chat */
+.chat-text p { margin: 0 0 6px; }
+.chat-text p:last-child { margin-bottom: 0; }
+.chat-text h1, .chat-text h2, .chat-text h3, .chat-text h4 { margin: 8px 0 4px; font-size: 14px; }
+.chat-text ul, .chat-text ol { margin: 4px 0 6px; padding-left: 20px; }
+.chat-text li { margin: 2px 0; }
+.chat-text code { background: #0b0e13; border: 1px solid #23262d; padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 12px; }
+.chat-text pre { background: #0b0e13; border: 1px solid #23262d; border-radius: 6px; padding: 8px; overflow-x: auto; margin: 6px 0; }
+.chat-text pre code { background: transparent; border: 0; padding: 0; font-size: 12px; }
+.chat-text table { border-collapse: collapse; width: 100%; margin: 6px 0; font-size: 12px; }
+.chat-text th, .chat-text td { border: 1px solid #23262d; padding: 3px 5px; text-align: left; }
+.chat-text a { color: #93c5fd; }
+.chat-text blockquote { border-left: 3px solid #334155; margin: 4px 0; padding-left: 8px; color: #94a3b8; }
+.chat-text hr { border: 0; border-top: 1px solid #23262d; margin: 8px 0; }

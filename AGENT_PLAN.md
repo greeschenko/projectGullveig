@@ -378,3 +378,11 @@ backtest, коли зупиняти).
 - UI: плаваюча Chat-панель на всіх сторінках (`chat.js`: bootstrap/history, streaming delta, tool-картки, permissions, Stop, model select, localStorage open state); e2e webdemo демо-бекенд.
 - Стратегії: `dca` (DCA+TP), `momentum` (long/flat SMA), `grid_guarded` (grid з tick-history trend/vol guard); `exec.Strategies()`/`StrategyCatalog()`, `GET /strategies`, MCP `list_strategies`, селектор стратегії та параметрів у формі старту.
 - Перевірено: реальний `opencode` (v2.2.7) + демон `-dry-run` → `/api/chat/bootstrap` створив сесію/конфіг, чат-промпт викликав `gullveig_get_status` (trace `Agent=ui-chat` у `/agent/actions`), другий промпт через `report_decision` + `start_bot` з `decision_id=1` (action linked, decision persisted); після рестарту демона сесія та історія повідомлень відновилися; e2e 8/8.
+
+### UI polish: metrics bar, PnL, trade log, rich bot page, chat markdown
+- Metrics bar: окремий виділений рядок `.metrics-bar` під nav (Reserved, Available, Bots equity, Total PnL+Return %, Realized, Unrealized, Fees, Bots); прибрано inline-метрики з header.
+- PnL: `Ledger.InitialWorth` + `Portfolio.{InitialWorth,TotalPnL,ReturnPct,Fees}`; TotalPnL = netWorth − initialWorth = realized + unrealized − fees; колонки PnL/Return в таблиці ботів, картки в статусі, метрики `gullveig_total_pnl`/`gullveig_fees`.
+- Trade log: `enrichTrades` (running position/avg entry/realized/cumulative PnL, buy/sell highlighting) на `/obs/trades` (stats cards, bot filter, win rate) та на сторінці бота.
+- Bot detail `/ui/bots/{id}`: розширені stats/PnL/fees/trades/win rate, open orders + strategy state (raw JSON), per-bot trade log + audit, auto-refresh partial `/ui/bots/{id}/live` (5с) та equity-графік (5с); зупинені боти архівуються (`SaveBot status=stopped`, `GetBot`, `FirstLastEquity`) і лишаються доступними на `/ui/bots/{id}`.
+- Chat markdown: вендорено `marked.min.js` + `purify.min.js` у static; assistant-повідомлення рендеряться через sanitize(marked.parse) (стрім + історія), CSS для списків/коду/таблиць/посилань; user-текст лишається escaped.
+- Тести: Go (enrich/stats, rich/archived bot, metrics bar, store archive) + Playwright 10/10 (metrics bar, bot detail PnL/trade log, chat markdown strong/code/pre, інші).

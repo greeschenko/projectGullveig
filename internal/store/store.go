@@ -212,6 +212,47 @@ func (s *Store) DeleteBot(id string) error {
 	return err
 }
 
+// GetBot returns a bot record by id.
+func (s *Store) GetBot(id string) (BotRecord, bool, error) {
+	var b BotRecord
+	var created string
+	err := s.db.QueryRow(`SELECT id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at FROM bots WHERE id = ?`, id).
+		Scan(&b.ID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode, &b.BudgetQuote, &b.BudgetBase, &created)
+	if err == sql.ErrNoRows {
+		return BotRecord{}, false, nil
+	}
+	if err != nil {
+		return BotRecord{}, false, err
+	}
+	b.CreatedAt, _ = time.Parse(time.RFC3339, created)
+	return b, true, nil
+}
+
+// FirstLastEquity returns the first and last equity snapshots for a bot.
+func (s *Store) FirstLastEquity(botID string) (first, last *EquityRecord, err error) {
+	scan := func(order string) (*EquityRecord, error) {
+		var e EquityRecord
+		var ts string
+		q := fmt.Sprintf(`SELECT id, bot_id, ts, net_worth, realized, unrealized, drawdown FROM equity WHERE bot_id = ? ORDER BY id %s LIMIT 1`, order)
+		err := s.db.QueryRow(q, botID).Scan(&e.ID, &e.BotID, &ts, &e.NetWorth, &e.Realized, &e.Unrealized, &e.Drawdown)
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		e.TS, _ = time.Parse(time.RFC3339, ts)
+		return &e, nil
+	}
+	if first, err = scan("ASC"); err != nil {
+		return nil, nil, err
+	}
+	if last, err = scan("DESC"); err != nil {
+		return nil, nil, err
+	}
+	return first, last, nil
+}
+
 func (s *Store) ListBots() ([]BotRecord, error) {
 	rows, err := s.db.Query(`
 SELECT id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at

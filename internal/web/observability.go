@@ -16,6 +16,7 @@ import (
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/store"
+	"greeschenko/projectGullveig/internal/strategy"
 )
 
 // Observability data sources attached by the daemon (all optional).
@@ -117,10 +118,123 @@ func (s *Server) handleAuditPage(w http.ResponseWriter, _ *http.Request) {
 	s.render(w, "audit", data)
 }
 
+type tradeLogRow struct {
+	Time          time.Time
+	BotID         string
+	Symbol        string
+	Side          string
+	OrderID       string
+	Price         float64
+	Qty           float64
+	Notional      float64
+	Fee           float64
+	Position      float64
+	AvgEntry      float64
+	Realized      float64
+	CumulativePnL float64
+	IsBuy         bool
+}
+
+type tradeStats struct {
+	Count    int
+	Buys     int
+	Sells    int
+	Winners  int
+	Losers   int
+	Fees     float64
+	Realized float64
+	Position float64
+	AvgEntry float64
+	WinRate  float64
+}
+
+// enrichTrades computes running position, average entry and realized PnL per
+// fill. Input is newest-first (store order); output is also newest-first.
+func enrichTrades(trades []store.TradeRecord) []tradeLogRow {
+	ordered := make([]store.TradeRecord, len(trades))
+	for i := range trades {
+		ordered[i] = trades[len(trades)-1-i]
+	}
+	type posState struct {
+		qty, avg, cum float64
+	}
+	states := map[string]*posState{}
+	out := make([]tradeLogRow, 0, len(ordered))
+	for _, tr := range ordered {
+		st := states[tr.BotID]
+		if st == nil {
+			st = &posState{}
+			states[tr.BotID] = st
+		}
+		isBuy := strings.EqualFold(tr.Side, "BUY")
+		row := tradeLogRow{
+			Time: tr.TS, BotID: tr.BotID, Symbol: tr.Symbol, Side: strings.ToUpper(tr.Side),
+			OrderID: tr.OrderID, Price: tr.Price, Qty: tr.Qty, Notional: tr.Price * tr.Qty,
+			Fee: tr.Fee, IsBuy: isBuy,
+		}
+		if isBuy {
+			newQty := st.qty + tr.Qty
+			if newQty > 0 {
+				st.avg = (st.avg*st.qty + tr.Price*tr.Qty) / newQty
+			}
+			st.qty = newQty
+		} else {
+			closeQty := tr.Qty
+			if closeQty > st.qty {
+				closeQty = st.qty
+			}
+			realized := (tr.Price - st.avg) * closeQty
+			st.cum += realized
+			st.qty -= closeQty
+			if st.qty <= 1e-12 {
+				st.qty = 0
+				st.avg = 0
+			}
+			row.Realized = realized
+		}
+		row.Position = st.qty
+		row.AvgEntry = st.avg
+		row.CumulativePnL = st.cum
+		out = append(out, row)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+func computeTradeStats(rows []tradeLogRow) tradeStats {
+	var st tradeStats
+	st.Count = len(rows)
+	for _, r := range rows {
+		st.Fees += r.Fee
+		if r.IsBuy {
+			st.Buys++
+		} else {
+			st.Sells++
+			st.Realized += r.Realized
+			if r.Realized > 0 {
+				st.Winners++
+			} else {
+				st.Losers++
+			}
+		}
+	}
+	if len(rows) > 0 {
+		st.Position = rows[0].Position
+		st.AvgEntry = rows[0].AvgEntry
+	}
+	if st.Sells > 0 {
+		st.WinRate = float64(st.Winners) / float64(st.Sells) * 100
+	}
+	return st
+}
+
 type tradesPageData struct {
-	Trades []store.TradeRecord
-	Bot    string
-	Error  string
+	Rows  []tradeLogRow
+	Stats tradeStats
+	Bot   string
+	Error string
 }
 
 func (s *Server) handleTradesPage(w http.ResponseWriter, r *http.Request) {
@@ -129,11 +243,12 @@ func (s *Server) handleTradesPage(w http.ResponseWriter, r *http.Request) {
 	if s.trades == nil {
 		data.Error = "trades source not configured"
 	} else {
-		trs, err := s.trades(bot, 200)
+		trs, err := s.trades(bot, 500)
 		if err != nil {
 			data.Error = err.Error()
 		} else {
-			data.Trades = trs
+			data.Rows = enrichTrades(trs)
+			data.Stats = computeTradeStats(data.Rows)
 		}
 	}
 	s.render(w, "trades", data)
@@ -391,4 +506,177 @@ func (s *Server) handleAgentPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, "agent", data)
+}
+
+// ArchivedBot holds bot metadata plus first/last persisted equity snapshots.
+type ArchivedBot struct {
+	Record store.BotRecord
+	First  *store.EquityRecord
+	Last   *store.EquityRecord
+}
+
+// BotArchiveFunc looks up a stopped/archived bot.
+type BotArchiveFunc func(id string) (ArchivedBot, bool)
+
+// SetBotArchive attaches an archived-bot lookup source.
+func (s *Server) SetBotArchive(f BotArchiveFunc) { s.botArchive = f }
+
+type openOrderRow struct {
+	ID    string
+	Side  string
+	Price float64
+	Qty   float64
+}
+
+func extractOpenOrders(state any) []openOrderRow {
+	var out []openOrderRow
+	switch v := state.(type) {
+	case []strategy.OrderView:
+		for _, o := range v {
+			out = append(out, openOrderRow{ID: o.ID, Side: string(o.Side), Price: o.Price, Qty: o.Qty})
+		}
+	case map[string]any:
+		for _, key := range []string{"grid", "order"} {
+			if sub, ok := v[key]; ok && sub != nil {
+				out = append(out, extractOpenOrders(sub)...)
+			}
+		}
+	case *strategy.OrderView:
+		if v != nil {
+			out = append(out, openOrderRow{ID: v.ID, Side: string(v.Side), Price: v.Price, Qty: v.Qty})
+		}
+	case strategy.OrderView:
+		out = append(out, openOrderRow{ID: v.ID, Side: string(v.Side), Price: v.Price, Qty: v.Qty})
+	}
+	return out
+}
+
+type botDetailData struct {
+	ID           string
+	Symbol       string
+	Strategy     string
+	ParamsJSON   string
+	Running      bool
+	Archived     bool
+	BudgetQuote  float64
+	BudgetBase   float64
+	MarketPrice  float64
+	NetWorth     float64
+	InitialWorth float64
+	PnL          float64
+	ReturnPct    float64
+	Realized     float64
+	Unrealized   float64
+	Fees         float64
+	Ticks        int64
+	LastError    string
+	CreatedAt    time.Time
+	Trades       []tradeLogRow
+	Stats        tradeStats
+	OpenOrders   []openOrderRow
+	StateJSON    string
+	Audit        []store.AuditRecord
+}
+
+func (s *Server) botAudit(id string) []store.AuditRecord {
+	if s.audit == nil {
+		return nil
+	}
+	recs, err := s.audit(300)
+	if err != nil {
+		return nil
+	}
+	var out []store.AuditRecord
+	for _, a := range recs {
+		if a.Detail == id || strings.Contains(a.Detail, id) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (s *Server) buildBotDetail(id string) (botDetailData, bool) {
+	var data botDetailData
+	var botID string
+	if rec, ok := s.mgr.Get(id); ok {
+		st := rec.Bot.Status()
+		price := rec.Bot.MarketPrice()
+		snap := rec.Ledger.Snapshot(price)
+		init := rec.Ledger.InitialWorth()
+		pnl := snap.NetWorth - init
+		ret := 0.0
+		if init > 0 {
+			ret = pnl / init * 100
+		}
+		state := rec.Bot.State()
+		stateJSON := ""
+		if b, err := json.MarshalIndent(state, "", "  "); err == nil {
+			stateJSON = string(b)
+		}
+		data = botDetailData{
+			ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
+			Running: st.Running, BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
+			MarketPrice: price, NetWorth: snap.NetWorth, InitialWorth: init, PnL: pnl, ReturnPct: ret,
+			Realized: snap.Realized, Unrealized: snap.Unrealized, Fees: snap.Fees,
+			Ticks: st.Ticks, LastError: st.LastError, CreatedAt: rec.CreatedAt,
+			OpenOrders: extractOpenOrders(state), StateJSON: stateJSON,
+		}
+		botID = rec.ID
+	} else if s.botArchive != nil {
+		if arch, ok := s.botArchive(id); ok {
+			rec := arch.Record
+			data = botDetailData{
+				ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
+				Archived: true, BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
+				CreatedAt: rec.CreatedAt, StateJSON: "{}",
+			}
+			if arch.Last != nil {
+				data.NetWorth = arch.Last.NetWorth
+				data.Realized = arch.Last.Realized
+				data.Unrealized = arch.Last.Unrealized
+				data.LastError = "bot stopped (archived)"
+			}
+			if arch.First != nil {
+				data.InitialWorth = arch.First.NetWorth
+			}
+			if data.InitialWorth != 0 {
+				data.PnL = data.NetWorth - data.InitialWorth
+				data.ReturnPct = data.PnL / data.InitialWorth * 100
+			}
+			botID = rec.ID
+		} else {
+			return data, false
+		}
+	} else {
+		return data, false
+	}
+	if s.trades != nil {
+		if trs, err := s.trades(botID, 500); err == nil {
+			data.Trades = enrichTrades(trs)
+			data.Stats = computeTradeStats(data.Trades)
+			if data.Fees == 0 {
+				data.Fees = data.Stats.Fees
+			}
+		}
+	}
+	data.Audit = s.botAudit(botID)
+	return data, true
+}
+
+func (s *Server) handleBotDetail(w http.ResponseWriter, r *http.Request) {
+	data, ok := s.buildBotDetail(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	s.render(w, "botdetail", data)
+}
+
+func (s *Server) handleBotDetailLive(w http.ResponseWriter, r *http.Request) {
+	data, ok := s.buildBotDetail(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	s.render(w, "botlive", data)
 }

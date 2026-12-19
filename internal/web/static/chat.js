@@ -42,6 +42,30 @@
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
+    function renderMarkdown(el, raw) {
+      const text = raw || '';
+      if (!window.marked || !window.DOMPurify) {
+        el.textContent = text;
+        return;
+      }
+      try {
+        const html = window.marked.parse(text, { breaks: true, gfm: true });
+        el.innerHTML = window.DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'rel'] });
+        el.querySelectorAll('a').forEach((a) => {
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+        });
+      } catch (_) {
+        el.textContent = text;
+      }
+    }
+
+    function renderBubble(bubble) {
+      if (!bubble) return;
+      if (bubble.role === 'user') bubble.body.textContent = bubble.raw || '';
+      else renderMarkdown(bubble.body, bubble.raw || '');
+    }
+
     function addMessage(role, text) {
       const wrap = document.createElement('div');
       wrap.className = 'chat-msg ' + role;
@@ -50,15 +74,26 @@
       meta.textContent = role === 'user' ? 'You' : 'Assistant';
       const body = document.createElement('div');
       body.className = 'chat-text';
-      body.textContent = text || '';
       const tools = document.createElement('div');
       tools.className = 'chat-tools';
       wrap.appendChild(meta);
       wrap.appendChild(body);
       wrap.appendChild(tools);
+      const bubble = { wrap, body, tools, role, raw: text || '', pending: false, error: false };
+      renderBubble(bubble);
       messagesEl.appendChild(wrap);
       scrollBottom();
-      return { wrap, body, tools };
+      return bubble;
+    }
+
+    function scheduleRender(bubble) {
+      if (bubble.pending) return;
+      bubble.pending = true;
+      requestAnimationFrame(() => {
+        bubble.pending = false;
+        renderBubble(bubble);
+        scrollBottom();
+      });
     }
 
     function addTool(bubble, tool) {
@@ -184,17 +219,20 @@
       try { payload = JSON.parse(dataLines.join('\n')); } catch (_) { return false; }
       const type = payload.type || evName;
       if (type === 'delta') {
-        bubble.body.textContent += payload.text || '';
-        scrollBottom();
+        bubble.raw += payload.text || '';
+        scheduleRender(bubble);
       } else if (type === 'tool') {
         addTool(bubble, payload.tool);
       } else if (type === 'permission') {
         addPermission(payload.permission || payload);
       } else if (type === 'error') {
+        bubble.error = true;
         bubble.body.classList.add('error');
-        bubble.body.textContent += (bubble.body.textContent ? '\n' : '') + '⚠ ' + (payload.error || 'error');
+        bubble.raw += (bubble.raw ? '\n\n' : '') + '⚠ ' + (payload.error || 'error');
+        renderBubble(bubble);
         scrollBottom();
       } else if (type === 'done') {
+        renderBubble(bubble);
         return true;
       }
       return false;
@@ -210,8 +248,10 @@
         if (!res.ok) {
           let msg = 'HTTP ' + res.status;
           try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+          bubble.error = true;
           bubble.body.classList.add('error');
-          bubble.body.textContent = msg;
+          bubble.raw = msg;
+          renderBubble(bubble);
           return;
         }
         const reader = res.body.getReader();
@@ -229,9 +269,12 @@
           }
         }
       } catch (e) {
+        bubble.error = true;
         bubble.body.classList.add('error');
-        bubble.body.textContent = '⚠ ' + (e.message || e);
+        bubble.raw += (bubble.raw ? '\n\n' : '') + '⚠ ' + (e.message || e);
+        renderBubble(bubble);
       } finally {
+        renderBubble(bubble);
         setStreaming(false);
         input.focus();
       }

@@ -7,14 +7,18 @@ test('embedded chat streams reply with tool cards and keeps history', async ({ p
   await expect(page.locator('#chat-status')).toHaveText('ready', { timeout: 10000 });
   await page.fill('#chat-input', 'hello agent');
   await page.click('#chat-send');
-  await expect(page.locator('#chat-messages')).toContainText('Demo reply: hello agent', { timeout: 10000 });
+  await expect(page.locator('#chat-messages strong')).toContainText('Demo reply:', { timeout: 10000 });
+  await expect(page.locator('#chat-messages code').first()).toContainText('hello agent');
+  await expect(page.locator('#chat-messages pre')).toContainText('status = ok');
+  await expect(page.locator('#chat-messages')).not.toContainText('**Demo reply:**');
   await expect(page.locator('#chat-messages .chat-tool')).toContainText('get_status');
   await expect(page.locator('#chat-messages .chat-tool')).toContainText('done');
 
-  // Reload: panel state + history restored from bootstrap.
+  // Reload: panel state + history restored from bootstrap (still markdown).
   await page.reload();
   await expect(page.locator('#chat-panel')).toBeVisible();
-  await expect(page.locator('#chat-messages')).toContainText('Demo reply: hello agent', { timeout: 10000 });
+  await expect(page.locator('#chat-messages strong')).toContainText('Demo reply:', { timeout: 10000 });
+  await expect(page.locator('#chat-messages')).not.toContainText('**Demo reply:**');
 });
 
 test('strategy selector exposes new strategy types', async ({ page }) => {

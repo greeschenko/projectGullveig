@@ -22,9 +22,10 @@ type Ledger struct {
 	initialQuote float64
 	initialBase  float64
 
-	costBasis float64 // total quote cost of all held base (excluding fees)
-	realized  float64
-	fees      float64
+	costBasis    float64 // total quote cost of all held base (excluding fees)
+	initialWorth float64 // starting net worth at creation mark price
+	realized     float64
+	fees         float64
 }
 
 // New creates a ledger funded with the given free quote and base balances.
@@ -37,6 +38,7 @@ func New(quote, base, markPrice float64) *Ledger {
 		initialQuote: quote,
 		initialBase:  base,
 		costBasis:    base * markPrice,
+		initialWorth: quote + base*markPrice,
 	}
 }
 
@@ -70,6 +72,13 @@ func (l *Ledger) Realized() float64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.realized
+}
+
+// InitialWorth returns the starting net worth at creation mark price.
+func (l *Ledger) InitialWorth() float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.initialWorth
 }
 
 func (l *Ledger) Fees() float64 {

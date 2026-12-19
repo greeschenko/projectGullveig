@@ -62,12 +62,13 @@ func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.
 	d.mu.Lock()
 	d.messages = append(d.messages,
 		chat.Message{ID: "u-1", Role: "user", Text: text},
-		chat.Message{ID: "a-1", Role: "assistant", Text: "Demo reply: " + text, Tools: []chat.Tool{{ID: "t-1", Name: "get_status", Status: "done"}}},
+		chat.Message{ID: "a-1", Role: "assistant", Text: "**Demo reply:** `" + text + "`\n\n- tool card works\n\n```\nstatus = ok\n```", Tools: []chat.Tool{{ID: "t-1", Name: "get_status", Status: "done"}}},
 	)
 	d.mu.Unlock()
 	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t-1", Name: "get_status", Status: "running"}})
-	emit(chat.Event{Type: "delta", Text: "Demo reply: "})
-	emit(chat.Event{Type: "delta", Text: text})
+	emit(chat.Event{Type: "delta", Text: "**Demo reply:** `"})
+	emit(chat.Event{Type: "delta", Text: text + "`"})
+	emit(chat.Event{Type: "delta", Text: "\n\n- tool card works\n\n```\nstatus = ok\n```"})
 	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t-1", Name: "get_status", Status: "done"}})
 	emit(chat.Event{Type: "done"})
 	return nil

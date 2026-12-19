@@ -192,3 +192,11 @@ func (b *Bot) MarketPrice() float64 {
 
 // Ledger exposes the bot's isolated ledger (read-only use recommended).
 func (b *Bot) Ledger() *wallet.Ledger { return b.ledger }
+
+// State returns the strategy's current state snapshot.
+func (b *Bot) State() any {
+	b.mu.Lock()
+	s := b.strategy
+	b.mu.Unlock()
+	return s.State()
+}

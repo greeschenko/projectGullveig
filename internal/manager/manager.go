@@ -60,6 +60,7 @@ type Record struct {
 	ID          string
 	Symbol      string
 	Strategy    string
+	ParamsJSON  string
 	BudgetQuote float64
 	BudgetBase  float64
 	CreatedAt   time.Time
@@ -150,8 +151,12 @@ func (m *Manager) Limits() RiskLimits {
 type Portfolio struct {
 	Bots          int     `json:"bots"`
 	TotalNetWorth float64 `json:"totalNetWorth"`
+	InitialWorth  float64 `json:"initialWorth"`
+	TotalPnL      float64 `json:"totalPnL"`
+	ReturnPct     float64 `json:"returnPct"`
 	Realized      float64 `json:"realized"`
 	Unrealized    float64 `json:"unrealized"`
+	Fees          float64 `json:"fees"`
 }
 
 func (m *Manager) Portfolio() Portfolio {
@@ -160,8 +165,14 @@ func (m *Manager) Portfolio() Portfolio {
 		s := rec.Ledger.Snapshot(rec.Bot.MarketPrice())
 		p.Bots++
 		p.TotalNetWorth += s.NetWorth
+		p.InitialWorth += rec.Ledger.InitialWorth()
 		p.Realized += s.Realized
 		p.Unrealized += s.Unrealized
+		p.Fees += s.Fees
+	}
+	p.TotalPnL = p.TotalNetWorth - p.InitialWorth
+	if p.InitialWorth > 0 {
+		p.ReturnPct = p.TotalPnL / p.InitialWorth * 100
 	}
 	return p
 }
@@ -279,10 +290,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		return "", err
 	}
 
+	paramsJSON, _ := json.Marshal(req.Params)
 	m.bots[id] = &Record{
 		ID:          id,
 		Symbol:      req.Symbol,
 		Strategy:    req.Strategy,
+		ParamsJSON:  string(paramsJSON),
 		BudgetQuote: req.BudgetQuote,
 		BudgetBase:  req.BudgetBase,
 		CreatedAt:   time.Now(),
@@ -294,9 +307,8 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.reservedBase += req.BudgetBase
 
 	if m.persist != nil {
-		paramsJSON, _ := json.Marshal(req.Params)
 		rec := m.bots[id]
-		_ = m.persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, string(paramsJSON), "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+		_ = m.persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
 		_ = m.persist.Audit("system", "bot.started", id, time.Now())
 	}
 
@@ -317,6 +329,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	}
 	m.stopping[id] = true
 	persist := m.persist
+	mode := m.mode
 	m.mu.Unlock()
 
 	// Stop the bot (cancelling its open orders) while its ledger still counts
@@ -338,7 +351,8 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	m.mu.Unlock()
 
 	if persist != nil {
-		_ = persist.DeleteBot(id)
+		// Archive the bot as stopped (keep metadata for bot detail/history).
+		_ = persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "stopped", mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
 		_ = persist.Audit("system", "bot.stopped", id, time.Now())
 	}
 
