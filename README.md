@@ -160,7 +160,11 @@ Observability surface:
   auto-refreshing equity chart; stopped bots are archived in SQLite and remain
   viewable at `/ui/bots/{id}`;
 - Chat renders assistant Markdown safely (vendored marked + DOMPurify) with
-  code blocks, lists, tables and links;
+  code blocks, lists, tables and links; tool calls are inline compact segments
+  in the message at the point they occurred (short names without `gullveig_`
+  prefix, icon status ✓/✗/…, duplicates deduped by call id; 3+ consecutive
+  calls collapse into a `<details>` summary, auto-open on errors; ordered
+  `Message.Parts` preserve history order);
 - `/obs/agent` merges agent decisions, traced MCP tool calls, audit and trades
   into one timeline; `?decision=<id>` filters one decision trace and
   `?format=json` exports it; dashboard/status panel shows recent agent decisions;

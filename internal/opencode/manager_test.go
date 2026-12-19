@@ -100,6 +100,8 @@ func TestEnsureSessionRestoresWorkspaceSessionAndMessages(t *testing.T) {
 				{"id": "m2", "type": "assistant", "content": []map[string]any{
 					{"type": "text", "text": "world"},
 					{"type": "tool", "id": "t1", "name": "gullveig_get_status", "state": map[string]any{"status": "completed"}},
+					{"type": "text", "text": " after"},
+					{"type": "tool", "id": "t2", "name": "gullveig_start_bot", "state": map[string]any{"status": "error"}},
 				}, "time": map[string]any{"created": now + 1}},
 			}})
 		default:
@@ -131,8 +133,18 @@ func TestEnsureSessionRestoresWorkspaceSessionAndMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 2 || msgs[0].Text != "hello" || msgs[1].Text != "world" || len(msgs[1].Tools) != 1 || msgs[1].Tools[0].Status != "done" {
+	if len(msgs) != 2 || msgs[0].Text != "hello" || msgs[1].Text != "world after" || len(msgs[1].Tools) != 2 || msgs[1].Tools[0].Status != "done" {
 		t.Fatalf("messages = %+v", msgs)
+	}
+	parts := msgs[1].Parts
+	if len(parts) != 4 || parts[0].Type != "text" || parts[0].Text != "world" ||
+		parts[1].Type != "tool" || parts[1].Tool.ID != "t1" || parts[1].Tool.Status != "done" ||
+		parts[2].Type != "text" || parts[2].Text != " after" ||
+		parts[3].Type != "tool" || parts[3].Tool.ID != "t2" || parts[3].Tool.Status != "error" {
+		t.Fatalf("ordered parts = %+v", parts)
+	}
+	if len(msgs[0].Parts) != 1 || msgs[0].Parts[0].Type != "text" || msgs[0].Parts[0].Text != "hello" {
+		t.Fatalf("user parts = %+v", msgs[0].Parts)
 	}
 }
 

@@ -386,3 +386,9 @@ backtest, коли зупиняти).
 - Bot detail `/ui/bots/{id}`: розширені stats/PnL/fees/trades/win rate, open orders + strategy state (raw JSON), per-bot trade log + audit, auto-refresh partial `/ui/bots/{id}/live` (5с) та equity-графік (5с); зупинені боти архівуються (`SaveBot status=stopped`, `GetBot`, `FirstLastEquity`) і лишаються доступними на `/ui/bots/{id}`.
 - Chat markdown: вендорено `marked.min.js` + `purify.min.js` у static; assistant-повідомлення рендеряться через sanitize(marked.parse) (стрім + історія), CSS для списків/коду/таблиць/посилань; user-текст лишається escaped.
 - Тести: Go (enrich/stats, rich/archived bot, metrics bar, store archive) + Playwright 10/10 (metrics bar, bot detail PnL/trade log, chat markdown strong/code/pre, інші).
+
+### Chat inline compact tool segments
+- `chat.MessagePart` (`text` | `tool`) + ordered `Message.Parts` (kept `Text`/`Tools` for back-compat); `opencode.Messages` builds Parts in content order from OpenCode assistant content (text/tool/reasoning-skip), preserving interleaved text → tool → text; tests.
+- `chat.js` rewritten around ordered `segments`: delta merges into text segments, tool events upsert by id at current position (dedupe running/done/duplicate running), render segments in order (markdown text + compact tool runs between them, no more appended `.chat-tools` wall).
+- Compact UI: strip `gullveig_` prefix, icon status (✓/✗/…), 3+ consecutive calls collapsed in `<details>` summary (`N tool calls · ✓ · ✗`), errors red + auto-open; CSS for runs/tool icons/pulse; history uses `parts` with fallback to old text/tools.
+- Demo backend streams interleaved text → duplicate running get_status → 4 tool calls (one error) → text with markdown, and stores matching Parts. E2E checks inline order (`text → tool-run → text`), dedupe, grouping summary, error auto-open, markdown, and order after reload; Go tests Parts order with real OpenCode content shape; Playwright 10/10, go test -race green.

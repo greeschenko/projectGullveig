@@ -59,17 +59,42 @@ func (d *demoChatBackend) Messages(context.Context) ([]chat.Message, error) {
 	return out, nil
 }
 func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.Event)) error {
+	tools := []chat.Tool{
+		{ID: "c1", Name: "gullveig_get_status", Status: "done"},
+		{ID: "c2", Name: "gullveig_start_bot", Status: "error"},
+		{ID: "c3", Name: "gullveig_list_bots", Status: "done"},
+		{ID: "c4", Name: "gullveig_get_budget", Status: "done"},
+	}
+	parts := []chat.MessagePart{
+		{Type: "text", Text: "**Demo reply:** `" + text + "`\n\n"},
+		{Type: "tool", Tool: &tools[0]},
+		{Type: "tool", Tool: &tools[1]},
+		{Type: "tool", Tool: &tools[2]},
+		{Type: "tool", Tool: &tools[3]},
+		{Type: "text", Text: "\n\n- tool card works\n\n```\nstatus = ok\n```"},
+	}
 	d.mu.Lock()
 	d.messages = append(d.messages,
-		chat.Message{ID: "u-1", Role: "user", Text: text},
-		chat.Message{ID: "a-1", Role: "assistant", Text: "**Demo reply:** `" + text + "`\n\n- tool card works\n\n```\nstatus = ok\n```", Tools: []chat.Tool{{ID: "t-1", Name: "get_status", Status: "done"}}},
+		chat.Message{ID: "u-1", Role: "user", Text: text, Parts: []chat.MessagePart{{Type: "text", Text: text}}},
+		chat.Message{
+			ID: "a-1", Role: "assistant",
+			Text:  "**Demo reply:** `" + text + "`\n\n\n\n- tool card works\n\n```\nstatus = ok\n```",
+			Tools: tools, Parts: parts,
+		},
 	)
 	d.mu.Unlock()
-	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t-1", Name: "get_status", Status: "running"}})
 	emit(chat.Event{Type: "delta", Text: "**Demo reply:** `"})
 	emit(chat.Event{Type: "delta", Text: text + "`"})
+	// duplicate running update for c1 must collapse into one tool segment
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "c1", Name: "gullveig_get_status", Status: "running"}})
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "c1", Name: "gullveig_get_status", Status: "running"}})
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "c1", Name: "gullveig_get_status", Status: "done"}})
+	for i := 1; i < len(tools); i++ {
+		t := tools[i]
+		emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: t.ID, Name: t.Name, Status: "running"}})
+		emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: t.ID, Name: t.Name, Status: t.Status}})
+	}
 	emit(chat.Event{Type: "delta", Text: "\n\n- tool card works\n\n```\nstatus = ok\n```"})
-	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t-1", Name: "get_status", Status: "done"}})
 	emit(chat.Event{Type: "done"})
 	return nil
 }

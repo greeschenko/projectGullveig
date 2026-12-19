@@ -41,13 +41,23 @@ type Tool struct {
 	Status string `json:"status"`
 }
 
-// Message is a chat history entry.
+// MessagePart is one ordered content segment of a chat message: either text
+// or a tool invocation, preserving the order in which they occurred.
+type MessagePart struct {
+	Type string `json:"type"` // text | tool
+	Text string `json:"text,omitempty"`
+	Tool *Tool  `json:"tool,omitempty"`
+}
+
+// Message is a chat history entry. Text and Tools are retained for
+// compatibility; Parts preserves the interleaved order.
 type Message struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Text      string `json:"text"`
-	Tools     []Tool `json:"tools,omitempty"`
-	CreatedAt int64  `json:"created_at,omitempty"`
+	ID        string        `json:"id"`
+	Role      string        `json:"role"`
+	Text      string        `json:"text"`
+	Tools     []Tool        `json:"tools,omitempty"`
+	Parts     []MessagePart `json:"parts,omitempty"`
+	CreatedAt int64         `json:"created_at,omitempty"`
 }
 
 // Permission is an OpenCode permission request surfaced to the UI.

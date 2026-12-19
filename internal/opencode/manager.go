@@ -602,6 +602,7 @@ func (m *Manager) Messages(ctx context.Context) ([]chat.Message, error) {
 		case "user":
 			out = append(out, chat.Message{
 				ID: msg.ID, Role: "user", Text: msg.Text, CreatedAt: msg.Time.Created,
+				Parts: []chat.MessagePart{{Type: "text", Text: msg.Text}},
 			})
 		case "assistant":
 			cm := chat.Message{ID: msg.ID, Role: "assistant", CreatedAt: msg.Time.Created}
@@ -621,6 +622,11 @@ func (m *Manager) Messages(ctx context.Context) ([]chat.Message, error) {
 				case "text":
 					if part.Text != "" {
 						texts = append(texts, part.Text)
+						if n := len(cm.Parts); n > 0 && cm.Parts[n-1].Type == "text" {
+							cm.Parts[n-1].Text += part.Text
+						} else {
+							cm.Parts = append(cm.Parts, chat.MessagePart{Type: "text", Text: part.Text})
+						}
 					}
 				case "tool":
 					status := "running"
@@ -641,9 +647,10 @@ func (m *Manager) Messages(ctx context.Context) ([]chat.Message, error) {
 							}
 						}
 					}
-					cm.Tools = append(cm.Tools, chat.Tool{
-						ID: part.ID, Name: part.Name, Status: status,
-					})
+					tool := chat.Tool{ID: part.ID, Name: part.Name, Status: status}
+					cm.Tools = append(cm.Tools, tool)
+					tcopy := tool
+					cm.Parts = append(cm.Parts, chat.MessagePart{Type: "tool", Tool: &tcopy})
 				}
 			}
 			cm.Text = strings.Join(texts, "")

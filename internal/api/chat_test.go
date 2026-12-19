@@ -31,7 +31,8 @@ func (f *fakeChatBackend) SetModel(_ context.Context, ref chat.ModelRef) error {
 	return nil
 }
 func (f *fakeChatBackend) Messages(context.Context) ([]chat.Message, error) {
-	return []chat.Message{{ID: "1", Role: "assistant", Text: "hello"}}, nil
+	t := &chat.Tool{ID: "t1", Name: "gullveig_get_status", Status: "done"}
+	return []chat.Message{{ID: "1", Role: "assistant", Text: "hello", Tools: []chat.Tool{*t}, Parts: []chat.MessagePart{{Type: "text", Text: "hello"}, {Type: "tool", Tool: t}}}}, nil
 }
 func (f *fakeChatBackend) Prompt(_ context.Context, text string, emit func(chat.Event)) error {
 	f.prompts = append(f.prompts, text)
@@ -63,6 +64,10 @@ func TestChatEndpoints(t *testing.T) {
 	_, out = doJSON(t, http.MethodGet, ts.URL+"/chat/bootstrap", nil)
 	if out["session"] == nil || len(out["messages"].([]any)) != 1 || len(out["models"].([]any)) != 1 {
 		t.Fatalf("bootstrap = %v", out)
+	}
+	msg0 := out["messages"].([]any)[0].(map[string]any)
+	if parts, _ := msg0["parts"].([]any); len(parts) != 2 || parts[1].(map[string]any)["type"] != "tool" {
+		t.Fatalf("bootstrap message parts = %v", msg0)
 	}
 	// Empty message rejected before SSE.
 	bad, _ := http.Post(ts.URL+"/chat/messages", "application/json", strings.NewReader(`{"text":"   "}`))

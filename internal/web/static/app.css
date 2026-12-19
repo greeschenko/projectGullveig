@@ -107,3 +107,20 @@ tr.trade-sell td:first-child { border-left: 3px solid #ef4444; }
 .chat-text a { color: #93c5fd; }
 .chat-text blockquote { border-left: 3px solid #334155; margin: 4px 0; padding-left: 8px; color: #94a3b8; }
 .chat-text hr { border: 0; border-top: 1px solid #23262d; margin: 8px 0; }
+
+/* Inline compact tool segments inside assistant messages */
+.chat-segments { display: flex; flex-direction: column; gap: 5px; }
+.tool-run { font-size: 11px; margin: 1px 0; }
+.tool-run.inline-run { display: flex; flex-wrap: wrap; gap: 4px; }
+details.tool-run { border-left: 2px solid #334155; padding-left: 7px; }
+details.tool-run.has-error { border-left-color: #ef4444; }
+details.tool-run summary { cursor: pointer; color: #8b93a1; font-size: 11px; user-select: none; }
+details.tool-run.has-error summary { color: #fca5a5; }
+.tool-run-body { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chat-tool { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; padding: 1px 6px; border-radius: 8px; background: #1e293b; color: #cbd5e1; line-height: 1.5; }
+.chat-tool .tool-icon { font-weight: 700; }
+.chat-tool.done { background: #14532d; color: #86efac; }
+.chat-tool.error { background: #7f1d1d; color: #fecaca; }
+.chat-tool.running { background: #713f12; color: #fde68a; }
+.chat-tool.running .tool-icon { animation: tool-pulse 1s infinite ease-in-out; }
+@keyframes tool-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }

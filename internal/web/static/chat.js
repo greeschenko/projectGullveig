@@ -60,30 +60,93 @@
       }
     }
 
-    function renderBubble(bubble) {
-      if (!bubble) return;
-      if (bubble.role === 'user') bubble.body.textContent = bubble.raw || '';
-      else renderMarkdown(bubble.body, bubble.raw || '');
+    function shortToolName(name) {
+      const n = name || 'tool';
+      return n.replace(/^gullveig_/, '');
     }
 
-    function addMessage(role, text) {
-      const wrap = document.createElement('div');
-      wrap.className = 'chat-msg ' + role;
-      const meta = document.createElement('div');
-      meta.className = 'chat-meta';
-      meta.textContent = role === 'user' ? 'You' : 'Assistant';
+    function toolIcon(status) {
+      if (status === 'done') return '✓';
+      if (status === 'error') return '✗';
+      return '…';
+    }
+
+    function toolRow(tool) {
+      const row = document.createElement('div');
+      const status = tool.status || 'running';
+      row.className = 'chat-tool ' + status;
+      if (tool.id) row.dataset.toolId = tool.id;
+      row.dataset.fullName = tool.name || 'tool';
+      row.title = (tool.name || 'tool') + ' · ' + status;
+      const icon = document.createElement('span');
+      icon.className = 'tool-icon';
+      icon.textContent = toolIcon(status);
+      const name = document.createElement('span');
+      name.className = 'tool-name';
+      name.textContent = shortToolName(tool.name);
+      row.appendChild(icon);
+      row.appendChild(name);
+      return row;
+    }
+
+    function toolRunEl(tools) {
+      const errors = tools.filter((t) => t.status === 'error').length;
+      const running = tools.filter((t) => (t.status || 'running') === 'running').length;
+      const done = tools.length - errors - running;
+      if (tools.length < 3) {
+        const box = document.createElement('div');
+        box.className = 'tool-run inline-run';
+        tools.forEach((t) => box.appendChild(toolRow(t)));
+        return box;
+      }
+      const details = document.createElement('details');
+      details.className = 'tool-run' + (errors ? ' has-error' : '');
+      details.open = errors > 0;
+      const summary = document.createElement('summary');
+      const parts = [tools.length + ' tool calls', done + ' ✓'];
+      if (errors) parts.push(errors + ' ✗');
+      if (running) parts.push(running + ' …');
+      summary.textContent = '⚙ ' + parts.join(' · ');
+      details.appendChild(summary);
       const body = document.createElement('div');
-      body.className = 'chat-text';
-      const tools = document.createElement('div');
-      tools.className = 'chat-tools';
-      wrap.appendChild(meta);
-      wrap.appendChild(body);
-      wrap.appendChild(tools);
-      const bubble = { wrap, body, tools, role, raw: text || '', pending: false, error: false };
-      renderBubble(bubble);
-      messagesEl.appendChild(wrap);
-      scrollBottom();
-      return bubble;
+      body.className = 'tool-run-body';
+      tools.forEach((t) => body.appendChild(toolRow(t)));
+      details.appendChild(body);
+      return details;
+    }
+
+    function renderBubble(bubble) {
+      if (!bubble) return;
+      const host = bubble.segmentsEl;
+      host.innerHTML = '';
+      const segs = bubble.segments || [];
+      if (!segs.length) {
+        const d = document.createElement('div');
+        d.className = 'chat-text muted';
+        d.textContent = '…';
+        host.appendChild(d);
+        return;
+      }
+      let i = 0;
+      while (i < segs.length) {
+        const seg = segs[i];
+        if (seg.type === 'tool') {
+          const run = [];
+          while (i < segs.length && segs[i].type === 'tool') {
+            run.push(segs[i].tool);
+            i++;
+          }
+          host.appendChild(toolRunEl(run));
+          continue;
+        }
+        const div = document.createElement('div');
+        div.className = 'chat-text';
+        if (seg.error) div.classList.add('error');
+        if (bubble.role === 'user') div.textContent = seg.text || '';
+        else renderMarkdown(div, seg.text || '');
+        host.appendChild(div);
+        i++;
+      }
     }
 
     function scheduleRender(bubble) {
@@ -96,20 +159,113 @@
       });
     }
 
-    function addTool(bubble, tool) {
-      if (!bubble || !tool || !tool.id) return;
-      let chip = bubble.tools.querySelector('[data-tool-id="' + CSS.escape(tool.id) + '"]');
-      if (!chip) {
-        chip = document.createElement('span');
-        chip.className = 'chat-tool';
-        chip.dataset.toolId = tool.id;
-        bubble.tools.appendChild(chip);
+    function createBubble(role) {
+      const wrap = document.createElement('div');
+      wrap.className = 'chat-msg ' + role;
+      const meta = document.createElement('div');
+      meta.className = 'chat-meta';
+      meta.textContent = role === 'user' ? 'You' : 'Assistant';
+      const segmentsEl = document.createElement('div');
+      segmentsEl.className = 'chat-segments';
+      wrap.appendChild(meta);
+      wrap.appendChild(segmentsEl);
+      messagesEl.appendChild(wrap);
+      return { wrap, segmentsEl, role, segments: [], pending: false };
+    }
+
+    function appendText(bubble, text, isError) {
+      if (!text) return;
+      const segs = bubble.segments;
+      const last = segs[segs.length - 1];
+      if (last && last.type === 'text' && !isError) {
+        last.text += text;
+      } else {
+        const seg = { type: 'text', text };
+        if (isError) seg.error = true;
+        segs.push(seg);
       }
+      scheduleRender(bubble);
+    }
+
+    function appendError(bubble, text) {
+      const segs = bubble.segments;
+      const last = segs[segs.length - 1];
+      if (last && last.type === 'text' && last.error) {
+        last.text += '\n' + text;
+      } else {
+        segs.push({ type: 'text', text, error: true });
+      }
+      scheduleRender(bubble);
+    }
+
+    function findTool(bubble, id) {
+      for (const s of bubble.segments) {
+        if (s.type === 'tool' && s.tool && s.tool.id === id) return s.tool;
+      }
+      return null;
+    }
+
+    function upsertTool(bubble, tool) {
+      if (!tool || !tool.id) return;
       const status = tool.status || 'running';
-      chip.className = 'chat-tool ' + status;
-      const name = tool.name || chip.dataset.name || 'tool';
-      chip.dataset.name = name;
-      chip.textContent = name + ' · ' + status;
+      let existing = findTool(bubble, tool.id);
+      if (existing) {
+        if (tool.name) existing.name = tool.name;
+        existing.status = status;
+      } else {
+        existing = { id: tool.id, name: tool.name || 'tool', status };
+        bubble.segments.push({ type: 'tool', tool: existing });
+      }
+      scheduleRender(bubble);
+    }
+
+    function addMessage(role, text) {
+      const bubble = createBubble(role);
+      if (text) bubble.segments.push({ type: 'text', text });
+      renderBubble(bubble);
+      scrollBottom();
+      return bubble;
+    }
+
+    function messageSegments(m) {
+      const segs = [];
+      if (m.role === 'user') {
+        segs.push({ type: 'text', text: m.text || '' });
+        return segs;
+      }
+      if (Array.isArray(m.parts) && m.parts.length) {
+        m.parts.forEach((p) => {
+          if (p.type === 'tool' && p.tool) {
+            upsertSegment(segs, p.tool);
+          } else if (p.text) {
+            const last = segs[segs.length - 1];
+            if (last && last.type === 'text') last.text += p.text;
+            else segs.push({ type: 'text', text: p.text });
+          }
+        });
+        return segs;
+      }
+      if (m.text) segs.push({ type: 'text', text: m.text });
+      (m.tools || []).forEach((t) => upsertSegment(segs, t));
+      return segs;
+    }
+
+    function upsertSegment(segs, tool) {
+      if (!tool || !tool.id) return;
+      const status = tool.status || 'running';
+      let existing = null;
+      for (const s of segs) {
+        if (s.type === 'tool' && s.tool && s.tool.id === tool.id) {
+          existing = s.tool;
+          break;
+        }
+      }
+      if (existing) {
+        if (tool.name) existing.name = tool.name;
+        existing.status = status;
+      } else {
+        segs.push({ type: 'tool', tool: { id: tool.id, name: tool.name || 'tool', status } });
+      }
     }
 
     function addPermission(perm) {
@@ -156,8 +312,9 @@
         setStatus('unavailable', 'crit');
         const msg = st.reason || 'Chat backend is unavailable';
         if (messagesEl.children.length === 0) {
-          const b = addMessage('assistant', msg);
-          b.body.className = 'chat-text error';
+          const b = createBubble('assistant');
+          appendError(b, msg);
+          renderBubble(b);
         }
         sendBtn.disabled = true;
         stopBtn.disabled = true;
@@ -173,12 +330,14 @@
         panel.title = 'workspace: ' + (st.workspace || '') + ' · session: ' + data.session.id;
       }
       (data.messages || []).forEach((m) => {
-        const b = addMessage(m.role, m.text || '');
-        (m.tools || []).forEach(t => addTool(b, t));
+        const bubble = createBubble(m.role || 'assistant');
+        bubble.segments = messageSegments(m);
+        renderBubble(bubble);
       });
       if (!(data.messages || []).length) {
         addMessage('assistant', 'Готовий допомогти. Напишіть, що зробити з ботами або ринком.');
       }
+      scrollBottom();
     }
 
     async function bootstrapChat() {
@@ -193,8 +352,9 @@
         sendBtn.disabled = true;
         input.disabled = true;
         if (messagesEl.children.length === 0) {
-          const b = addMessage('assistant', e.message || 'Chat backend unavailable');
-          b.body.className = 'chat-text error';
+          const b = createBubble('assistant');
+          appendError(b, e.message || 'Chat backend unavailable');
+          renderBubble(b);
         }
       }
     }
@@ -209,7 +369,7 @@
     function handleSSEBlock(block, bubble) {
       const lines = block.split('\n');
       let evName = 'message';
-      let dataLines = [];
+      const dataLines = [];
       lines.forEach((line) => {
         if (line.startsWith('event:')) evName = line.slice(6).trim();
         else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
@@ -219,18 +379,13 @@
       try { payload = JSON.parse(dataLines.join('\n')); } catch (_) { return false; }
       const type = payload.type || evName;
       if (type === 'delta') {
-        bubble.raw += payload.text || '';
-        scheduleRender(bubble);
+        appendText(bubble, payload.text || '');
       } else if (type === 'tool') {
-        addTool(bubble, payload.tool);
+        upsertTool(bubble, payload.tool);
       } else if (type === 'permission') {
         addPermission(payload.permission || payload);
       } else if (type === 'error') {
-        bubble.error = true;
-        bubble.body.classList.add('error');
-        bubble.raw += (bubble.raw ? '\n\n' : '') + '⚠ ' + (payload.error || 'error');
-        renderBubble(bubble);
-        scrollBottom();
+        appendError(bubble, '⚠ ' + (payload.error || 'error'));
       } else if (type === 'done') {
         renderBubble(bubble);
         return true;
@@ -241,17 +396,15 @@
     async function sendPrompt(text) {
       if (state.streaming || !text.trim()) return;
       addMessage('user', text);
-      const bubble = addMessage('assistant', '');
+      const bubble = createBubble('assistant');
+      renderBubble(bubble);
       setStreaming(true);
       try {
         const res = await api('/chat/messages', { method: 'POST', body: JSON.stringify({ text }) });
         if (!res.ok) {
           let msg = 'HTTP ' + res.status;
           try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
-          bubble.error = true;
-          bubble.body.classList.add('error');
-          bubble.raw = msg;
-          renderBubble(bubble);
+          appendError(bubble, msg);
           return;
         }
         const reader = res.body.getReader();
@@ -269,10 +422,7 @@
           }
         }
       } catch (e) {
-        bubble.error = true;
-        bubble.body.classList.add('error');
-        bubble.raw += (bubble.raw ? '\n\n' : '') + '⚠ ' + (e.message || e);
-        renderBubble(bubble);
+        appendError(bubble, '⚠ ' + (e.message || e));
       } finally {
         renderBubble(bubble);
         setStreaming(false);
