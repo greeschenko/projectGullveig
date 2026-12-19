@@ -47,3 +47,33 @@ header { flex-wrap: wrap; }
   .cards { grid-template-columns: 1fr; }
   table { display: block; overflow-x: auto; }
 }
+
+
+/* Embedded chat panel */
+.chat-toggle { position: fixed; right: 18px; bottom: 18px; z-index: 50; border-radius: 20px; padding: 10px 16px; box-shadow: 0 4px 14px #0008; }
+.chat-toggle.hidden { display: none; }
+.chat-panel { position: fixed; top: 0; right: 0; bottom: 0; width: 390px; max-width: 100vw; z-index: 60; background: #11141a; border-left: 1px solid #23262d; display: flex; flex-direction: column; box-shadow: -8px 0 24px #0008; }
+.chat-panel[hidden] { display: none; }
+.chat-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #23262d; }
+.chat-head strong { font-size: 14px; }
+.chat-model { max-width: 130px; font-size: 11px; padding: 2px 4px; }
+.chat-close { margin-left: auto; background: transparent; color: #8b93a1; font-size: 20px; padding: 0 6px; }
+.chat-messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.chat-msg { max-width: 95%; border-radius: 8px; padding: 8px 10px; background: #161a21; border: 1px solid #23262d; font-size: 13px; }
+.chat-msg.user { align-self: flex-end; background: #1d4ed8; border-color: #2563eb; color: #fff; }
+.chat-meta { font-size: 10px; color: #8b93a1; margin-bottom: 4px; text-transform: uppercase; letter-spacing: .04em; }
+.chat-msg.user .chat-meta { color: #dbeafe; }
+.chat-text { white-space: pre-wrap; word-break: break-word; }
+.chat-text.error { color: #fca5a5; }
+.chat-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.chat-tool { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: #1e293b; color: #cbd5e1; }
+.chat-tool.done { background: #14532d; color: #86efac; }
+.chat-tool.error { background: #7f1d1d; color: #fecaca; }
+.chat-tool.running { background: #713f12; color: #fde68a; }
+.chat-permissions { padding: 0 12px; }
+.chat-permission { border: 1px solid #713f12; background: #1c1917; border-radius: 8px; padding: 8px; margin-bottom: 8px; font-size: 12px; }
+.chat-permission button { margin: 6px 4px 0 0; font-size: 11px; padding: 4px 8px; }
+.chat-form { border-top: 1px solid #23262d; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.chat-form textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.chat-actions { display: flex; gap: 8px; justify-content: flex-end; }
+@media (max-width: 800px) { .chat-panel { width: 100vw; } }

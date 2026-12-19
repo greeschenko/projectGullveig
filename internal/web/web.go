@@ -185,18 +185,47 @@ func (s *Server) handleUIStart(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "bots", s.buildData("invalid form"))
 		return
 	}
+	strategy := r.FormValue("strategy")
+	if strategy == "" {
+		strategy = "grid"
+	}
+	params := map[string]any{}
+	addNum := func(name string) {
+		if v := parseF(r.FormValue(name)); v > 0 {
+			params[name] = v
+		}
+	}
+	switch strategy {
+	case "grid":
+		addNum("priceRange")
+		addNum("gridSize")
+		addNum("tradeAmount")
+	case "grid_guarded":
+		for _, n := range []string{"priceRange", "gridSize", "tradeAmount", "lookback", "maxTrendPct", "maxVolPct"} {
+			addNum(n)
+		}
+	case "dca":
+		for _, n := range []string{"buyQuote", "dropStepPct", "takeProfitPct"} {
+			addNum(n)
+		}
+	case "momentum":
+		for _, n := range []string{"fastTicks", "slowTicks", "tradeQuote", "thresholdPct"} {
+			addNum(n)
+		}
+	default:
+		// Legacy/test strategies keep receiving grid-shaped params.
+		for _, n := range []string{"priceRange", "gridSize", "tradeAmount"} {
+			addNum(n)
+		}
+	}
 	req := manager.StartRequest{
 		Symbol:      r.FormValue("symbol"),
-		Strategy:    r.FormValue("strategy"),
+		Strategy:    strategy,
 		BudgetQuote: parseF(r.FormValue("budgetQuote")),
 		BudgetBase:  parseF(r.FormValue("budgetBase")),
 		StartPrice:  parseF(r.FormValue("startPrice")),
 		Interval:    15 * time.Second,
-		Params: map[string]any{
-			"priceRange":  parseF(r.FormValue("priceRange")),
-			"gridSize":    parseF(r.FormValue("gridSize")),
-			"tradeAmount": parseF(r.FormValue("tradeAmount")),
-		},
+		Params:      params,
 	}
 	if req.Symbol == "" || req.Strategy == "" {
 		s.render(w, "bots", s.buildData("symbol and strategy are required"))

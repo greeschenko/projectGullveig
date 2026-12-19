@@ -1,0 +1,140 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"greeschenko/projectGullveig/internal/chat"
+)
+
+type fakeChatBackend struct {
+	status  chat.Status
+	prompts []string
+	stopped bool
+	perm    string
+	model   chat.ModelRef
+}
+
+func (f *fakeChatBackend) Status(context.Context) (*chat.Status, error) { return &f.status, nil }
+func (f *fakeChatBackend) EnsureSession(context.Context) (*chat.Session, error) {
+	return &chat.Session{ID: "s1", Agent: "gullveig-trader"}, nil
+}
+func (f *fakeChatBackend) Models(context.Context) ([]chat.Model, *chat.ModelRef, error) {
+	return []chat.Model{{ID: "m1", ProviderID: "p1", Name: "Demo"}}, &chat.ModelRef{ID: "m1", ProviderID: "p1"}, nil
+}
+func (f *fakeChatBackend) SetModel(_ context.Context, ref chat.ModelRef) error {
+	f.model = ref
+	return nil
+}
+func (f *fakeChatBackend) Messages(context.Context) ([]chat.Message, error) {
+	return []chat.Message{{ID: "1", Role: "assistant", Text: "hello"}}, nil
+}
+func (f *fakeChatBackend) Prompt(_ context.Context, text string, emit func(chat.Event)) error {
+	f.prompts = append(f.prompts, text)
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t1", Name: "gullveig_get_status", Status: "running"}})
+	emit(chat.Event{Type: "delta", Text: "Echo: "})
+	emit(chat.Event{Type: "delta", Text: text})
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t1", Name: "gullveig_get_status", Status: "done"}})
+	emit(chat.Event{Type: "done"})
+	return nil
+}
+func (f *fakeChatBackend) Interrupt(context.Context) error { f.stopped = true; return nil }
+func (f *fakeChatBackend) ReplyPermission(_ context.Context, id, dec string) error {
+	f.perm = id + ":" + dec
+	return nil
+}
+
+func TestChatEndpoints(t *testing.T) {
+	mgr := testMgr()
+	be := &fakeChatBackend{status: chat.Status{Available: true, Workspace: ".gullveig-chat", SessionID: "s1"}}
+	srv := New(mgr, nil)
+	srv.SetChat(chat.NewService(be))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	_, out := doJSON(t, http.MethodGet, ts.URL+"/chat/status", nil)
+	if out["available"] != true || out["session_id"] != "s1" {
+		t.Fatalf("status = %v", out)
+	}
+	_, out = doJSON(t, http.MethodGet, ts.URL+"/chat/bootstrap", nil)
+	if out["session"] == nil || len(out["messages"].([]any)) != 1 || len(out["models"].([]any)) != 1 {
+		t.Fatalf("bootstrap = %v", out)
+	}
+	// Empty message rejected before SSE.
+	bad, _ := http.Post(ts.URL+"/chat/messages", "application/json", strings.NewReader(`{"text":"   "}`))
+	bad.Body.Close()
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty prompt status = %d", bad.StatusCode)
+	}
+
+	// Streaming SSE prompt.
+	resp, err := http.Post(ts.URL+"/chat/messages", "application/json", strings.NewReader(`{"text":"ping"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("messages status=%d ct=%s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	var body strings.Builder
+	buf := make([]byte, 4096)
+	for {
+		n, err := resp.Body.Read(buf)
+		body.Write(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	text := body.String()
+	for _, want := range []string{`event: tool`, `"name":"gullveig_get_status"`, `event: delta`, `"text":"ping"`, `event: done`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("SSE missing %q:\n%s", want, text)
+		}
+	}
+	if len(be.prompts) != 1 || be.prompts[0] != "ping" {
+		t.Fatalf("prompts = %v", be.prompts)
+	}
+
+	// Stop, model, permission.
+	resp2, _ := doJSON(t, http.MethodPost, ts.URL+"/chat/stop", map[string]any{})
+	if resp2.StatusCode != http.StatusOK || !be.stopped {
+		t.Fatalf("stop failed: %d %v", resp2.StatusCode, be.stopped)
+	}
+	resp2, out = doJSON(t, http.MethodPost, ts.URL+"/chat/model", map[string]any{"id": "m2", "provider_id": "p2"})
+	if resp2.StatusCode != http.StatusOK || be.model.ID != "m2" {
+		t.Fatalf("model failed: %d %v %s", resp2.StatusCode, be.model, out)
+	}
+	resp2, _ = doJSON(t, http.MethodPost, ts.URL+"/chat/permissions/r1", map[string]any{"decision": "once"})
+	if resp2.StatusCode != http.StatusOK || be.perm != "r1:once" {
+		t.Fatalf("permission failed: %d %s", resp2.StatusCode, be.perm)
+	}
+	resp2, _ = doJSON(t, http.MethodPost, ts.URL+"/chat/permissions/r1", map[string]any{"decision": "bogus"})
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad permission status = %d", resp2.StatusCode)
+	}
+
+	// Unavailable backend -> 503 on messages.
+	beAvailableFalse := &fakeChatBackend{status: chat.Status{Available: false, Reason: "opencode CLI not found"}}
+	srv2 := New(mgr, nil)
+	srv2.SetChat(chat.NewService(beAvailableFalse))
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+	r3, _ := http.Post(ts2.URL+"/chat/messages", "application/json", strings.NewReader(`{"text":"hi"}`))
+	r3.Body.Close()
+	if r3.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable status = %d", r3.StatusCode)
+	}
+	// nil chat service
+	srv3 := New(mgr, nil)
+	ts3 := httptest.NewServer(srv3.Handler())
+	defer ts3.Close()
+	_, out = doJSON(t, http.MethodGet, ts3.URL+"/chat/status", nil)
+	if out["available"] != false {
+		t.Fatalf("nil status = %v", out)
+	}
+	_ = json.Valid
+}

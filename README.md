@@ -122,8 +122,28 @@ make gullveigd
 Flags: `-addr` (listen address, default `:18090`), `-token` (optional bearer/cookie
 token for API/UI/WS), `-dry-run` (simulate orders, no exchange calls),
 `-allow-live` (required for `mode: live`), `-alert-webhook`,
-`-alert-telegram-token`, `-alert-telegram-chat` (optional outbound alerts).
+`-alert-telegram-token`, `-alert-telegram-chat` (optional outbound alerts),
+`-chat-dir` (default `.gullveig-chat`), `-chat-disabled`, `-opencode-bin`.
 The API is served both at the root and under `/api/`.
+
+**One-command start:** `./gullveigd` from the directory containing `config.yaml`
+starts the engine, HTTP API/web UI and the embedded OpenCode trading chat. It
+prints the UI/API/MCP addresses (no browser auto-open). Embedded chat uses a
+dedicated workspace `.gullveig-chat/` in the run directory with generated
+`.opencode/opencode.jsonc` (agent `gullveig-trader`, remote MCP at
+`http://127.0.0.1:18090/mcp`, permissions restricted to MCP tools + workspace)
+and `.gullveig-session.json` (the session is restored on restart if it belongs
+to this workspace). If `opencode` is missing, the UI still works and the chat
+panel reports why it is unavailable.
+
+Chat API (served under `/api/`): `GET /chat/status`, `GET /chat/bootstrap`,
+`POST /chat/messages` (SSE events `delta/tool/permission/done/error`),
+`POST /chat/stop`, `POST /chat/model`, `POST /chat/permissions/{id}`.
+The UI has a floating Chat panel on every page; manual bot controls remain.
+Registered strategies: `grid`, `grid_guarded` (tick-history trend/volatility
+guard), `dca` (spot DCA + take-profit), `momentum` (spot long/flat SMA trend).
+`GET /strategies` / MCP `list_strategies` expose parameter schemas; the start
+form has a strategy selector and matching fields.
 
 Observability surface:
 - `/` dashboard (status cards, halted banner, risk usage, reconcile drift,
@@ -159,7 +179,8 @@ Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
 `get_market_stats`, `get_market_forecast`, `get_news_sentiment`, `get_klines`,
 `backtest_grid`, `update_bot_params`, `get_portfolio`, `get_status`,
 `get_reconcile`, `get_audit`, `get_trades`, `get_equity`, `get_decisions`,
-`get_agent_actions`, `get_risk_limits`, `set_risk_limits`, `suggest_grid`.
+`get_agent_actions`, `list_strategies`, `get_risk_limits`, `set_risk_limits`,
+`suggest_grid`.
 
 `gullveig-mcp` flags: `-agent` (identity recorded in traces), `-session`
 (default generated), `-token` (daemon bearer token). `report_decision` returns a

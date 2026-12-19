@@ -67,13 +67,28 @@
       <h2>Start bot</h2>
       <form class="start" hx-post="/ui/bots" hx-target="#bots-table" hx-swap="outerHTML">
         <input name="symbol" value="ETHUSDT" placeholder="symbol">
-        <input name="strategy" value="grid" placeholder="strategy">
+        <select name="strategy" id="strategy-select">
+          <option value="grid" selected>grid</option>
+          <option value="grid_guarded">grid_guarded</option>
+          <option value="dca">dca</option>
+          <option value="momentum">momentum</option>
+        </select>
         <input name="startPrice" value="2000" placeholder="startPrice">
         <input name="budgetQuote" value="500" placeholder="budgetQuote">
         <input name="budgetBase" value="0.1" placeholder="budgetBase">
-        <input name="priceRange" value="200" placeholder="priceRange">
-        <input name="gridSize" value="4" placeholder="gridSize">
-        <input name="tradeAmount" value="0.01" placeholder="tradeAmount">
+        <input class="f-grid" name="priceRange" value="60" placeholder="priceRange">
+        <input class="f-grid" name="gridSize" value="12" placeholder="gridSize">
+        <input class="f-grid" name="tradeAmount" value="0.01" placeholder="tradeAmount">
+        <input class="f-guard" name="lookback" value="20" placeholder="lookback (guarded)">
+        <input class="f-guard" name="maxTrendPct" value="2" placeholder="maxTrendPct (guarded)">
+        <input class="f-guard" name="maxVolPct" value="0.5" placeholder="maxVolPct (guarded)">
+        <input class="f-dca" name="buyQuote" value="100" placeholder="buyQuote (dca)">
+        <input class="f-dca" name="dropStepPct" value="1" placeholder="dropStepPct (dca)">
+        <input class="f-dca" name="takeProfitPct" value="1.5" placeholder="takeProfitPct (dca)">
+        <input class="f-mom" name="fastTicks" value="5" placeholder="fastTicks (momentum)">
+        <input class="f-mom" name="slowTicks" value="20" placeholder="slowTicks (momentum)">
+        <input class="f-mom" name="tradeQuote" value="100" placeholder="tradeQuote (momentum)">
+        <input class="f-mom" name="thresholdPct" value="0" placeholder="thresholdPct (momentum)">
         <button type="submit">Start</button>
       </form>
       <h2>Bots</h2>
@@ -86,6 +101,7 @@
       <ul id="feed"></ul>
     </section>
   </main>
+  {{template "chat" .}}
   <script>
     (function () {
       const feed = document.getElementById('feed');
@@ -130,6 +146,18 @@
         if (e.type.indexOf('forward.') === 0) return 'event-info';
         return '';
       }
+
+      function syncStrategyFields() {
+        const sel = document.getElementById('strategy-select');
+        if (!sel) return;
+        const st = sel.value;
+        document.querySelectorAll('.f-grid').forEach(el => { el.style.display = (st === 'grid' || st === 'grid_guarded') ? '' : 'none'; });
+        document.querySelectorAll('.f-guard').forEach(el => { el.style.display = st === 'grid_guarded' ? '' : 'none'; });
+        document.querySelectorAll('.f-dca').forEach(el => { el.style.display = st === 'dca' ? '' : 'none'; });
+        document.querySelectorAll('.f-mom').forEach(el => { el.style.display = st === 'momentum' ? '' : 'none'; });
+      }
+      const stSel = document.getElementById('strategy-select');
+      if (stSel) { stSel.addEventListener('change', syncStrategyFields); syncStrategyFields(); }
 
       function connectWS() {
         clearTimeout(reconnectTimer);

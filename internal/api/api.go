@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"greeschenko/projectGullveig/internal/backtest"
+	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/forecast"
@@ -57,6 +58,7 @@ type (
 	DecisionSaver    func(summary, rationale, action, agent, session string) (int64, error)
 	AgentActionsFunc func(decisionID int64, limit int) (any, error)
 	AgentActionSaver func(AgentActionInput) (int64, error)
+	StrategiesFunc   func() any
 )
 
 // AgentActionInput is a traced MCP/agent tool invocation sent by mcpserver.
@@ -93,6 +95,8 @@ type Server struct {
 	decisionSaver DecisionSaver
 	agentActions  AgentActionsFunc
 	actionSaver   AgentActionSaver
+	chatSvc       *chat.Service
+	strategies    StrategiesFunc
 }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
@@ -147,6 +151,9 @@ func (s *Server) SetAgentActions(f AgentActionsFunc) { s.agentActions = f }
 // SetAgentActionSaver attaches a persistence hook for agent tool invocations.
 func (s *Server) SetAgentActionSaver(f AgentActionSaver) { s.actionSaver = f }
 
+// SetStrategies attaches a strategy-catalog source.
+func (s *Server) SetStrategies(f StrategiesFunc) { s.strategies = f }
+
 func (s *Server) publish(eventType string, data map[string]any) {
 	if s.bus != nil {
 		s.bus.Publish(events.Event{Type: eventType, Data: data})
@@ -182,6 +189,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /agent/actions", s.handlePostAgentAction)
 	mux.HandleFunc("GET /agent/actions", s.handleGetAgentActions)
 	mux.HandleFunc("GET /symbols", s.handleSymbols)
+	mux.HandleFunc("GET /strategies", s.handleStrategies)
 	mux.HandleFunc("GET /market/stats", s.handleMarketStats)
 	mux.HandleFunc("GET /market/forecast", s.handleMarketForecast)
 	mux.HandleFunc("GET /klines", s.handleKlines)
@@ -203,6 +211,12 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /forward", s.handleForwardList)
 	mux.HandleFunc("POST /forward/{name}", s.handleForwardPut)
 	mux.HandleFunc("GET /forward/{name}", s.handleForwardGet)
+	mux.HandleFunc("GET /chat/status", s.handleChatStatus)
+	mux.HandleFunc("GET /chat/bootstrap", s.handleChatBootstrap)
+	mux.HandleFunc("POST /chat/messages", s.handleChatMessages)
+	mux.HandleFunc("POST /chat/stop", s.handleChatStop)
+	mux.HandleFunc("POST /chat/model", s.handleChatModel)
+	mux.HandleFunc("POST /chat/permissions/{requestID}", s.handleChatPermission)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -421,6 +435,14 @@ func withDecisionID(data map[string]any, id int64) map[string]any {
 
 func (s *Server) handleSymbols(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"symbols": s.symbols})
+}
+
+func (s *Server) handleStrategies(w http.ResponseWriter, _ *http.Request) {
+	if s.strategies == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"strategies": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"strategies": s.strategies()})
 }
 
 func (s *Server) handlePortfolio(w http.ResponseWriter, _ *http.Request) {

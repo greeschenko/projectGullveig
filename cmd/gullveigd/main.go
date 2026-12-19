@@ -6,14 +6,19 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	mcpserverlib "github.com/mark3labs/mcp-go/server"
+
 	"greeschenko/projectGullveig/internal/api"
 	"greeschenko/projectGullveig/internal/backtest"
+	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/config"
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/events"
@@ -23,8 +28,11 @@ import (
 	"greeschenko/projectGullveig/internal/logger"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/mcpbridge"
+	"greeschenko/projectGullveig/internal/mcpserver"
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
+	"greeschenko/projectGullveig/internal/opencode"
 	"greeschenko/projectGullveig/internal/persist"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
@@ -40,6 +48,9 @@ func main() {
 	alertWebhook := flag.String("alert-webhook", "", "optional webhook URL for operational alerts")
 	alertTelegramToken := flag.String("alert-telegram-token", "", "optional Telegram bot token for alerts")
 	alertTelegramChat := flag.String("alert-telegram-chat", "", "optional Telegram chat id for alerts")
+	opencodeBin := flag.String("opencode-bin", "", "opencode CLI binary path (default: discover in PATH)")
+	chatDir := flag.String("chat-dir", ".gullveig-chat", "embedded chat workspace directory")
+	chatDisabled := flag.Bool("chat-disabled", false, "disable embedded OpenCode chat")
 	flag.Parse()
 
 	cfg, err := config.LoadConfig("config.yaml")
@@ -71,6 +82,12 @@ func main() {
 		})
 	}
 	forwardReg := observability.NewForwardRegistry()
+	chatMgr := opencode.NewManager(opencode.Config{
+		Bin: *opencodeBin, Workspace: *chatDir, MCPURL: uiBaseURL(*addr) + "/mcp",
+		MCPToken: *apiToken, Disabled: *chatDisabled,
+	})
+	defer chatMgr.Stop()
+	chatSvc := chat.NewService(chatMgr)
 
 	baseAsset, quoteAsset := utils.ParsePair(cfg.Trading.Pair)
 	acc, err := client.GetAccount(ctx)
@@ -150,6 +167,8 @@ func main() {
 	go mgr.RunSync(ctx, 5*time.Second)
 
 	apiServer := api.New(mgr, exec.SymbolPrice(client))
+	apiServer.SetChat(chatSvc)
+	apiServer.SetStrategies(func() any { return exec.StrategyCatalog() })
 	apiServer.SetKlines(client.GetKlines)
 	apiServer.SetSymbols(cfg.TradableSymbols())
 	newsSvc := news.NewService(news.DefaultFeeds, 5*time.Minute)
@@ -264,6 +283,14 @@ func main() {
 	apiServer.Register(root)
 	apiServer.Mount(root, "/api")
 	webServer.Register(root)
+	mcpClient := mcpbridge.New(uiBaseURL(*addr))
+	if *apiToken != "" {
+		mcpClient.SetToken(*apiToken)
+	}
+	mcpSrv := mcpserver.NewWithOptions(mcpClient, mcpserver.Options{Agent: "ui-chat", Session: "web-ui"})
+	mcpHTTP := mcpserverlib.NewStreamableHTTPServer(mcpSrv)
+	root.Handle("/mcp", mcpHTTP)
+	root.Handle("/mcp/", mcpHTTP)
 
 	// Reconciliation: expected (virtual) balances vs the real account.
 	reconcileFn := func(ctx context.Context) (api.Reconcile, error) {
@@ -368,6 +395,17 @@ func main() {
 		}
 	}()
 
+	uiBase := uiBaseURL(*addr)
+	fmt.Printf("Gullveig UI: %s/\n", uiBase)
+	fmt.Printf("Gullveig MCP: %s/mcp\n", uiBase)
+	if *apiToken != "" {
+		fmt.Printf("Auth: open %s/?token=<token> once (cookie session)\n", uiBase)
+	}
+	if *chatDisabled {
+		fmt.Println("Chat: disabled (-chat-disabled)")
+	} else {
+		fmt.Printf("Chat: workspace %s (opencode backend; opens with UI)\n", *chatDir)
+	}
 	go func() {
 		log.Info("gullveigd listening", "addr", *addr)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -386,6 +424,7 @@ func main() {
 	if err := mgr.StopAll(shutdownCtx); err != nil {
 		log.Warn("Error stopping bots during shutdown", "error", err)
 	}
+	chatMgr.Stop()
 	webServer.Hub().Close()
 	bus.Publish(events.Event{Type: "daemon.stopped", Data: map[string]any{}})
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
@@ -459,4 +498,19 @@ func restoreBots(ctx context.Context, mgr *manager.Manager, st *store.Store, cli
 	if restored > 0 {
 		log.Info("Restore complete", "count", restored)
 	}
+}
+
+// uiBaseURL converts a listen address into a browser-reachable loopback URL.
+func uiBaseURL(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }

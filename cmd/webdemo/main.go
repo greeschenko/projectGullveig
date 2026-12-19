@@ -9,6 +9,7 @@ import (
 
 	"greeschenko/projectGullveig/internal/api"
 	"greeschenko/projectGullveig/internal/backtest"
+	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/exchange"
@@ -21,7 +22,58 @@ import (
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/web"
+	"sync"
 )
+
+// demoChatBackend is an in-memory chat backend for e2e tests (no OpenCode).
+type demoChatBackend struct {
+	mu       sync.Mutex
+	model    chat.ModelRef
+	messages []chat.Message
+}
+
+func (d *demoChatBackend) Status(context.Context) (*chat.Status, error) {
+	return &chat.Status{Available: true, Workspace: ".webdemo-chat", SessionID: "demo-session"}, nil
+}
+func (d *demoChatBackend) EnsureSession(context.Context) (*chat.Session, error) {
+	return &chat.Session{ID: "demo-session", Title: "Demo chat", Agent: "gullveig-trader"}, nil
+}
+func (d *demoChatBackend) Models(context.Context) ([]chat.Model, *chat.ModelRef, error) {
+	m := &d.model
+	if m.ID == "" {
+		*m = chat.ModelRef{ID: "demo-model", ProviderID: "demo"}
+	}
+	return []chat.Model{{ID: "demo-model", ProviderID: "demo", ModelID: "demo-model", Name: "Demo Model"}}, m, nil
+}
+func (d *demoChatBackend) SetModel(_ context.Context, ref chat.ModelRef) error {
+	d.mu.Lock()
+	d.model = ref
+	d.mu.Unlock()
+	return nil
+}
+func (d *demoChatBackend) Messages(context.Context) ([]chat.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]chat.Message, len(d.messages))
+	copy(out, d.messages)
+	return out, nil
+}
+func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.Event)) error {
+	d.mu.Lock()
+	d.messages = append(d.messages,
+		chat.Message{ID: "u-1", Role: "user", Text: text},
+		chat.Message{ID: "a-1", Role: "assistant", Text: "Demo reply: " + text, Tools: []chat.Tool{{ID: "t-1", Name: "get_status", Status: "done"}}},
+	)
+	d.mu.Unlock()
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t-1", Name: "get_status", Status: "running"}})
+	emit(chat.Event{Type: "delta", Text: "Demo reply: "})
+	emit(chat.Event{Type: "delta", Text: text})
+	emit(chat.Event{Type: "tool", Tool: &chat.Tool{ID: "t-1", Name: "get_status", Status: "done"}})
+	emit(chat.Event{Type: "done"})
+	return nil
+}
+func (d *demoChatBackend) Interrupt(context.Context) error                       { return nil }
+func (d *demoChatBackend) ReplyPermission(context.Context, string, string) error { return nil }
 
 // webdemo runs the control plane against a mock exchange (no network), used by
 // the Playwright end-to-end tests.
@@ -84,6 +136,7 @@ func main() {
 	apiSrv.SetBus(bus)
 	apiSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
 	apiSrv.SetKlines(mock.GetKlines)
+	apiSrv.SetChat(chat.NewService(&demoChatBackend{}))
 	apiSrv.SetTracker(tracker)
 	apiSrv.SetForwardRegistry(forwardReg)
 	apiSrv.SetAudit(func(limit int) (any, error) { return auditRows, nil })

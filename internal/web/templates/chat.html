@@ -1,0 +1,21 @@
+{{define "chat"}}
+<button id="chat-toggle" class="chat-toggle" type="button">💬 Chat</button>
+<aside id="chat-panel" class="chat-panel" hidden>
+  <div class="chat-head">
+    <strong>Gullveig assistant</strong>
+    <span id="chat-status" class="badge info">loading…</span>
+    <select id="chat-model" class="chat-model" title="Model"></select>
+    <button id="chat-close" type="button" class="chat-close" title="Close">×</button>
+  </div>
+  <div id="chat-messages" class="chat-messages"></div>
+  <div id="chat-permissions" class="chat-permissions"></div>
+  <form id="chat-form" class="chat-form">
+    <textarea id="chat-input" rows="2" placeholder="Напишіть агенту…"></textarea>
+    <div class="chat-actions">
+      <button id="chat-send" type="submit">Send</button>
+      <button id="chat-stop" type="button" class="danger" disabled>Stop</button>
+    </div>
+  </form>
+</aside>
+<script src="/assets/chat.js"></script>
+{{end}}

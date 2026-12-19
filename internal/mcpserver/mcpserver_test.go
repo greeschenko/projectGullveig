@@ -72,6 +72,7 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 	srv.SetTrades(func(string, int) (any, error) { return []map[string]any{{"symbol": "ETHUSDT"}}, nil })
 	srv.SetEquityTotals(func(int) (any, error) { return []map[string]any{{"NetWorth": 100.0}}, nil })
 	srv.SetDecisions(func(int) (any, error) { return []map[string]any{{"summary": "start grid"}}, nil })
+	srv.SetStrategies(func() any { return []map[string]any{{"name": "grid"}, {"name": "dca"}} })
 	var nextDecision int64
 	srv.SetDecisionSaver(func(summary, rationale, action, agent, session string) (int64, error) {
 		nextDecision++
@@ -135,7 +136,7 @@ func TestMCPToolsListed(t *testing.T) {
 		"get_risk_limits", "set_risk_limits", "suggest_grid",
 		"get_market_forecast", "get_news_sentiment",
 		"get_status", "get_reconcile", "get_audit", "get_trades", "get_equity", "get_decisions",
-		"get_agent_actions",
+		"get_agent_actions", "list_strategies",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -242,6 +243,7 @@ func TestMCPToolCalls(t *testing.T) {
 		{"get_equity", map[string]any{"limit": 5}, "NetWorth"},
 		{"get_decisions", map[string]any{"limit": 5}, "start grid"},
 		{"get_agent_actions", map[string]any{"limit": 5}, "start_bot"},
+		{"list_strategies", nil, "dca"},
 	} {
 		r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: tc.name, Arguments: tc.args}})
 		if err != nil {

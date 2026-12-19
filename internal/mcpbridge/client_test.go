@@ -66,6 +66,7 @@ func newDaemon(t *testing.T) (*Client, *events.Bus, *manager.Manager) {
 	srv.SetTrades(func(string, int) (any, error) { return []map[string]any{{"symbol": "ETHUSDT"}}, nil })
 	srv.SetEquityTotals(func(int) (any, error) { return []map[string]any{{"NetWorth": 100.0}}, nil })
 	srv.SetDecisions(func(int) (any, error) { return []map[string]any{{"summary": "start grid"}}, nil })
+	srv.SetStrategies(func() any { return []map[string]any{{"name": "grid"}} })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return New(ts.URL), bus, mgr
@@ -203,6 +204,9 @@ func TestObservabilityClientMethods(t *testing.T) {
 	}
 	if r, err := c.Decisions(ctx, 5); err != nil || r["decisions"] == nil {
 		t.Fatalf("Decisions: %v %v", r, err)
+	}
+	if r, err := c.Strategies(ctx); err != nil || r["strategies"] == nil {
+		t.Fatalf("Strategies: %v %v", r, err)
 	}
 	if _, err := c.BotEquity(ctx, "bot-1", 5); err == nil {
 		// equity callback not wired in test daemon; 501 expected -> error is fine

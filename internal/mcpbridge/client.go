@@ -462,6 +462,11 @@ func (c *Client) BotEquity(ctx context.Context, botID string, limit int) (map[st
 	return c.getJSON(ctx, fmt.Sprintf("/bots/%s/equity?limit=%d", url.PathEscape(botID), limit))
 }
 
+// Strategies returns the registered strategy catalog.
+func (c *Client) Strategies(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/strategies")
+}
+
 // Decisions returns recent agent decisions.
 func (c *Client) Decisions(ctx context.Context, limit int) (map[string]any, error) {
 	if limit <= 0 {

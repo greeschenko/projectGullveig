@@ -16,3 +16,4 @@
 </header>
 <div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 5s" hx-swap="innerHTML">Loading status…</div>
 {{end}}
+{{template "chat" .}}

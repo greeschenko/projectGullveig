@@ -303,6 +303,16 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 
 	// ---- market analytics ----
 
+	add(mcp.NewTool("list_strategies",
+		mcp.WithDescription("List registered trading strategies with parameter schemas and defaults."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		r, err := client.Strategies(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(r)
+	})
+
 	add(mcp.NewTool("list_symbols",
 		mcp.WithDescription("List tradable symbols available for analysis and trading."),
 	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
