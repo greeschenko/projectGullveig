@@ -222,3 +222,22 @@ func (d *DCA) State() any {
 }
 
 var _ = math.Abs
+
+// Describe returns a plain-language summary of the DCA strategy state.
+func (d *DCA) Describe() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopped {
+		return "Stopped."
+	}
+	if d.order != nil {
+		if d.order.Side == exchange.OrderSideBuy {
+			return fmt.Sprintf("Waiting for a buy order to fill at $%.2f.", d.order.Price)
+		}
+		return fmt.Sprintf("Holding %.6f base; take-profit sell waiting at $%.2f (+%.2f%%).", d.qty, d.order.Price, d.params.TakeProfitPct)
+	}
+	if d.qty > 1e-12 {
+		return fmt.Sprintf("Holding %.6f base at avg $%.2f; waiting to place take-profit sell.", d.qty, d.avgEntry)
+	}
+	return fmt.Sprintf("Waiting to buy ~$%.0f when price drops to $%.2f (%.2f%% below last fill).", d.params.BuyQuote, d.nextBuyPrice, d.params.DropStepPct)
+}

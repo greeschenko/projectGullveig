@@ -1,34 +1,48 @@
 import { test, expect } from '@playwright/test';
 
-test('dashboard loads with chart and controls', async ({ page }) => {
+async function openPro(page: import('@playwright/test').Page) {
+  await page.locator('details.pro-menu').evaluate((el) => { (el as HTMLDetailsElement).open = true; });
+}
+
+test('overview loads with market chart and primary actions', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle(/Gullveig/);
   await expect(page.locator('#chart')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Emergency stop' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Start' })).toBeVisible();
+  await expect(page.locator('.big-metrics')).toBeVisible();
+  await expect(page.getByRole('button', { name: '+ Start a bot' }).first()).toBeVisible();
+  await expect(page.locator('details.pro-menu')).toBeVisible();
 });
 
-test('start a bot via HTMX then emergency stop', async ({ page }) => {
+test('start a bot with the wizard then stop everything', async ({ page }) => {
   await page.goto('/');
+  await page.locator('.js-start-bot').first().click();
+  await expect(page.locator('#start-wizard')).toBeVisible();
+  await page.locator('#wizard-submit').click();
+  await expect(page.locator('.bot-card')).toContainText('ETHUSDT', { timeout: 10_000 });
+  await expect(page.locator('.bot-card')).toContainText('Grid');
 
-  await page.getByRole('button', { name: 'Start' }).click();
-  await expect(page.locator('#bots-table')).toContainText('ETHUSDT', { timeout: 10_000 });
+  page.once('dialog', (d) => d.accept());
+  await page.locator('.js-stop-all').click();
+  await expect(page.locator('.status-banner')).toContainText('Trading paused', { timeout: 10_000 });
+  await expect(page.locator('.empty-state')).toContainText('No bots running');
 
-  await page.getByRole('button', { name: 'Emergency stop' }).click();
-  await expect(page.locator('#bots-table')).toContainText('No bots running', { timeout: 10_000 });
+  await page.locator('.js-resume').click();
+  await expect(page.locator('.status-banner')).toContainText('No bots running', { timeout: 10_000 });
 });
 
-test('navigate markets, settings and backtest screens', async ({ page }) => {
+test('pro tools navigate to markets, settings and backtest', async ({ page }) => {
   await page.goto('/');
-
+  await openPro(page);
   await page.getByRole('link', { name: 'Markets' }).click();
   await expect(page).toHaveURL(/\/markets/);
   await expect(page.locator('table')).toContainText('ETHUSDT');
 
+  await openPro(page);
   await page.getByRole('link', { name: 'Settings' }).click();
   await expect(page).toHaveURL(/\/settings/);
   await expect(page.getByText('Risk limits')).toBeVisible();
 
+  await openPro(page);
   await page.getByRole('link', { name: 'Backtest' }).click();
   await expect(page).toHaveURL(/\/backtest/);
   await expect(page.getByText('Backtest grid')).toBeVisible();

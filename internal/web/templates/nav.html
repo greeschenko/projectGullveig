@@ -1,19 +1,32 @@
 {{define "nav"}}
-<header>
+<header class="topbar">
   <h1>⚙️ Gullveig</h1>
-  <a href="/">Dashboard</a>
-  <a href="/markets">Markets</a>
-  <a href="/obs/forecast">Forecast</a>
-  <a href="/obs/history">History</a>
-  <a href="/obs/trades">Trades</a>
-  <a href="/obs/audit">Audit</a>
-  <a href="/obs/decisions">Decisions</a>
-  <a href="/obs/agent">Agent</a>
-  <a href="/obs/alerts">Alerts</a>
-  <a href="/obs/logs">Logs</a>
-  <a href="/backtest">Backtest</a>
-  <a href="/settings">Settings</a>
+  <nav class="main-nav">
+    <a href="/">Overview</a>
+    <a href="/#market">Market</a>
+    <a href="/#results">Results</a>
+  </nav>
+  <span class="spacer"></span>
+  <details class="pro-menu">
+    <summary>Pro tools ▾</summary>
+    <div class="pro-links">
+      <a href="/markets">Markets</a>
+      <a href="/obs/forecast">Forecast &amp; News</a>
+      <a href="/obs/history">History</a>
+      <a href="/obs/trades">Trades</a>
+      <a href="/obs/audit">Audit</a>
+      <a href="/obs/decisions">Decisions</a>
+      <a href="/obs/agent">Agent timeline</a>
+      <a href="/obs/alerts">Alerts</a>
+      <a href="/obs/logs">Logs</a>
+      <a href="/backtest">Backtest</a>
+      <a href="/settings">Settings</a>
+    </div>
+  </details>
 </header>
-<div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 5s" hx-swap="innerHTML">Loading status…</div>
-{{end}}
+<details class="expert system-details">
+  <summary>System health</summary>
+  <div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 10s" hx-swap="innerHTML">Loading status…</div>
+</details>
 {{template "chat" .}}
+{{end}}

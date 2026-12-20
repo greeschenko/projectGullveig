@@ -200,3 +200,15 @@ func (b *Bot) State() any {
 	b.mu.Unlock()
 	return s.State()
 }
+
+// Describe returns a short plain-language description of what the strategy is
+// doing right now (falls back to strategy name when not supported).
+func (b *Bot) Describe() string {
+	b.mu.Lock()
+	s := b.strategy
+	b.mu.Unlock()
+	if d, ok := s.(strategy.Describer); ok {
+		return d.Describe()
+	}
+	return "Running " + s.Name() + " strategy."
+}

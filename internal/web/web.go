@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"html/template"
@@ -13,6 +14,7 @@ import (
 	"greeschenko/projectGullveig/internal/events"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/market"
+	"greeschenko/projectGullveig/internal/strategy"
 )
 
 //go:embed templates/*.html
@@ -100,6 +102,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	if sub, err := fs.Sub(staticFS, "static"); err == nil {
 		mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(sub))))
 	}
+	mux.HandleFunc("GET /ui/overview", s.handleUIOverview)
 	mux.HandleFunc("GET /ui/bots", s.handleUIBots)
 	mux.HandleFunc("POST /ui/bots", s.handleUIStart)
 	mux.HandleFunc("DELETE /ui/bots/{id}", s.handleUIStop)
@@ -124,24 +127,49 @@ func (s *Server) Register(mux *http.ServeMux) {
 }
 
 type botRow struct {
-	ID          string
-	Symbol      string
-	Strategy    string
-	Running     bool
-	BudgetQuote float64
-	BudgetBase  float64
-	Realized    float64
-	Unrealized  float64
-	PnL         float64
-	ReturnPct   float64
-	Fees        float64
-	Trades      int
-	Ticks       int64
-	LastError   string
+	ID            string
+	Symbol        string
+	Strategy      string
+	StrategyTitle string
+	StrategyText  string
+	StatusText    string
+	Running       bool
+	BudgetQuote   float64
+	BudgetBase    float64
+	Realized      float64
+	Unrealized    float64
+	NetWorth      float64
+	PnL           float64
+	ReturnPct     float64
+	Fees          float64
+	Trades        int
+	Ticks         int64
+	OpenOrders    int
+	LastError     string
+}
+
+func strategyPresentation(name string) (title, description string) {
+	switch name {
+	case "grid":
+		return "Grid", "Buys lower and sells higher inside a chosen price range."
+	case "grid_guarded":
+		return "Guarded grid", "A grid that pauses when the market trends too hard or becomes too volatile."
+	case "dca":
+		return "DCA + take-profit", "Buys in chunks on dips and sells once the target profit above average entry is reached."
+	case "momentum":
+		return "Trend following", "Buys when the short-term trend turns up and moves to cash when it turns down."
+	default:
+		if name == "" {
+			return "Bot", ""
+		}
+		return name, "Custom strategy."
+	}
 }
 
 type dashboardData struct {
 	Bots           []botRow
+	Halted         bool
+	RunningBots    int
 	ReservedQuote  float64
 	AvailableQuote float64
 	NetWorth       float64
@@ -172,19 +200,32 @@ func (s *Server) buildData(errMsg string) dashboardData {
 				trades = len(trs)
 			}
 		}
+		title, desc := strategyPresentation(r.Strategy)
 		rows = append(rows, botRow{
-			ID: r.ID, Symbol: r.Symbol, Strategy: r.Strategy, Running: st.Running,
+			ID: r.ID, Symbol: r.Symbol, Strategy: r.Strategy, StrategyTitle: title, StrategyText: desc,
+			StatusText: r.Bot.Describe(), Running: st.Running,
 			BudgetQuote: r.BudgetQuote, BudgetBase: r.BudgetBase,
-			Realized: snap.Realized, Unrealized: snap.Unrealized, PnL: pnl, ReturnPct: ret, Fees: snap.Fees,
-			Trades: trades, Ticks: st.Ticks, LastError: st.LastError,
+			NetWorth: snap.NetWorth, Realized: snap.Realized, Unrealized: snap.Unrealized, PnL: pnl, ReturnPct: ret, Fees: snap.Fees,
+			Trades: trades, Ticks: st.Ticks, OpenOrders: len(strategy.OpenOrders(r.Bot.State())), LastError: st.LastError,
 		})
 	}
 	p := s.mgr.Portfolio()
+	running := 0
+	for _, r := range rows {
+		if r.Running {
+			running++
+		}
+	}
 	return dashboardData{
-		Bots: rows, ReservedQuote: s.mgr.ReservedQuote(), AvailableQuote: s.mgr.AvailableQuote(),
+		Bots: rows, Halted: s.mgr.Halted(), RunningBots: running,
+		ReservedQuote: s.mgr.ReservedQuote(), AvailableQuote: s.mgr.AvailableQuote(),
 		NetWorth: p.TotalNetWorth, InitialWorth: p.InitialWorth, TotalPnL: p.TotalPnL, ReturnPct: p.ReturnPct,
 		Realized: p.Realized, Unrealized: p.Unrealized, Fees: p.Fees, Error: errMsg,
 	}
+}
+
+func (s *Server) handleUIOverview(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "overview_live", s.buildData(""))
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, _ *http.Request) {
@@ -280,10 +321,13 @@ func (s *Server) handleUIResume(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	var buf bytes.Buffer
+	if err := s.tmpl.ExecuteTemplate(&buf, name, data); err != nil {
+		http.Error(w, "template error: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(buf.Bytes())
 }
 
 func parseF(s string) float64 {

@@ -68,6 +68,8 @@ type BotView struct {
 	Running     bool    `json:"running"`
 	Ticks       int64   `json:"ticks"`
 	LastError   string  `json:"lastError,omitempty"`
+	StatusText  string  `json:"statusText,omitempty"`
+	OpenOrders  int     `json:"openOrders"`
 }
 
 type Budget struct {

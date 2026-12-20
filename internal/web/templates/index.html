@@ -4,213 +4,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gullveig — Trading Control</title>
+  <title>Gullveig — Trading Overview</title>
   <link rel="stylesheet" href="/assets/app.css">
-  <script src="/assets/htmx.min.js"></script>
   <link rel="stylesheet" href="/assets/uplot.min.css">
+  <script src="/assets/htmx.min.js"></script>
   <script src="/assets/uplot.min.js"></script>
-  <style>
-    :root { color-scheme: dark; }
-    body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
-    header { padding: 14px 24px; border-bottom: 1px solid #23262d; display: flex; gap: 24px; align-items: baseline; }
-    header h1 { font-size: 18px; margin: 0; }
-    header a { color: #93c5fd; text-decoration: none; font-size: 14px; }
-    header a:hover { text-decoration: underline; }
-    .muted { color: #8b93a1; font-size: 13px; }
-    .spacer { flex: 1; }
-    main { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; padding: 20px; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid #23262d; }
-    th { color: #8b93a1; font-weight: 500; }
-    .card { background: #161a21; border: 1px solid #23262d; border-radius: 10px; padding: 16px; }
-    .card h2 { font-size: 13px; margin: 0 0 12px; color: #8b93a1; font-weight: 600; }
-    #feed { list-style: none; margin: 0; padding: 0; font-family: ui-monospace, monospace; font-size: 12px; max-height: 34vh; overflow: auto; }
-    #feed li { padding: 3px 0; border-bottom: 1px dashed #1d2128; color: #b9c2cf; }
-    .running { color: #4ade80; } .stopped { color: #f87171; }
-    form.start { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
-    form.start input { background: #0f1115; border: 1px solid #2a2f38; color: #e6e6e6; border-radius: 6px; padding: 6px 8px; font-size: 13px; }
-    button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-    button.danger { background: #b91c1c; padding: 4px 10px; }
-    .error { color: #fca5a5; margin-bottom: 10px; font-size: 13px; }
-    #chart { width: 100%; height: 200px; }
-  </style>
 </head>
 <body>
-  <header>
-    <h1>⚙️ Gullveig</h1>
-    <a href="/">Dashboard</a>
-    <a href="/markets">Markets</a>
-    <a href="/obs/forecast">Forecast</a>
-    <a href="/obs/history">History</a>
-    <a href="/obs/trades">Trades</a>
-    <a href="/obs/audit">Audit</a>
-    <a href="/obs/decisions">Decisions</a>
-    <a href="/obs/agent">Agent</a>
-    <a href="/obs/alerts">Alerts</a>
-    <a href="/obs/logs">Logs</a>
-    <a href="/backtest">Backtest</a>
-    <a href="/settings">Settings</a>
-    <span class="muted">WS: <span id="ws-status" class="badge info">connecting…</span></span>
-    <span class="spacer"></span>
-    <button hx-post="/ui/resume" hx-target="#bots-table" hx-swap="outerHTML">Resume</button>
-    <button class="danger" hx-post="/ui/emergency-stop" hx-target="#bots-table" hx-swap="outerHTML">Emergency stop</button>
-  </header>
-  <div class="metrics-bar" id="metrics-bar">
-    <div class="metric"><span class="metric-label">Reserved</span><b>{{printf "%.2f" .ReservedQuote}}</b></div>
-    <div class="metric"><span class="metric-label">Available</span><b>{{printf "%.2f" .AvailableQuote}}</b></div>
-    <div class="metric"><span class="metric-label">Bots equity</span><b>{{printf "%.2f" .NetWorth}}</b></div>
-    <div class="metric"><span class="metric-label">Total PnL</span><b class="{{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} <small>({{printf "%+.2f" .ReturnPct}}%)</small></b></div>
-    <div class="metric"><span class="metric-label">Realized</span><b class="{{if lt .Realized 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .Realized}}</b></div>
-    <div class="metric"><span class="metric-label">Unrealized</span><b class="{{if lt .Unrealized 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .Unrealized}}</b></div>
-    <div class="metric"><span class="metric-label">Fees</span><b>{{printf "%.4f" .Fees}}</b></div>
-    <div class="metric"><span class="metric-label">Bots</span><b>{{len .Bots}}</b></div>
+{{template "nav" .}}
+<main class="overview">
+  <div id="overview-live" hx-get="/ui/overview" hx-trigger="every 5s, refresh from:body" hx-swap="innerHTML">
+    {{template "overview_live" .}}
   </div>
-  <div id="obs-status" hx-get="/ui/status" hx-trigger="load, every 5s" hx-swap="innerHTML">Loading status…</div>
-  <main>
-    <section class="card">
-      <h2>Start bot</h2>
-      <form class="start" hx-post="/ui/bots" hx-target="#bots-table" hx-swap="outerHTML">
-        <input name="symbol" value="ETHUSDT" placeholder="symbol">
-        <select name="strategy" id="strategy-select">
-          <option value="grid" selected>grid</option>
-          <option value="grid_guarded">grid_guarded</option>
-          <option value="dca">dca</option>
-          <option value="momentum">momentum</option>
-        </select>
-        <input name="startPrice" value="2000" placeholder="startPrice">
-        <input name="budgetQuote" value="500" placeholder="budgetQuote">
-        <input name="budgetBase" value="0.1" placeholder="budgetBase">
-        <input class="f-grid" name="priceRange" value="60" placeholder="priceRange">
-        <input class="f-grid" name="gridSize" value="12" placeholder="gridSize">
-        <input class="f-grid" name="tradeAmount" value="0.01" placeholder="tradeAmount">
-        <input class="f-guard" name="lookback" value="20" placeholder="lookback (guarded)">
-        <input class="f-guard" name="maxTrendPct" value="2" placeholder="maxTrendPct (guarded)">
-        <input class="f-guard" name="maxVolPct" value="0.5" placeholder="maxVolPct (guarded)">
-        <input class="f-dca" name="buyQuote" value="100" placeholder="buyQuote (dca)">
-        <input class="f-dca" name="dropStepPct" value="1" placeholder="dropStepPct (dca)">
-        <input class="f-dca" name="takeProfitPct" value="1.5" placeholder="takeProfitPct (dca)">
-        <input class="f-mom" name="fastTicks" value="5" placeholder="fastTicks (momentum)">
-        <input class="f-mom" name="slowTicks" value="20" placeholder="slowTicks (momentum)">
-        <input class="f-mom" name="tradeQuote" value="100" placeholder="tradeQuote (momentum)">
-        <input class="f-mom" name="thresholdPct" value="0" placeholder="thresholdPct (momentum)">
-        <button type="submit">Start</button>
+
+  <section class="panel" id="market">
+    <div class="section-head">
+      <div><h2>Live market</h2><p class="muted">Prices for your chosen pairs, with bot trades and open orders marked.</p></div>
+      <div class="chart-quote"><span id="chart-symbol-label" class="muted">—</span> <b id="chart-price">—</b> <span id="chart-change" class="muted"></span></div>
+    </div>
+    <div class="chart-controls">
+      <div id="pair-chips" class="chips"></div>
+      <div class="interval-group" id="interval-buttons">
+        <button type="button" data-interval="1m">1m</button>
+        <button type="button" data-interval="5m">5m</button>
+        <button type="button" data-interval="15m">15m</button>
+        <button type="button" data-interval="1h">1h</button>
+      </div>
+      <form id="add-pair-form" class="inline compact">
+        <input id="add-pair-input" placeholder="Add pair, e.g. SOLUSDT" maxlength="24" autocomplete="off">
+        <button type="submit">+ Add</button>
       </form>
-      <h2>Bots</h2>
-      {{template "bots" .}}
-    </section>
-    <section class="card">
-      <h2>Budget over time</h2>
-      <div id="chart"></div>
-      <h2 style="margin-top:16px">Live events</h2>
-      <ul id="feed"></ul>
-    </section>
-  </main>
-  {{template "chat" .}}
-  <script>
-    (function () {
-      const feed = document.getElementById('feed');
-      const chartEl = document.getElementById('chart');
-      const wsStatus = document.getElementById('ws-status');
-      const xs = [], reserved = [], available = [];
-      let chart = null;
-      let ws = null;
-      let retry = 0;
-      let reconnectTimer = null;
+    </div>
+    <div id="chart" class="market-chart"></div>
+    <div id="chart-error" class="error"></div>
+    <div class="chart-legend">
+      <span><i class="legend-dot buy"></i> Buy trade</span>
+      <span><i class="legend-dot sell"></i> Sell trade</span>
+      <span><i class="legend-line buy"></i> Open buy order</span>
+      <span><i class="legend-line sell"></i> Open sell order</span>
+    </div>
+  </section>
 
-      function ensureChart() {
-        if (chart || !window.uPlot) return;
-        chart = new uPlot({
-          width: chartEl.clientWidth || 400,
-          height: 200,
-          scales: { x: { time: true } },
-          series: [{}, { label: 'reserved', stroke: '#f87171' }, { label: 'available', stroke: '#4ade80' }],
-        }, [xs, reserved, available], chartEl);
-      }
-      window.addEventListener('load', ensureChart);
+  <section class="panel results-panel" id="results">
+    <div class="section-head"><div><h2>Your results</h2><p class="muted">Simple answer first; detailed numbers are behind "Show details".</p></div></div>
+    <div class="result-main">
+      <span class="hint-label" title="Profit = bot value now − starting value. Includes closed profit, open positions and fees.">Total profit now <span class="hint">?</span></span>
+      <b id="res-total" class="big {{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} USDT</b>
+      <span id="res-return" class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .ReturnPct}}%</span>
+      <p class="muted">Profit = value of bots now − starting value. It includes closed profit, open position profit and fees.</p>
+    </div>
+    <details class="expert">
+      <summary>Show details</summary>
+      <table class="detail-table">
+        <tr><th>Value in bots</th><td id="res-net">{{printf "%.2f" .NetWorth}}</td><td class="muted">Current cash + coins inside bots</td></tr>
+        <tr><th>Starting value</th><td id="res-initial">{{printf "%.2f" .InitialWorth}}</td><td class="muted">What was put into the current bots</td></tr>
+        <tr><th>Realized profit</th><td id="res-realized">{{printf "%+.4f" .Realized}}</td><td class="muted">Already locked in by completed trades</td></tr>
+        <tr><th>Unrealized profit</th><td id="res-unrealized">{{printf "%+.4f" .Unrealized}}</td><td class="muted">Paper profit/loss of open positions</td></tr>
+        <tr><th>Fees paid</th><td id="res-fees">{{printf "%.4f" .Fees}}</td><td class="muted">Exchange commissions</td></tr>
+      </table>
+    </details>
+  </section>
 
-      function setWS(state, cls) {
-        if (!wsStatus) return;
-        wsStatus.textContent = state;
-        wsStatus.className = 'badge ' + cls;
-      }
+  <section class="panel" id="activity">
+    <div class="section-head"><div><h2>Recent activity</h2><p class="muted">The latest bot trades and assistant decisions in plain words.</p></div></div>
+    <ul id="activity-list" class="activity-list"><li class="muted">Loading recent activity…</li></ul>
+  </section>
 
-      function onBudget(d) {
-        xs.push(Date.now() / 1000);
-        reserved.push(d.reservedQuote || 0);
-        available.push(d.availableQuote || 0);
-        if (xs.length > 120) { xs.shift(); reserved.shift(); available.shift(); }
-        ensureChart();
-        if (chart) chart.setData([xs, reserved, available]);
-      }
+  <p class="footer-note muted">Need advanced pages? Use <b>Pro tools ▾</b> in the top bar.</p>
+</main>
 
-      function eventClass(e) {
-        if (!e || !e.type) return '';
-        if (e.type.indexOf('risk.') === 0 || e.type === 'reconcile') return 'event-warn';
-        if (e.type.indexOf('agent.') === 0) return 'event-agent';
-        if (e.type.indexOf('forward.') === 0) return 'event-info';
-        return '';
-      }
+<div id="start-wizard" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head"><h2>Start a bot</h2><button type="button" class="modal-close js-close-wizard" aria-label="Close">×</button></div>
+    <p class="muted">Choose how the bot should trade. The defaults are fine for a first try.</p>
+    <div class="preset-grid" id="preset-grid">
+      <button type="button" class="preset selected" data-preset="grid"><b>Grid</b><span>Buys lower, sells higher inside a range.</span></button>
+      <button type="button" class="preset" data-preset="grid_guarded"><b>Guarded grid</b><span>Grid that pauses in strong trends or high volatility.</span></button>
+      <button type="button" class="preset" data-preset="dca"><b>DCA + take-profit</b><span>Buys chunks on dips, sells once target profit is reached.</span></button>
+      <button type="button" class="preset" data-preset="momentum"><b>Trend following</b><span>Buys when trend turns up; moves to cash when it turns down.</span></button>
+    </div>
+    <input type="hidden" id="wizard-strategy" value="grid">
+    <div class="wizard-grid">
+      <label>Pair<input id="wizard-symbol" value="ETHUSDT" autocomplete="off"></label>
+      <label>Budget (USDT)<input id="wizard-budget-quote" type="number" value="300" min="1" step="1"></label>
+      <label>Base budget (coin)<input id="wizard-budget-base" type="number" value="0.10" min="0" step="0.001"></label>
+    </div>
+    <details class="expert">
+      <summary>Advanced settings</summary>
+      <div class="wizard-grid advanced">
+        <label class="w-grid">Price range<input id="w-priceRange" type="number" value="60" step="1"></label>
+        <label class="w-grid">Grid steps<input id="w-gridSize" type="number" value="12" step="1"></label>
+        <label class="w-grid">Amount per order<input id="w-tradeAmount" type="number" value="0.01" step="0.001"></label>
+        <label class="w-guard">Guard lookback (ticks)<input id="w-lookback" type="number" value="20"></label>
+        <label class="w-guard">Pause above trend %<input id="w-maxTrendPct" type="number" value="2" step="0.1"></label>
+        <label class="w-guard">Pause above volatility %<input id="w-maxVolPct" type="number" value="0.5" step="0.1"></label>
+        <label class="w-dca">USDT per buy<input id="w-buyQuote" type="number" value="100" step="1"></label>
+        <label class="w-dca">Buy after drop %<input id="w-dropStepPct" type="number" value="1" step="0.1"></label>
+        <label class="w-dca">Take profit %<input id="w-takeProfitPct" type="number" value="1.5" step="0.1"></label>
+        <label class="w-mom">Fast SMA ticks<input id="w-fastTicks" type="number" value="5"></label>
+        <label class="w-mom">Slow SMA ticks<input id="w-slowTicks" type="number" value="20"></label>
+        <label class="w-mom">USDT per trade<input id="w-tradeQuote" type="number" value="100" step="1"></label>
+        <label class="w-mom">Crossover buffer %<input id="w-thresholdPct" type="number" value="0" step="0.1"></label>
+      </div>
+    </details>
+    <p class="muted small-note">You can stop the bot at any time. Its status, results and trade log will appear here.</p>
+    <div id="wizard-error" class="error"></div>
+    <div class="modal-actions"><button type="button" class="js-close-wizard">Cancel</button><button type="button" id="wizard-submit" class="primary">Start bot</button></div>
+  </div>
+</div>
 
-      function syncStrategyFields() {
-        const sel = document.getElementById('strategy-select');
-        if (!sel) return;
-        const st = sel.value;
-        document.querySelectorAll('.f-grid').forEach(el => { el.style.display = (st === 'grid' || st === 'grid_guarded') ? '' : 'none'; });
-        document.querySelectorAll('.f-guard').forEach(el => { el.style.display = st === 'grid_guarded' ? '' : 'none'; });
-        document.querySelectorAll('.f-dca').forEach(el => { el.style.display = st === 'dca' ? '' : 'none'; });
-        document.querySelectorAll('.f-mom').forEach(el => { el.style.display = st === 'momentum' ? '' : 'none'; });
-      }
-      const stSel = document.getElementById('strategy-select');
-      if (stSel) { stSel.addEventListener('change', syncStrategyFields); syncStrategyFields(); }
-
-      function connectWS() {
-        clearTimeout(reconnectTimer);
-        if (ws) {
-          ws.onclose = null; ws.onerror = null;
-          try { ws.close(); } catch (_) {}
-          ws = null;
-        }
-        setWS('connecting…', 'info');
-        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-        let sock;
-        try { sock = new WebSocket(proto + '://' + location.host + '/ws'); } catch (_) { scheduleReconnect(); return; }
-        ws = sock;
-        sock.onopen = function () { if (ws !== sock) return; retry = 0; setWS('● live', 'ok'); };
-        sock.onmessage = function (m) {
-          if (ws !== sock) return;
-          let e; try { e = JSON.parse(m.data); } catch (_) { return; }
-          if (e.type === 'budget') onBudget(e.data || {});
-          const li = document.createElement('li');
-          const t = e.time ? new Date(e.time).toLocaleTimeString() : '';
-          li.className = eventClass(e);
-          li.textContent = t + '  ' + e.type + '  ' + JSON.stringify(e.data || {});
-          feed.prepend(li);
-          while (feed.children.length > 50) feed.removeChild(feed.lastChild);
-        };
-        sock.onclose = function () {
-          if (ws !== sock) return;
-          ws = null;
-          setWS('reconnecting…', 'warn');
-          scheduleReconnect();
-        };
-        sock.onerror = function () { if (ws === sock) sock.close(); };
-      }
-
-      function scheduleReconnect() {
-        clearTimeout(reconnectTimer);
-        retry = Math.min(retry + 1, 10);
-        reconnectTimer = setTimeout(connectWS, Math.min(500 * retry, 5000));
-      }
-
-      // Exposed for diagnostics and e2e reconnect test.
-      window.__gullveig = {
-        ws: function () { return ws; },
-        reconnect: function () { if (ws) ws.close(); },
-        wsState: function () { return wsStatus ? wsStatus.textContent : ''; },
-      };
-      connectWS();
-    })();
-  </script>
+<script src="/assets/overview.js"></script>
 </body>
 </html>
 {{end}}

@@ -20,6 +20,7 @@ import (
 	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
+	"greeschenko/projectGullveig/internal/strategy"
 )
 
 var errNoKlines = errors.New("klines source not configured")
@@ -211,6 +212,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /forward", s.handleForwardList)
 	mux.HandleFunc("POST /forward/{name}", s.handleForwardPut)
 	mux.HandleFunc("GET /forward/{name}", s.handleForwardGet)
+	mux.HandleFunc("GET /chart-data", s.handleChartData)
 	mux.HandleFunc("GET /chat/status", s.handleChatStatus)
 	mux.HandleFunc("GET /chat/bootstrap", s.handleChatBootstrap)
 	mux.HandleFunc("POST /chat/messages", s.handleChatMessages)
@@ -713,6 +715,8 @@ type botView struct {
 	Running     bool    `json:"running"`
 	Ticks       int64   `json:"ticks"`
 	LastError   string  `json:"lastError,omitempty"`
+	StatusText  string  `json:"statusText,omitempty"`
+	OpenOrders  int     `json:"openOrders"`
 }
 
 func toView(rec manager.Record) botView {
@@ -726,6 +730,8 @@ func toView(rec manager.Record) botView {
 		Running:     st.Running,
 		Ticks:       st.Ticks,
 		LastError:   st.LastError,
+		StatusText:  rec.Bot.Describe(),
+		OpenOrders:  len(strategy.OpenOrders(rec.Bot.State())),
 	}
 }
 

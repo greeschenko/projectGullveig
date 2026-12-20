@@ -164,3 +164,47 @@ func TestGuardedGridPausesOnTrendAndResumes(t *testing.T) {
 		t.Fatal("expected grid orders after resume")
 	}
 }
+
+func TestStrategyDescribeAndOpenOrders(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 2, 2000)
+	// own each strategy with init to test descriptions/open orders extraction
+	dg := NewGrid(br)
+	_ = dg.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l)
+	if d := dg.Describe(); d == "" || !contains(d, "open orders") {
+		t.Fatalf("grid describe = %q", d)
+	}
+	if len(OpenOrders(dg.State())) == 0 {
+		t.Fatal("expected grid open orders")
+	}
+	gg := NewGuardedGrid(br)
+	if err := gg.Init(context.Background(), Market{Price: 2000}, map[string]any{"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01, "lookback": 3.0, "maxTrendPct": 1.0, "maxVolPct": 5.0}, l); err != nil {
+		t.Fatal(err)
+	}
+	if d := gg.Describe(); d == "" || !contains(d, "guard") {
+		t.Fatalf("guarded describe = %q", d)
+	}
+	dca := NewDCA(br)
+	if err := dca.Init(context.Background(), Market{Price: 2000}, map[string]any{"buyQuote": 100.0}, l); err != nil {
+		t.Fatal(err)
+	}
+	if d := dca.Describe(); !contains(d, "buy") {
+		t.Fatalf("dca describe = %q", d)
+	}
+	mom := NewMomentum(br)
+	if err := mom.Init(context.Background(), Market{Price: 2000}, map[string]any{"fastTicks": 2.0, "slowTicks": 4.0, "tradeQuote": 100.0}, l); err != nil {
+		t.Fatal(err)
+	}
+	if d := mom.Describe(); !contains(d, "SMA") && !contains(d, "Holding") {
+		t.Fatalf("momentum describe = %q", d)
+	}
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

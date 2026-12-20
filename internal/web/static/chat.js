@@ -335,7 +335,7 @@
         renderBubble(bubble);
       });
       if (!(data.messages || []).length) {
-        addMessage('assistant', 'Готовий допомогти. Напишіть, що зробити з ботами або ринком.');
+        addMessage('assistant', 'Ready to help. Ask what to do with bots or the market.');
       }
       scrollBottom();
     }

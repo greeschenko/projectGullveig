@@ -150,9 +150,22 @@ Observability surface:
   alerts, bot table auto-refresh, budget chart, reconnecting WS live feed);
 - `/obs/forecast`, `/obs/history`, `/obs/trades`, `/obs/audit`,
   `/obs/decisions`, `/obs/agent`, `/obs/alerts`, `/obs/logs`;
-- Dashboard has a separate highlighted `metrics-bar` (Reserved, Available,
-  Bots equity, Total PnL, Realized, Unrealized, Fees, Bots); Total PnL =
-  net worth − initial worth = realized + unrealized − fees with Return %.
+- Beginner-friendly **Overview** home (`/`): plain status banner (Trading
+  active / paused / no bots), three big metrics (Total PnL, In bots, Free to
+  use), bot cards with a one-line "what is it doing now" description
+  (`strategy.Describer`), friendly strategy titles, PnL/return per bot, and a
+  live **Market chart** (`/chart-data`) for selected pairs with timeframes
+  (1m/5m/15m/1h), buy/sell trade markers and open-order price levels.
+- Start wizard with four plain-language presets (Grid, Guarded grid,
+  DCA + take-profit, Trend following) and advanced parameters collapsed.
+- Results section shows simple profit first and detailed numbers behind
+  "Show details"; Recent activity shows human-readable trades/assistant
+  decisions. Expert pages moved under the **Pro tools ▾** menu (existing URLs
+  unchanged) and system health is collapsed under "System health".
+- Bot detail `/ui/bots/{id}` shows PnL statistics, open orders/state, bot trade
+  log and audit; stopped bots stay archived and viewable.
+- Total PnL = net worth − initial worth = realized + unrealized − fees with
+  Return %.
 - `/obs/trades` is a human-readable trade log with running position, average
   entry, per-trade realized PnL, cumulative PnL and closed win rate;
 - `/ui/bots/{id}` shows rich bot stats (PnL/return/fees/trade counts/win rate),

@@ -38,14 +38,20 @@ test('embedded chat streams reply with tool cards and keeps history', async ({ p
   expect(order2[2]).toContain('chat-text');
 });
 
-test('strategy selector exposes new strategy types', async ({ page }) => {
+test('start wizard exposes strategy presets', async ({ page }) => {
   await page.goto('/');
-  const sel = page.locator('#strategy-select');
-  await expect(sel.locator('option')).toHaveCount(4);
-  await sel.selectOption('dca');
-  await expect(page.locator('input[name="buyQuote"]')).toBeVisible();
-  await sel.selectOption('momentum');
-  await expect(page.locator('input[name="fastTicks"]')).toBeVisible();
-  await sel.selectOption('grid_guarded');
-  await expect(page.locator('input[name="maxTrendPct"]')).toBeVisible();
+  await page.locator('.js-start-bot').first().click();
+  await expect(page.locator('#start-wizard')).toBeVisible();
+  await expect(page.locator('#preset-grid .preset')).toHaveCount(4);
+  await page.locator('#start-wizard details.expert summary').click();
+  await page.locator('#preset-grid .preset[data-preset="dca"]').click();
+  await expect(page.locator('#wizard-strategy')).toHaveValue('dca');
+  await expect(page.locator('label.w-dca').first()).toBeVisible();
+  await expect(page.locator('label.w-grid').first()).toBeHidden();
+  await page.locator('#preset-grid .preset[data-preset="grid_guarded"]').click();
+  await expect(page.locator('label.w-guard').first()).toBeVisible();
+  await page.locator('#preset-grid .preset[data-preset="momentum"]').click();
+  await expect(page.locator('label.w-mom').first()).toBeVisible();
+  await page.locator('.js-close-wizard').first().click();
+  await expect(page.locator('#start-wizard')).toBeHidden();
 });

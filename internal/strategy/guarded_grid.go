@@ -196,3 +196,19 @@ func (g *GuardedGrid) State() any {
 		"resumes": g.resumes, "stopped": g.stopped, "prices": len(g.prices),
 	}
 }
+
+// Describe returns a plain-language summary including the guard state.
+func (g *GuardedGrid) Describe() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return "Stopped."
+	}
+	if g.paused {
+		return fmt.Sprintf("Paused by protection guard (trend/volatility too high over last %d ticks); waiting for calmer market.", g.params.Lookback)
+	}
+	if g.grid != nil {
+		return "Protection guard active. " + g.grid.Describe()
+	}
+	return "Protection guard active."
+}

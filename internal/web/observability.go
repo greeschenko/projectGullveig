@@ -529,24 +529,10 @@ type openOrderRow struct {
 }
 
 func extractOpenOrders(state any) []openOrderRow {
-	var out []openOrderRow
-	switch v := state.(type) {
-	case []strategy.OrderView:
-		for _, o := range v {
-			out = append(out, openOrderRow{ID: o.ID, Side: string(o.Side), Price: o.Price, Qty: o.Qty})
-		}
-	case map[string]any:
-		for _, key := range []string{"grid", "order"} {
-			if sub, ok := v[key]; ok && sub != nil {
-				out = append(out, extractOpenOrders(sub)...)
-			}
-		}
-	case *strategy.OrderView:
-		if v != nil {
-			out = append(out, openOrderRow{ID: v.ID, Side: string(v.Side), Price: v.Price, Qty: v.Qty})
-		}
-	case strategy.OrderView:
-		out = append(out, openOrderRow{ID: v.ID, Side: string(v.Side), Price: v.Price, Qty: v.Qty})
+	views := strategy.OpenOrders(state)
+	out := make([]openOrderRow, 0, len(views))
+	for _, o := range views {
+		out = append(out, openOrderRow{ID: o.ID, Side: string(o.Side), Price: o.Price, Qty: o.Qty})
 	}
 	return out
 }

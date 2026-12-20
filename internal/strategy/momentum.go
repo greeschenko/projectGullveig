@@ -197,3 +197,23 @@ func sma(xs []float64) float64 {
 	}
 	return s / float64(len(xs))
 }
+
+// Describe returns a plain-language summary of the momentum strategy state.
+func (m *Momentum) Describe() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return "Stopped."
+	}
+	if m.order != nil {
+		if m.order.Side == exchange.OrderSideBuy {
+			return fmt.Sprintf("Bullish crossover — buying about $%.0f at $%.4f.", m.params.TradeQuote, m.order.Price)
+		}
+		return fmt.Sprintf("Bearish crossover — selling position at $%.4f.", m.order.Price)
+	}
+	holding := m.ledger != nil && m.ledger.BaseFree()+m.ledger.BaseLocked() > 1e-12
+	if holding {
+		return "Holding position; waiting for a bearish crossover to move to cash."
+	}
+	return fmt.Sprintf("Flat; waiting for fast SMA (%.0f ticks) to cross above slow SMA (%.0f ticks).", float64(m.params.FastTicks), float64(m.params.SlowTicks))
+}

@@ -1,55 +1,61 @@
 import { test, expect } from '@playwright/test';
 
-test('observability status panel and history pages render', async ({ page }) => {
+async function openPro(page: import('@playwright/test').Page) {
+  await page.locator('details.pro-menu').evaluate((el) => { (el as HTMLDetailsElement).open = true; });
+}
+
+test('system health and pro observability pages render', async ({ page }) => {
   await page.goto('/');
+  await page.locator('details.system-details summary').click();
   const status = page.locator('#obs-status');
   await expect(status).toContainText('Daemon OK');
   await expect(status).toContainText('DRIFT WARN');
   await expect(status).toContainText('quote drift detected');
   await expect(status).toContainText('Recent agent decisions');
 
-  await page.getByRole('link', { name: 'Audit' }).click();
-  await expect(page).toHaveURL(/\/obs\/audit/);
-  await expect(page.locator('table')).toContainText('bot.started');
-
-  await page.getByRole('link', { name: 'Trades' }).click();
-  await expect(page).toHaveURL(/\/obs\/trades/);
-  await expect(page.locator('table')).toContainText('ETHUSDT');
-
-  await page.getByRole('link', { name: 'Decisions' }).click();
-  await expect(page).toHaveURL(/\/obs\/decisions/);
-  await expect(page.locator('table')).toContainText('Start grid');
-
-  await page.getByRole('link', { name: 'History' }).click();
-  await expect(page).toHaveURL(/\/obs\/history/);
-  await expect(page.locator('body')).toContainText('Equity history');
-
-  await page.getByRole('link', { name: 'Forecast' }).click();
-  await expect(page).toHaveURL(/\/obs\/forecast/);
-  await expect(page.locator('body')).toContainText('Demo headline');
-  await expect(page.locator('body')).toContainText('FRESH');
-
-  await page.getByRole('link', { name: 'Logs' }).click();
-  await expect(page).toHaveURL(/\/obs\/logs/);
-  await expect(page.locator('pre.log')).toContainText('INFO webdemo started');
-
-  await page.getByRole('link', { name: 'Agent' }).click();
-  await expect(page).toHaveURL(/\/obs\/agent/);
-  await expect(page.locator('body')).toContainText('Agent timeline');
+  for (const nav of [
+    { link: 'Audit', url: /\/obs\/audit/, text: 'bot.started' },
+    { link: 'Trades', url: /\/obs\/trades/, text: 'ETHUSDT' },
+    { link: 'Decisions', url: /\/obs\/decisions/, text: 'Start grid' },
+    { link: 'History', url: /\/obs\/history/, text: 'Equity history' },
+    { link: 'Forecast & News', url: /\/obs\/forecast/, text: 'Demo headline' },
+    { link: 'Logs', url: /\/obs\/logs/, text: 'INFO webdemo started' },
+    { link: 'Agent timeline', url: /\/obs\/agent/, text: 'Agent timeline' },
+  ]) {
+    await openPro(page);
+    await page.getByRole('link', { name: nav.link }).click();
+    await expect(page).toHaveURL(nav.url);
+    await expect(page.locator('body')).toContainText(nav.text);
+  }
   await expect(page.locator('body')).toContainText('started bot bot-1');
 
+  await openPro(page);
   await page.getByRole('link', { name: 'Alerts' }).click();
   await expect(page).toHaveURL(/\/obs\/alerts/);
-  await expect(page.locator('body')).toContainText('DRIFT WARN'.replace('DRIFT WARN', 'reconcile_drift'));
+  await expect(page.locator('body')).toContainText('reconcile_drift');
+  await expect(page.locator('body')).toContainText('quote drift detected');
 });
 
-test('websocket shows live status and reconnects', async ({ page }) => {
+test('overview chart renders prices, trade markers and activity', async ({ page }) => {
   await page.goto('/');
-  const wsStatus = page.locator('#ws-status');
-  await expect(wsStatus).toContainText('live');
-  await page.evaluate(() => (window as any).__gullveig.reconnect());
-  await page.waitForFunction(() => (window as any).__gullveig.wsState() !== '● live', null, { timeout: 2000 }).catch(() => {});
-  await expect(wsStatus).toContainText('live', { timeout: 8000 });
+  await expect(page.locator('#chart canvas')).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('#chart-price')).not.toHaveText('—');
+  await expect(page.locator('.pair-chip.active')).toContainText('ETHUSDT');
+  await page.locator('#interval-buttons button[data-interval="15m"]').click();
+  await expect(page.locator('#interval-buttons button[data-interval="15m"]')).toHaveClass(/active/);
+  const state = await page.evaluate(() => {
+    const s = (window as any).__overview.chartState;
+    return {
+      hasData: !!(s && s.lastData && s.lastData.xs && s.lastData.xs.length),
+      hasBuy: !!(s && s.lastData && s.lastData.buys && s.lastData.buys.some((v: any) => v !== null)),
+      interval: s && s.interval,
+    };
+  });
+  expect(state.hasData).toBe(true);
+  expect(state.hasBuy).toBe(true);
+  expect(state.interval).toBe('15m');
+  await expect(page.locator('#activity-list')).toContainText('Bot bot-1 bought 0.0100 ETHUSDT');
+  await expect(page.locator('#activity-list')).toContainText('Assistant:');
 });
 
 test('token query exchanges to cookie and pages work without token', async ({ page, request }) => {
@@ -59,10 +65,12 @@ test('token query exchanges to cookie and pages work without token', async ({ pa
   await page.goto('http://127.0.0.1:18081/?token=secret');
   await expect(page).toHaveURL('http://127.0.0.1:18081/');
   await expect(page).toHaveTitle(/Gullveig/);
-  await expect(page.locator('#obs-status')).toContainText('Daemon OK');
+  await expect(page.locator('.big-metrics')).toContainText('Total PnL');
+  await openPro(page);
   await page.getByRole('link', { name: 'Markets' }).click();
   await expect(page).toHaveURL(/\/markets/);
   await expect(page.locator('table')).toContainText('ETHUSDT');
+  await openPro(page);
   await page.getByRole('link', { name: 'Settings' }).click();
   await expect(page.locator('body')).toContainText('Risk limits');
 });

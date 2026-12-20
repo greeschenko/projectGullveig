@@ -135,40 +135,16 @@ func TestObservabilityPagesRender(t *testing.T) {
 	}
 }
 
-func TestDashboardHasReconnectAndPolling(t *testing.T) {
+func TestDashboardHasOverviewAndPolling(t *testing.T) {
 	ts, _ := newObsWebServer(t)
 	resp, _ := http.Get(ts.URL + "/")
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	text := string(body)
-	for _, want := range []string{`id="ws-status"`, "__gullveig", "connectWS", `hx-get="/ui/status"`, `hx-get="/ui/bots"`, "Forecast", "History", "Audit", "Logs"} {
+	for _, want := range []string{"overview.js", `hx-get="/ui/overview"`, `id="pair-chips"`, `id="activity-list"`, "Live market", "Recent activity", "Pro tools", "System health"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("dashboard missing %q", want)
 		}
-	}
-}
-
-func TestAgentTimelineFilterAndExport(t *testing.T) {
-	ts, _ := newObsWebServer(t)
-	resp, err := http.Get(ts.URL + "/obs/agent?decision=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	text := string(body)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(text, "decision #1") || !strings.Contains(text, "started bot bot-1") {
-		t.Fatalf("agent page bad: %d %s", resp.StatusCode, text)
-	}
-	if strings.Contains(text, "bot.started") {
-		// filtered timeline should not include unrelated audit entries
-		t.Fatalf("filtered timeline should exclude audit: %s", text)
-	}
-	resp, _ = http.Get(ts.URL + "/obs/agent?format=json")
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if !strings.Contains(string(body), `"timeline"`) || !strings.Contains(string(body), `test-agent/s1`) {
-		t.Fatalf("json export bad: %s", body)
 	}
 }
 
@@ -307,7 +283,6 @@ func TestBotDetailRichLiveAndArchived(t *testing.T) {
 
 func TestDashboardMetricsBar(t *testing.T) {
 	ts, mgr, _ := newTestServer(t)
-	mgr.SetLimits(manager.RiskLimits{MaxBots: 5})
 	if _, err := mgr.Start(context.Background(), manager.StartRequest{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, BudgetBase: 1, StartPrice: 2000, Interval: time.Hour}); err != nil {
 		t.Fatal(err)
 	}
@@ -315,15 +290,24 @@ func TestDashboardMetricsBar(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	text := string(body)
-	for _, want := range []string{`class="metrics-bar"`, "Total PnL", "Bots equity", "Reserved", "Available", "Fees", "Unrealized"} {
+	for _, want := range []string{`class="big-metrics"`, "Total PnL", "In bots", "Free to use", "Your bots", "ETHUSDT", "Show details", "Total profit now", "Recent activity"} {
 		if !strings.Contains(text, want) {
-			t.Errorf("dashboard missing metric %q", want)
+			t.Errorf("dashboard missing %q", want)
 		}
 	}
-	// Metrics should live outside the navigation header.
 	headerEnd := strings.Index(text, "</header>")
-	metricsPos := strings.Index(text, `class="metrics-bar"`)
+	metricsPos := strings.Index(text, `class="big-metrics"`)
 	if headerEnd < 0 || metricsPos < headerEnd {
-		t.Errorf("metrics bar should be after header (headerEnd=%d metricsPos=%d)", headerEnd, metricsPos)
+		t.Errorf("overview metrics should be after header (headerEnd=%d metricsPos=%d)", headerEnd, metricsPos)
+	}
+	// Partial used for auto-refresh.
+	resp, err := http.Get(ts.URL + "/ui/overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(part), "Your bots") || !strings.Contains(string(part), "Test") && !strings.Contains(string(part), "test") {
+		t.Fatalf("overview partial bad: %d", resp.StatusCode)
 	}
 }

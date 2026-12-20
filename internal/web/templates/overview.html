@@ -1,0 +1,74 @@
+{{define "overview_live"}}
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<div class="status-banner {{if .Halted}}paused{{else if .Bots}}active{{else}}idle{{end}}">
+  <span class="status-dot"></span>
+  <div class="status-text">
+    <b>{{if .Halted}}Trading paused{{else if .Bots}}Trading active{{else}}No bots running{{end}}</b>
+    <span>{{if .Halted}}The kill switch is on. Resume trading to allow new bots.{{else if .Bots}}{{.RunningBots}} bot(s) working for you. Results update automatically.{{else}}Start a bot in a few clicks or ask the assistant.{{end}}</span>
+  </div>
+  <div class="status-actions">
+    {{if .Halted}}<button type="button" class="js-resume">Resume trading</button>{{end}}
+    <button type="button" class="primary js-start-bot">+ Start a bot</button>
+    {{if .Bots}}<button type="button" class="danger js-stop-all">Stop everything</button>{{end}}
+  </div>
+</div>
+
+<div class="big-metrics">
+  <div class="big-metric">
+    <span class="hint-label" title="Current profit or loss: closed profit + value change of open positions − fees">Total PnL <span class="hint">?</span></span>
+    <b class="big {{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} <small>USDT</small></b>
+    <span class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .ReturnPct}}%</span>
+  </div>
+  <div class="big-metric">
+    <span class="hint-label" title="Current value of all money and coins allocated to bots">In bots <span class="hint">?</span></span>
+    <b class="big">{{printf "%.2f" .NetWorth}} <small>USDT</small></b>
+    <span class="muted">Started from {{printf "%.2f" .InitialWorth}}</span>
+  </div>
+  <div class="big-metric">
+    <span class="hint-label" title="Cash that is free to start new bots; reserved is currently used by bots">Free to use <span class="hint">?</span></span>
+    <b class="big">{{printf "%.2f" .AvailableQuote}} <small>USDT</small></b>
+    <span class="muted">{{printf "%.2f" .ReservedQuote}} reserved by bots</span>
+  </div>
+</div>
+
+<section class="panel" id="bots">
+  <div class="section-head">
+    <div><h2>Your bots</h2><p class="muted">What each bot is doing right now and how much it has earned.</p></div>
+  </div>
+  {{if .Bots}}
+  <div class="bot-cards">
+    {{range .Bots}}
+    <article class="bot-card {{if .LastError}}has-error{{end}}">
+      <div class="bot-card-head">
+        <div><span class="bot-name">{{.StrategyTitle}}</span> <span class="bot-id">{{.ID}}</span></div>
+        <span class="pair-badge">{{.Symbol}}</span>
+      </div>
+      <p class="bot-desc">{{.StrategyText}}</p>
+      <div class="bot-status-row">
+        <span class="badge {{if .Running}}ok{{else}}neutral{{end}}">{{if .Running}}Running{{else}}Stopped{{end}}</span>
+        <span class="badge neutral">{{.Trades}} trade(s)</span>
+        <span class="badge neutral">{{.OpenOrders}} open order(s)</span>
+        {{if .LastError}}<span class="badge crit">Needs attention</span>{{end}}
+      </div>
+      <p class="bot-now"><b>Now:</b> {{.StatusText}}</p>
+      {{if .LastError}}<p class="error">{{.LastError}}</p>{{end}}
+      <div class="bot-pnl">
+        <b class="{{if lt .PnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .PnL}} USDT</b>
+        <span class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">({{printf "%+.2f" .ReturnPct}}%)</span>
+      </div>
+      <div class="bot-meta"><span>Value: {{printf "%.2f" .NetWorth}} USDT</span><span>in: {{printf "%.2f" .BudgetQuote}} quote / {{printf "%.4f" .BudgetBase}} base</span></div>
+      <div class="bot-actions">
+        <a class="btn-link" href="/ui/bots/{{.ID}}">Details</a>
+        <button type="button" class="danger small js-stop-bot" data-bot="{{.ID}}">Stop bot</button>
+      </div>
+    </article>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <p>No bots running right now.</p>
+    <div class="inline center"><button type="button" class="primary js-start-bot">Start your first bot</button><button type="button" class="js-open-chat">Ask the assistant</button></div>
+  </div>
+  {{end}}
+</section>
+{{end}}

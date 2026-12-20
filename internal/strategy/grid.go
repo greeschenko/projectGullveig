@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"greeschenko/projectGullveig/internal/exchange"
@@ -259,4 +260,44 @@ func toFloat(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// Describe returns a short plain-language summary of the grid's current state.
+func (g *Grid) Describe() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return "Stopped."
+	}
+	if len(g.orders) == 0 {
+		return "Running, no open orders."
+	}
+	var buys, sells []float64
+	for _, o := range g.orders {
+		if o.Side == exchange.OrderSideBuy {
+			buys = append(buys, o.Price)
+		} else {
+			sells = append(sells, o.Price)
+		}
+	}
+	parts := []string{fmt.Sprintf("%d open orders", len(g.orders))}
+	if len(buys) > 0 {
+		minB := buys[0]
+		for _, p := range buys[1:] {
+			if p < minB {
+				minB = p
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%d buy orders from $%.2f", len(buys), minB))
+	}
+	if len(sells) > 0 {
+		maxS := sells[0]
+		for _, p := range sells[1:] {
+			if p > maxS {
+				maxS = p
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%d sell orders up to $%.2f", len(sells), maxS))
+	}
+	return "Grid active: " + strings.Join(parts, ", ") + "."
 }
