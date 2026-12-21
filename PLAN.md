@@ -1,3 +1,5 @@
+> **Archived historical plan (Dec 2025).** For the current platform, configuration, UI, API/MCP and testing guide see `README.md` and `AGENT_PLAN.md`.
+
 # ProjectGullveig — План оптимізації
 
 ## Контекст

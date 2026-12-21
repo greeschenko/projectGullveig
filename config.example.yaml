@@ -34,7 +34,7 @@ trading:
   priceRange: 600
   gridSize: 30
   tradeAmount: 0.02
-  maxLoss: 300
+  maxLoss: 300              # fallback absolute drawdown limit (used when maxLossPct = 0)
   maxLossPct: 10            # shift on drawdown > 10% of bot value (0 = use absolute maxLoss)
   maxShifts: 10
   pauseDuration: "15m"
