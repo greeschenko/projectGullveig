@@ -120,7 +120,7 @@ and UI chat mutate state only through API/MCP tools.
 
 ## Requirements
 
-- Go **1.24+**
+- Go **1.26+**
 - Node.js + Playwright only for the e2e suite (`cd e2e && npm install`)
 - Optional: `opencode` CLI in `PATH` for the embedded assistant
 
@@ -520,7 +520,7 @@ protection + recenter, observability pages, settings/backtest safety.
 
 ## Requirements
 
-- Go **1.24+**
+- Go **1.26+**
 
 ## License
 

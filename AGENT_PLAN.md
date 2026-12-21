@@ -428,3 +428,7 @@ backtest, коли зупиняти).
 - Reproducible generation: `e2e/capture-screenshots.cjs` + `scripts/screenshots.sh` (`make screenshots`); Playwright captures Overview (after bot tick/refresh), Start wizard with Advanced protection fields, Bot detail Protection card/equity/trade log, Chat with quick prompt/inline tool segments, Agent timeline, and mobile Overview. Webdemo screenshot mode seeds oscillating candles, trades, decisions, agent actions, audit/protection events and equity history without touching e2e defaults.
 - README now has a **Screenshots** section (hero Overview + grid of wizard/bot detail/chat/agent timeline + mobile) and documents `make screenshots`.
 - Fixed wizard `Base budget (ETH)` label wrapping (label text wrapped in a single span).
+
+### CI fix (Go toolchain mismatch)
+- Root cause of failed GitHub Actions `Coverage`: workflow pinned Go 1.24 while `go.mod` requires Go 1.26.0 (modernc sqlite / mcp-go deps); setup-go installed 1.24, Go auto-downloaded toolchain 1.26.0, and `go test -coverprofile` failed with `go: no such tool "covdata"`.
+- Fix: `.github/workflows/ci.yml` both jobs now use `go-version-file: go.mod`; README requirements updated to Go 1.26+. Verified locally with `GOTOOLCHAIN=go1.26.0 go test ./... -coverprofile=...` (56.9% coverage > 55% gate), race/vet/build/e2e green.
