@@ -34,6 +34,9 @@ race:
 smoke:
 	./scripts/smoke.sh
 
+screenshots:
+	./scripts/screenshots.sh
+
 backup:
 	./scripts/backup.sh
 
@@ -59,4 +62,4 @@ fresh: clean
 clean:
 	rm -f gullveig gullveig-check gullveig-backtest gullveigd gullveig-mcp gullveig-pairs gullveig-pairswf orders_state.json pnl_state.json bot.log
 
-.PHONY: build gullveigd mcp pairs pairswf run daemon check backtest test race smoke backup lint vet fmt cover e2e clean fresh
+.PHONY: build gullveigd mcp pairs pairswf run daemon check backtest test race smoke screenshots backup lint vet fmt cover e2e clean fresh

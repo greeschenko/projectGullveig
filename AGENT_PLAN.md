@@ -422,3 +422,9 @@ backtest, коли зупиняти).
 - `README.md` rewritten as the current reference: architecture, one-command daemon start, flags/security badges, configuration (symbols, maxLossPct, protection), multi-pair budgets/reconcile, strategies & protection behavior, web UI guide, embedded chat/OpenCode, API reference (trading/risk/exports/agent/chat), MCP tools & tracing, protected backtesting/research findings, persistence/backups, testing/smoke.
 - `AGENT_PLAYBOOK.md` rewritten for current MCP tools: multi-asset budgets (`baseBalances`), `recenter_bot`, `list_strategies`, forecast/news/status/reconcile/export tools, `report_decision` before every mutating tool, protection-pause handling, recenter/stop/emergency flow, safety/non-goals.
 - `config.example.yaml` includes `state.dbFile` and clarified `maxLoss`/`maxLossPct`; `PLAN.md` marked as archived historical plan.
+
+### README screenshots
+- Added `docs/screenshots/*.png` generated from offline `cmd/webdemo -screenshots` (rich deterministic demo state): `overview.png`, `wizard.png`, `bot-detail.png`, `chat.png`, `agent-timeline.png`, `overview-mobile.png`.
+- Reproducible generation: `e2e/capture-screenshots.cjs` + `scripts/screenshots.sh` (`make screenshots`); Playwright captures Overview (after bot tick/refresh), Start wizard with Advanced protection fields, Bot detail Protection card/equity/trade log, Chat with quick prompt/inline tool segments, Agent timeline, and mobile Overview. Webdemo screenshot mode seeds oscillating candles, trades, decisions, agent actions, audit/protection events and equity history without touching e2e defaults.
+- README now has a **Screenshots** section (hero Overview + grid of wizard/bot detail/chat/agent timeline + mobile) and documents `make screenshots`.
+- Fixed wizard `Base budget (ETH)` label wrapping (label text wrapped in a single span).

@@ -102,7 +102,7 @@
     <div class="wizard-grid">
       <label>Pair<select id="wizard-symbol">{{range .Pairs}}<option value="{{.Symbol}}" data-base="{{.Base}}">{{.Symbol}}</option>{{end}}</select></label>
       <label>Budget (USDT)<input id="wizard-budget-quote" type="number" value="300" min="1" step="1"></label>
-      <label>Base budget (<span id="wizard-base-label">coin</span>)<input id="wizard-budget-base" type="number" value="0.10" min="0" step="0.001"></label>
+      <label><span>Base budget (<span id="wizard-base-label">coin</span>)</span><input id="wizard-budget-base" type="number" value="0.10" min="0" step="0.001"></label>
     </div>
     <div id="wizard-base-hint" class="muted small-note wizard-base-hint">Checking available coin balance…</div>
     <details class="expert">

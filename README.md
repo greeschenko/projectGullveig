@@ -16,6 +16,34 @@ the MCP agent tools and the backtester.
 > `-allow-live` flag, and the daemon boots halted until an operator explicitly
 > resumes trading.
 
+## Screenshots
+
+All screenshots are generated from the offline mock server (`cmd/webdemo
+-screenshots`) with demo data — no real keys, balances or orders. Regenerate
+them with `./scripts/screenshots.sh` (or `make screenshots`).
+
+![Gullveig Overview](docs/screenshots/overview.png)
+
+*Overview: plain status banner, big metrics, bot cards with plain-language
+status, live chart with trade markers/order levels, results and recent
+activity.*
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/wizard.png" alt="Start a bot wizard"><br><sub><b>Start wizard</b> — strategy presets, configured pairs, base-coin balance hint and protection settings.</sub></td>
+<td width="50%"><img src="docs/screenshots/bot-detail.png" alt="Bot detail with Protection card"><br><sub><b>Bot detail</b> — structured Protection card, Recenter now, open orders, trade log, audit and equity chart.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/chat.png" alt="Embedded assistant chat"><br><sub><b>Assistant chat</b> — token-free live context, quick prompts, inline tool segments and Markdown code blocks.</sub></td>
+<td width="50%"><img src="docs/screenshots/agent-timeline.png" alt="Agent timeline"><br><sub><b>Agent timeline</b> — decisions, traced MCP tool calls, audit events and trades in one view.</sub></td>
+</tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/overview-mobile.png" alt="Mobile overview" width="300">
+  <br><sub><b>Mobile overview</b> — responsive layout for phones.</sub>
+</p>
+
 ## Features
 
 - **Strategies**: `grid`, `grid_guarded` (trend/volatility guard), `dca`
@@ -135,6 +163,7 @@ make vet        # go vet ./...
 make fmt        # gofmt -l .
 make e2e        # Playwright tests (cd e2e)
 make smoke      # offline webdemo smoke: auth/health/symbols/budget/overview/CSV
+make screenshots # regenerate README screenshots via e2e/capture-screenshots.cjs
 make backup     # timestamped copy of gullveig.db + chat session into backups/
 make clean      # remove built binaries/state
 ```
@@ -478,10 +507,13 @@ go vet ./...
 gofmt -l .                     # must be empty
 ./scripts/smoke.sh             # offline webdemo smoke with token auth
 cd e2e && npx playwright test  # 14 Playwright e2e tests
+./scripts/screenshots.sh       # regenerate docs/screenshots/*.png
 ```
 
 `cmd/webdemo` is a mock-exchange server (no network) configured with two
 Playwright servers (`:18080` without token, `:18081` with `-token secret`).
+It also supports `-screenshots` to seed deterministic rich demo state for
+`e2e/capture-screenshots.cjs` (used by `scripts/screenshots.sh`).
 E2E covers auth cookie flow, overview, wizard presets/pair hint, chat
 scroll/quick prompts/reset, chart auto-fit/zoom/pan/overlay toggles, bot detail
 protection + recenter, observability pages, settings/backtest safety.

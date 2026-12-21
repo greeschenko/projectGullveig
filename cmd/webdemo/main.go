@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 
@@ -112,10 +113,14 @@ func (d *demoChatBackend) ResetSession(context.Context) (*chat.Session, error) {
 func main() {
 	addr := flag.String("addr", ":18080", "listen address")
 	token := flag.String("token", "", "optional bearer/cookie token (for e2e auth tests)")
+	screenshots := flag.Bool("screenshots", false, "seed rich demo data for README screenshots")
 	flag.Parse()
 
 	mock := exchange.NewMockClient()
 	mock.SetTicker("ETHUSDT", 2000)
+	if *screenshots {
+		mock.SetKlines(richDemoKlines(200))
+	}
 
 	strategies := exec.Strategies()
 	mgr := manager.NewWithBaseAssets(100000, map[string]float64{"ETH": 100, "BTC": 5},
@@ -164,6 +169,42 @@ func main() {
 		{Bucket: now.Add(-2 * time.Minute).Format("2006-01-02T15:04"), TS: now.Add(-2 * time.Minute), NetWorth: 100000},
 		{Bucket: now.Add(-time.Minute).Format("2006-01-02T15:04"), TS: now.Add(-time.Minute), NetWorth: 100010},
 	}
+	var equityRecords []store.EquityRecord
+	if *screenshots {
+		auditRows = []store.AuditRecord{
+			{ID: 1, Actor: "system", Action: "bot.started", Detail: "bot-1", TS: now.Add(-18 * time.Minute)},
+			{ID: 2, Actor: "system", Action: "bot.started", Detail: "bot-2", TS: now.Add(-17 * time.Minute)},
+			{ID: 3, Actor: "system", Action: "grid.shifted", Detail: "bot-1 price=1990.0000 center=1990.0000 reason=price_move shifts=1/10", TS: now.Add(-9 * time.Minute)},
+			{ID: 4, Actor: "system", Action: "grid.recentered", Detail: "bot-1 price=1992.0000 center=1992.0000 reason=manual shifts=reset", TS: now.Add(-4 * time.Minute)},
+			{ID: 5, Actor: "webdemo-agent", Action: "agent.decision", Detail: "#2 stop_bot session=demo-1", TS: now.Add(-2 * time.Minute)},
+		}
+		tradeRows = []store.TradeRecord{
+			{ID: 6, BotID: "bot-1", Symbol: "ETHUSDT", Side: "SELL", Price: 2006, Qty: 0.04, Fee: 0.0802, OrderID: "sim-6", TS: now.Add(-40 * time.Second)},
+			{ID: 5, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 1975, Qty: 0.04, Fee: 0.0790, OrderID: "sim-5", TS: now.Add(-10 * time.Minute)},
+			{ID: 4, BotID: "bot-1", Symbol: "ETHUSDT", Side: "SELL", Price: 1996, Qty: 0.05, Fee: 0.0998, OrderID: "sim-4", TS: now.Add(-6 * time.Minute)},
+			{ID: 3, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 1988, Qty: 0.05, Fee: 0.0994, OrderID: "sim-3", TS: now.Add(-14 * time.Minute)},
+			{ID: 2, BotID: "bot-2", Symbol: "BTCUSDT", Side: "BUY", Price: 39920, Qty: 0.001, Fee: 0.0399, OrderID: "sim-2", TS: now.Add(-12 * time.Minute)},
+			{ID: 1, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 1990, Qty: 0.01, Fee: 0.0199, OrderID: "sim-1", TS: now.Add(-16 * time.Minute)},
+		}
+		decisionRows = []store.DecisionRecord{
+			{ID: 2, TS: now.Add(-2 * time.Minute), Action: "stop_bot", Summary: "Pause overlay bot", Rationale: "volatility rising; keep risk low", Agent: "webdemo-agent", Session: "demo-1"},
+			{ID: 1, TS: now.Add(-17 * time.Minute), Action: "start_bot", Summary: "Start grid on ETHUSDT", Rationale: "forecast=range; news=neutral", Agent: "webdemo-agent", Session: "demo-1"},
+		}
+		actionRows = []store.AgentAction{
+			{ID: 3, TS: now.Add(-2 * time.Minute).Add(time.Second), Agent: "webdemo-agent", Session: "demo-1", DecisionID: 2, Tool: "stop_bot", Args: `{"id":"bot-3"}`, Result: "stopped bot-3", DurationMS: 18, Mutating: true},
+			{ID: 2, TS: now.Add(-17 * time.Minute).Add(2 * time.Second), Agent: "webdemo-agent", Session: "demo-1", DecisionID: 1, Tool: "start_bot", Args: `{"symbol":"ETHUSDT","strategy":"grid"}`, Result: "started bot bot-1", DurationMS: 12, Mutating: true},
+			{ID: 1, TS: now.Add(-17 * time.Minute).Add(time.Second), Agent: "webdemo-agent", Session: "demo-1", DecisionID: 1, Tool: "get_budget", Args: `{}`, Result: "availableQuote=100000", DurationMS: 4, Mutating: false},
+		}
+		base := now.Add(-30 * time.Minute)
+		equityRecords = make([]store.EquityRecord, 0, 30)
+		for i := 0; i < 30; i++ {
+			ts := base.Add(time.Duration(i) * time.Minute)
+			net := 900 + 6*math.Sin(float64(i)*0.45) + float64(i)*0.25
+			equityRecords = append(equityRecords, store.EquityRecord{
+				BotID: "bot-1", TS: ts, NetWorth: net, Realized: 0.8 + float64(i)*0.05, Unrealized: net - 890,
+			})
+		}
+	}
 
 	apiSrv := api.New(mgr, exec.SymbolPrice(mock))
 	apiSrv.SetBus(bus)
@@ -180,7 +221,19 @@ func main() {
 	apiSrv.SetReconcile(func(context.Context) (api.Reconcile, error) {
 		return api.Reconcile{QuoteExpected: 100000, QuoteActual: 100000, BaseExpected: 100, BaseActual: 100}, nil
 	})
+	if len(equityRecords) > 0 {
+		apiSrv.SetEquity(func(botID string, limit int) (any, error) {
+			out := make([]store.EquityRecord, 0, len(equityRecords))
+			for _, e := range equityRecords {
+				if botID == "" || e.BotID == botID {
+					out = append(out, e)
+				}
+			}
+			return out, nil
+		})
+	}
 
+	mgr.SetMode("testnet")
 	webSrv := web.New(mgr, bus)
 	webSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
 	webSrv.SetMode("testnet")
@@ -194,6 +247,17 @@ func main() {
 	webSrv.SetDecisions(func(int) ([]store.DecisionRecord, error) { return decisionRows, nil })
 	webSrv.SetAgentActions(func(int64, int) ([]store.AgentAction, error) { return actionRows, nil })
 	webSrv.SetEquityTotals(func(int) ([]store.EquityTotal, error) { return equityRows, nil })
+	if len(equityRecords) > 0 {
+		webSrv.SetEquity(func(botID string, limit int) (any, error) {
+			out := make([]store.EquityRecord, 0, len(equityRecords))
+			for _, e := range equityRecords {
+				if botID == "" || e.BotID == botID {
+					out = append(out, e)
+				}
+			}
+			return out, nil
+		})
+	}
 	webSrv.SetLogs(func(int) ([]string, error) { return []string{"INFO webdemo started", "INFO mock exchange ready"}, nil })
 	webSrv.SetForecast(func(_ context.Context, symbol, _ string) (forecast.Forecast, error) {
 		return forecast.Forecast{
@@ -241,4 +305,23 @@ func main() {
 	if err := http.ListenAndServe(*addr, api.RequireToken(root, *token)); err != nil {
 		fmt.Printf("webdemo error: %v\n", err)
 	}
+}
+
+// richDemoKlines builds deterministic oscillating candles for screenshots.
+func richDemoKlines(n int) []exchange.Kline {
+	out := make([]exchange.Kline, 0, n)
+	start := time.Now().UTC().Truncate(5 * time.Minute).Add(-time.Duration(n) * 5 * time.Minute)
+	prev := 2000.0
+	for i := 0; i < n; i++ {
+		closeP := 2000 + 26*math.Sin(float64(i)*0.21) + 9*math.Sin(float64(i)*0.065) + float64(i)*0.015
+		openP := prev
+		high := math.Max(openP, closeP) + 3 + 2*math.Abs(math.Sin(float64(i)*0.7))
+		low := math.Min(openP, closeP) - 3 - 2*math.Abs(math.Cos(float64(i)*0.5))
+		out = append(out, exchange.Kline{
+			OpenTime: start.Add(time.Duration(i) * 5 * time.Minute),
+			Open:     openP, High: high, Low: low, Close: closeP, Volume: 120 + 40*math.Abs(math.Sin(float64(i)*0.3)),
+		})
+		prev = closeP
+	}
+	return out
 }
