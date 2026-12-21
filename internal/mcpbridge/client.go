@@ -158,6 +158,19 @@ func (c *Client) StopBot(ctx context.Context, id string) error {
 	return nil
 }
 
+// RecenterBot asks a grid bot to cancel orders and restart centered at the
+// current market price.
+func (c *Client) RecenterBot(ctx context.Context, id string) error {
+	status, data, err := c.do(ctx, http.MethodPost, "/bots/"+id+"/recenter", map[string]any{})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return apiError(status, data)
+	}
+	return nil
+}
+
 func (c *Client) ListBots(ctx context.Context) ([]BotView, error) {
 	status, data, err := c.do(ctx, http.MethodGet, "/bots", nil)
 	if err != nil {

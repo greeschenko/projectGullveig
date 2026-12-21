@@ -50,6 +50,7 @@ type Config struct {
 		GridSize                 int     `yaml:"gridSize"`
 		TradeAmount              float64 `yaml:"tradeAmount"`
 		MaxLoss                  float64 `yaml:"maxLoss"`
+		MaxLossPct               float64 `yaml:"maxLossPct"`
 		MaxShifts                int     `yaml:"maxShifts"`
 		PauseDuration            string  `yaml:"pauseDuration"`
 		PriceChangeThreshold     float64 `yaml:"priceChangeThreshold"`

@@ -13,6 +13,10 @@
     const modelSel = document.getElementById('chat-model');
     const permEl = document.getElementById('chat-permissions');
     const latestBtn = document.getElementById('chat-latest');
+    const resetBtn = document.getElementById('chat-reset');
+    const exportBtn = document.getElementById('chat-export');
+    const contextEl = document.getElementById('chat-context');
+    const quickEl = document.getElementById('chat-quick');
 
     let state = { available: false, streaming: false, models: [] };
     let autoFollow = true;
@@ -32,6 +36,7 @@
         requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
         setTimeout(jump, 60);
         setTimeout(() => { jump(); if (input) input.focus(); }, 140);
+        refreshChatContext();
       }
     }
     if (localStorage.getItem('gullveig-chat-open') === '1') setOpen(true);
@@ -42,6 +47,23 @@
       const o = Object.assign({ credentials: 'same-origin' }, opts || {});
       o.headers = Object.assign({ 'Content-Type': 'application/json' }, opts && opts.headers ? opts.headers : {});
       return fetch('/api' + path, o);
+    }
+
+    async function refreshChatContext() {
+      if (!contextEl) return;
+      try {
+        const [bRes, pRes] = await Promise.all([api('/bots'), api('/portfolio')]);
+        if (!bRes.ok || !pRes.ok) return;
+        const bots = ((await bRes.json()).bots || []);
+        const p = await pRes.json();
+        const running = bots.filter((b) => b.running).length;
+        const paused = bots.filter((b) => /paused/i.test(String(b.statusText || ''))).length;
+        const pnl = Number(p.totalPnL || 0);
+        const parts = [running + ' bot' + (running === 1 ? '' : 's') + ' running'];
+        if (paused) parts.push(paused + ' paused by protection');
+        parts.push('Total PnL ' + (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + ' USDT');
+        contextEl.textContent = parts.join(' · ');
+      } catch (_) {}
     }
 
     function setStatus(text, cls) {
@@ -255,11 +277,24 @@
       when.textContent = formatTime(o.time);
       meta.appendChild(author);
       meta.appendChild(when);
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'chat-copy-msg';
+      copyBtn.title = 'Copy message';
+      copyBtn.textContent = '⧉';
+      meta.appendChild(copyBtn);
       const bubbleEl = document.createElement('div');
       bubbleEl.className = 'chat-bubble';
       const segmentsEl = document.createElement('div');
       segmentsEl.className = 'chat-segments';
       bubbleEl.appendChild(segmentsEl);
+      copyBtn.addEventListener('click', async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(bubbleEl.innerText || '');
+          copyBtn.textContent = '✓';
+          setTimeout(() => { copyBtn.textContent = '⧉'; }, 1000);
+        } catch (_) {}
+      });
       body.appendChild(meta);
       body.appendChild(bubbleEl);
       wrap.appendChild(avatar);
@@ -367,12 +402,27 @@
       const box = document.createElement('div');
       box.className = 'chat-permission';
       const label = document.createElement('div');
-      label.textContent = 'Permission: ' + (perm.action || '') + ' ' + (perm.message || '');
+      label.className = 'chat-permission-title';
+      label.textContent = 'Permission requested: ' + (perm.action || '');
       box.appendChild(label);
-      ['once', 'always', 'reject'].forEach((dec) => {
+      if (perm.message) {
+        const msg = document.createElement('div');
+        msg.className = 'chat-permission-msg';
+        msg.textContent = perm.message;
+        box.appendChild(msg);
+      }
+      if (Array.isArray(perm.resources) && perm.resources.length) {
+        const res = document.createElement('div');
+        res.className = 'chat-permission-resources muted';
+        res.textContent = perm.resources.join(', ');
+        box.appendChild(res);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'chat-permission-actions';
+      [['once', 'Allow once'], ['always', 'Allow always'], ['reject', 'Reject']].forEach(([dec, title]) => {
         const b = document.createElement('button');
         b.type = 'button';
-        b.textContent = dec;
+        b.textContent = title;
         if (dec === 'reject') b.className = 'danger';
         b.onclick = async () => {
           await api('/chat/permissions/' + encodeURIComponent(perm.id), {
@@ -380,8 +430,9 @@
           });
           box.remove();
         };
-        box.appendChild(b);
+        actions.appendChild(b);
       });
+      box.appendChild(actions);
       permEl.appendChild(box);
     }
 
@@ -439,6 +490,7 @@
     }
 
     async function bootstrapChat() {
+      if (messagesEl) messagesEl.innerHTML = '';
       setStatus('connecting…', 'info');
       try {
         const res = await api('/chat/bootstrap');
@@ -526,6 +578,7 @@
       } finally {
         renderBubble(bubble);
         setStreaming(false);
+        refreshChatContext();
         input.focus();
       }
     }
@@ -554,6 +607,53 @@
     stopBtn.addEventListener('click', async () => {
       try { await api('/chat/stop', { method: 'POST', body: '{}' }); } catch (_) {}
     });
+    if (quickEl) {
+      quickEl.addEventListener('click', (e) => {
+        const b = e.target instanceof Element ? e.target.closest('button[data-prompt]') : null;
+        if (!b || state.streaming) return;
+        sendPrompt(b.dataset.prompt || b.textContent || '');
+      });
+    }
+    if (exportBtn) {
+      exportBtn.addEventListener('click', () => {
+        const lines = [];
+        messagesEl.querySelectorAll('.chat-msg').forEach((el) => {
+          const role = el.classList.contains('user') ? 'You' : 'Assistant';
+          const body = el.querySelector('.chat-bubble');
+          if (body) lines.push(role + ':\n' + (body.innerText || '').trim());
+        });
+        const blob = new Blob([lines.join('\n\n---\n\n') + '\n'], { type: 'text/markdown;charset=utf-8' });
+        const a = document.createElement('a');
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'gullveig-chat-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + '.md';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 100);
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener('click', async () => {
+        if (state.streaming) return;
+        if (!window.confirm('Start a new chat? The panel will clear; previous messages stay in the old session history.')) return;
+        resetBtn.disabled = true;
+        try {
+          const res = await api('/chat/reset', { method: 'POST', body: '{}' });
+          if (!res.ok) {
+            let msg = 'Could not start a new chat';
+            try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+            addMessage('assistant', '⚠ ' + msg);
+            return;
+          }
+          setAutoFollow(true);
+          await bootstrapChat();
+          refreshChatContext();
+        } finally {
+          resetBtn.disabled = false;
+        }
+      });
+    }
     if (modelSel) {
       modelSel.addEventListener('change', async () => {
         try {

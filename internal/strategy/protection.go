@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
@@ -15,6 +16,7 @@ import (
 //   - MinShiftInterval: cooldown between loss-driven shifts.
 type GridProtection struct {
 	MaxLoss                  float64       `json:"maxLoss"`
+	MaxLossPct               float64       `json:"maxLossPct"`
 	MaxShifts                int           `json:"maxShifts"`
 	PauseDuration            time.Duration `json:"pauseDuration"`
 	PriceChangeThreshold     float64       `json:"priceChangeThreshold"`
@@ -26,6 +28,7 @@ type GridProtection struct {
 func DefaultGridProtection() GridProtection {
 	return GridProtection{
 		MaxLoss:                  300,
+		MaxLossPct:               10,
 		MaxShifts:                10,
 		PauseDuration:            15 * time.Minute,
 		PriceChangeThreshold:     0.003,
@@ -55,6 +58,13 @@ type ProtectionReporter interface {
 	DrainEvents() []ProtectionEvent
 }
 
+// ProtectionController is an optional Strategy capability: it cancels current
+// orders and immediately re-centers the strategy at the given price, clearing
+// any pause and resetting the shift budget.
+type ProtectionController interface {
+	Recenter(ctx context.Context, price float64) error
+}
+
 // Detail renders a compact human-readable event detail for audit logs.
 func (e ProtectionEvent) Detail() string {
 	switch e.Type {
@@ -63,6 +73,8 @@ func (e ProtectionEvent) Detail() string {
 	case "grid.paused":
 		return fmt.Sprintf("price=%.4f reason=%s drawdown=%.2f maxLoss=%.2f shifts=%d/%d", e.Price, e.Reason, e.Drawdown, e.MaxLoss, e.ShiftsUsed, e.MaxShifts)
 	case "grid.resumed":
+		return fmt.Sprintf("price=%.4f center=%.4f reason=%s shifts=reset", e.Price, e.Center, e.Reason)
+	case "grid.recentered":
 		return fmt.Sprintf("price=%.4f center=%.4f reason=%s shifts=reset", e.Price, e.Center, e.Reason)
 	case "guard.paused":
 		return fmt.Sprintf("price=%.4f reason=%s", e.Price, e.Reason)

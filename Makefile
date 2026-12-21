@@ -28,6 +28,15 @@ backtest:
 test:
 	go test ./... -v
 
+race:
+	go test ./... -count=1 -race
+
+smoke:
+	./scripts/smoke.sh
+
+backup:
+	./scripts/backup.sh
+
 lint:
 	golangci-lint run ./...
 
@@ -50,4 +59,4 @@ fresh: clean
 clean:
 	rm -f gullveig gullveig-check gullveig-backtest gullveigd gullveig-mcp gullveig-pairs gullveig-pairswf orders_state.json pnl_state.json bot.log
 
-.PHONY: build gullveigd mcp pairs pairswf run daemon check backtest test lint vet fmt cover e2e clean fresh
+.PHONY: build gullveigd mcp pairs pairswf run daemon check backtest test race smoke backup lint vet fmt cover e2e clean fresh

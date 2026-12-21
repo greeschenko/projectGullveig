@@ -209,6 +209,39 @@ func tickVolPct(prices []float64) float64 {
 	return math.Sqrt(variance) * 100
 }
 
+// Recenter clears the guard pause and places a fresh grid at price.
+func (g *GuardedGrid) Recenter(ctx context.Context, price float64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return fmt.Errorf("grid is stopped")
+	}
+	if price <= 0 {
+		return fmt.Errorf("price must be positive")
+	}
+	if g.grid != nil {
+		if err := g.grid.CancelAll(ctx); err != nil {
+			return err
+		}
+	}
+	g.paused = false
+	g.prices = []float64{price}
+	g.grid = NewGridWithProtection(g.broker, g.defaultProtection)
+	if err := g.grid.Init(ctx, Market{Price: price}, g.gridParams, g.ledger); err != nil {
+		g.paused = true
+		return err
+	}
+	now := time.Now()
+	g.events = append(g.events, ProtectionEvent{
+		Type: "grid.recentered", Time: now, Reason: "manual", Price: price, Center: price,
+		ShiftsUsed: 0, MaxShifts: g.params.MaxShifts,
+	})
+	if len(g.events) > 200 {
+		g.events = g.events[len(g.events)-200:]
+	}
+	return nil
+}
+
 func (g *GuardedGrid) OnFill(ctx context.Context, f Fill) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -111,6 +111,18 @@ func (s *Service) SetModel(ctx context.Context, ref ModelRef) (*ModelRef, error)
 	return &ref, nil
 }
 
+// Reset starts a fresh chat session when the backend supports it.
+func (s *Service) Reset(ctx context.Context) (*Session, error) {
+	if s == nil || s.backend == nil {
+		return nil, fmt.Errorf("%w: backend not configured", ErrUnavailable)
+	}
+	r, ok := s.backend.(SessionResetter)
+	if !ok {
+		return nil, fmt.Errorf("chat backend does not support starting a new session")
+	}
+	return r.ResetSession(ctx)
+}
+
 func (s *Service) ReplyPermission(ctx context.Context, requestID, decision string) error {
 	if s == nil || s.backend == nil {
 		return fmt.Errorf("%w: backend not configured", ErrUnavailable)

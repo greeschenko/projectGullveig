@@ -24,5 +24,6 @@
 <td class="{{if lt .CumulativePnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .CumulativePnL}}</td>
 <td class="muted">{{.OrderID}}</td></tr>
 {{else}}<tr><td colspan="13" class="muted">No trades recorded.</td></tr>{{end}}
-</tbody></table></div></main></body></html>
+</tbody></table></div>  <p><a href="/api/export/trades.csv">Export CSV</a></p>
+</main></body></html>
 {{end}}

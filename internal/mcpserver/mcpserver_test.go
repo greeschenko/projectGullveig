@@ -130,7 +130,7 @@ func TestMCPToolsListed(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	want := []string{
-		"start_bot", "stop_bot", "list_bots", "get_bot_status", "get_budget",
+		"start_bot", "stop_bot", "recenter_bot", "list_bots", "get_bot_status", "get_budget",
 		"emergency_stop", "report_decision", "list_symbols", "get_market_stats",
 		"get_klines", "backtest_grid", "update_bot_params", "get_portfolio",
 		"get_risk_limits", "set_risk_limits", "suggest_grid",

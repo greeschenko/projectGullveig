@@ -20,7 +20,15 @@ type Result struct {
 	RealizedPnL float64 // sum of round-trip profits (quote currency)
 	AvgPerTrip  float64 // RealizedPnL / RoundTrips
 	MaxDrawdown float64 // max peak-to-trough of the cumulative PnL curve
-	FinalEquity float64 // cumulative PnL at the end
+	FinalEquity float64 // cumulative PnL at the end (or final net worth for grid sim)
+	// Extended metrics populated by RunGridResult (full strategy simulation).
+	NetWorthEnd       float64
+	Profit            float64
+	Fees              float64
+	MaxDrawdownPct    float64
+	ProtectionShifts  int
+	ProtectionPauses  int
+	ProtectionResumes int
 }
 
 // Run simulates a static grid over the given price series (e.g. closes).

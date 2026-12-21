@@ -11,6 +11,18 @@ test('overview loads with market chart and primary actions', async ({ page }) =>
   await expect(page.locator('.big-metrics')).toBeVisible();
   await expect(page.getByRole('button', { name: '+ Start a bot' }).first()).toBeVisible();
   await expect(page.locator('details.pro-menu')).toBeVisible();
+  const badges = page.locator('.mode-badges');
+  await expect(badges).toContainText('TESTNET');
+  await expect(badges).toContainText('NO TOKEN');
+  await expect(badges).toContainText('LAN OPEN');
+});
+
+test('settings and backtest expose safety controls and protection fields', async ({ page }) => {
+  await page.goto('/backtest');
+  await expect(page.locator('input[name="maxLossPct"]')).toHaveValue('10.0');
+  await expect(page.locator('input[name="maxShifts"]')).toHaveValue('10');
+  await page.goto('/settings');
+  await expect(page.locator('form[action="/ui/settings"]')).toHaveAttribute('onsubmit', /confirm/);
 });
 
 test('start a bot with the wizard then stop everything', async ({ page }) => {

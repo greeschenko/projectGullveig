@@ -2,8 +2,10 @@ package backtest
 
 import (
 	"testing"
+	"time"
 
 	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/strategy"
 )
 
 func simCandles() []exchange.Kline {
@@ -57,5 +59,44 @@ func TestRunGridShort(t *testing.T) {
 	}
 	if _, err := RunGrid([]exchange.Kline{{Close: 2000}}, baseSimCfg(0)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunGridProtectionShiftsAndPauses(t *testing.T) {
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	candles := []exchange.Kline{
+		{OpenTime: base, Open: 2000, High: 2000, Low: 2000, Close: 2000},
+		{OpenTime: base.Add(time.Hour), Open: 2000, High: 2000, Low: 1500, Close: 1500},
+		{OpenTime: base.Add(2 * time.Hour), Open: 1500, High: 1500, Low: 1200, Close: 1200},
+	}
+	cfg := SimConfig{
+		GridSize: 4, TradeAmount: 0.01, FeeRate: 0, BudgetQuote: 1000, BudgetBase: 1, PriceRange: 100,
+		Protection: strategy.GridProtection{
+			MaxLossPct: 5, MaxShifts: 1, ShiftThresholdMultiplier: 0,
+			PriceChangeThreshold: 0, PauseDuration: 0, MinShiftInterval: 0,
+		},
+	}
+	res, err := RunGrid(candles, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ProtectionShifts != 1 || res.ProtectionPauses != 1 {
+		t.Fatalf("protection events shifts=%d pauses=%d, want 1/1", res.ProtectionShifts, res.ProtectionPauses)
+	}
+	out, err := RunGridResult(candles, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ProtectionShifts != 1 || out.ProtectionPauses != 1 || out.NetWorthEnd == 0 {
+		t.Fatalf("adapter result = %+v", out)
+	}
+	// Without protection the same crash produces no shifts/pauses.
+	cfg.Protection = strategy.GridProtection{}
+	plain, err := RunGrid(candles, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.ProtectionShifts != 0 || plain.ProtectionPauses != 0 {
+		t.Fatalf("plain protection events = %+v", plain)
 	}
 }

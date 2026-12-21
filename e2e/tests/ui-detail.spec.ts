@@ -38,6 +38,12 @@ test('bot card starts a bot, chart shows its orders, bot detail shows statistics
   await expect(page.locator('#bot-live')).toContainText('Fees');
   await expect(page.locator('body')).toContainText('Cum PnL');
   await expect(page.locator('body')).toContainText('BUY');
+  await expect(page.locator('body')).toContainText('Protection');
+  await expect(page.locator('body')).toContainText('Grid shifts used');
+  await expect(page.locator('body')).toContainText('Recenter now');
+  page.once('dialog', (d) => d.accept());
+  await page.locator('.js-recenter-btn').click();
+  await expect(page.locator('#recenter-msg')).toContainText('Recentered');
 
   // Cleanup: stop everything and resume for later tests.
   await page.goto('/');

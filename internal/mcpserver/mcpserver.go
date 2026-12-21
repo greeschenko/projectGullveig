@@ -42,7 +42,7 @@ func agentInfoFromContext(ctx context.Context) agentInfo {
 
 func isMutatingTool(name string) bool {
 	switch name {
-	case "start_bot", "stop_bot", "update_bot_params", "emergency_stop", "set_risk_limits":
+	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits":
 		return true
 	}
 	return false
@@ -190,7 +190,8 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		mcp.WithNumber("priceRange", mcp.Description("Grid width (grid strategy)")),
 		mcp.WithNumber("gridSize", mcp.Description("Number of grid steps (grid strategy)")),
 		mcp.WithNumber("tradeAmount", mcp.Description("Base qty per order (grid strategy)")),
-		mcp.WithNumber("maxLoss", mcp.Description("Grid protection: shift on drawdown above this USDT amount (0 disables)")),
+		mcp.WithNumber("maxLoss", mcp.Description("Grid protection: shift on drawdown above this USDT amount (used when maxLossPct is 0)")),
+		mcp.WithNumber("maxLossPct", mcp.Description("Grid protection: shift on drawdown above this % of starting value (0 disables)")),
 		mcp.WithNumber("maxShifts", mcp.Description("Grid protection: max shifts before pausing (0 = unlimited)")),
 		mcp.WithNumber("pauseDuration", mcp.Description("Grid protection: pause duration in seconds")),
 		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection: relative move from pause price to resume (0.003 = 0.3%)")),
@@ -212,7 +213,7 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		if v := req.GetFloat("tradeAmount", 0); v > 0 {
 			params["tradeAmount"] = v
 		}
-		for _, k := range []string{"maxLoss", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
+		for _, k := range []string{"maxLoss", "maxLossPct", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
 			if v := req.GetFloat(k, -1); v >= 0 {
 				params[k] = v
 			}
@@ -245,6 +246,21 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText("stopped " + id), nil
+	})
+
+	add(mcp.NewTool("recenter_bot",
+		mcp.WithDescription("Recenter a grid bot immediately: cancel its orders, clear any protection pause, reset the shift count and place a fresh grid at the current price."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Bot id, e.g. bot-1")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		if err := client.RecenterBot(ctx, id); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText("recentered " + id), nil
 	})
 
 	add(mcp.NewTool("list_bots",
@@ -524,6 +540,7 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		mcp.WithNumber("gridSize", mcp.Description("New grid steps")),
 		mcp.WithNumber("tradeAmount", mcp.Description("New base qty per order")),
 		mcp.WithNumber("maxLoss", mcp.Description("Grid protection: max loss before shifting (USDT, 0 disables)")),
+		mcp.WithNumber("maxLossPct", mcp.Description("Grid protection: max loss before shifting (% of starting value, 0 disables)")),
 		mcp.WithNumber("maxShifts", mcp.Description("Grid protection: max shifts before pausing (0 = unlimited)")),
 		mcp.WithNumber("pauseDuration", mcp.Description("Grid protection: pause duration in seconds")),
 		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection: resume price move threshold")),
@@ -546,7 +563,7 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		if v := req.GetFloat("tradeAmount", 0); v > 0 {
 			params["tradeAmount"] = v
 		}
-		for _, k := range []string{"maxLoss", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
+		for _, k := range []string{"maxLoss", "maxLossPct", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
 			if v := req.GetFloat(k, -1); v >= 0 {
 				params[k] = v
 			}

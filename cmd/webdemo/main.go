@@ -100,6 +100,12 @@ func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.
 }
 func (d *demoChatBackend) Interrupt(context.Context) error                       { return nil }
 func (d *demoChatBackend) ReplyPermission(context.Context, string, string) error { return nil }
+func (d *demoChatBackend) ResetSession(context.Context) (*chat.Session, error) {
+	d.mu.Lock()
+	d.messages = nil
+	d.mu.Unlock()
+	return &chat.Session{ID: "demo-session", Title: "Demo chat", Agent: "gullveig-trader"}, nil
+}
 
 // webdemo runs the control plane against a mock exchange (no network), used by
 // the Playwright end-to-end tests.
@@ -112,7 +118,7 @@ func main() {
 	mock.SetTicker("ETHUSDT", 2000)
 
 	strategies := exec.Strategies()
-	mgr := manager.New(100000, 100,
+	mgr := manager.NewWithBaseAssets(100000, map[string]float64{"ETH": 100, "BTC": 5},
 		func(symbol string) strategy.Broker {
 			b := exec.NewExchangeBroker(mock, symbol)
 			b.SetFeeRate(0.001)
@@ -177,6 +183,9 @@ func main() {
 
 	webSrv := web.New(mgr, bus)
 	webSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
+	webSrv.SetMode("testnet")
+	webSrv.SetAuthEnabled(*token != "")
+	webSrv.SetListenAddr(*addr)
 	webSrv.SetReconcileStatus(tracker.Reconcile)
 	webSrv.SetAlerts(tracker.Alerts)
 	webSrv.SetForward(forwardReg.All)
@@ -216,14 +225,11 @@ func main() {
 		if err != nil {
 			return backtest.Result{}, err
 		}
-		closes := make([]float64, len(ks))
-		for i, k := range ks {
-			closes[i] = k.Close
-		}
-		return backtest.Run(closes, backtest.Config{
+		return backtest.RunGridResult(ks, backtest.SimConfig{
 			PriceRange: p.PriceRange, GridSize: p.GridSize,
 			TradeAmount: p.TradeAmount, FeeRate: p.Fee,
-		}), nil
+			BudgetQuote: 10000, BudgetBase: 1, Protection: p.Protection,
+		})
 	})
 
 	root := http.NewServeMux()

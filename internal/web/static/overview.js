@@ -48,15 +48,53 @@
       });
     }
 
+    function selectedBaseAsset() {
+      const sel = $('wizard-symbol');
+      if (!sel) return '';
+      const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+      return (opt && opt.dataset && opt.dataset.base) || sel.value || '';
+    }
+
+    async function refreshBaseHint() {
+      const base = selectedBaseAsset();
+      const label = $('wizard-base-label');
+      if (label) label.textContent = base || 'coin';
+      const hint = $('wizard-base-hint');
+      if (!hint) return;
+      if (!base) {
+        hint.textContent = 'Choose a trading pair.';
+        return;
+      }
+      try {
+        const res = await api('/budget');
+        if (!res.ok) throw new Error('budget unavailable');
+        const data = await res.json();
+        const rows = Array.isArray(data.baseBalances) ? data.baseBalances : [];
+        const row = rows.find((r) => String(field(r, 'asset') || '').toUpperCase() === base.toUpperCase());
+        if (row) {
+          hint.textContent = 'Available ' + base + ': ' + Number(field(row, 'available') || 0).toFixed(6) +
+            ' (reserved by bots: ' + Number(field(row, 'reserved') || 0).toFixed(6) + ')';
+        } else {
+          hint.textContent = 'No ' + base + ' balance is configured in the daemon.';
+        }
+      } catch (_) {
+        hint.textContent = 'Available ' + base + ' balance is checked when the bot starts.';
+      }
+    }
+
     function openWizard() {
       if (!wizard) return;
       wizard.hidden = false;
       selectPreset($('wizard-strategy') ? $('wizard-strategy').value : 'grid');
       const err = $('wizard-error');
       if (err) err.textContent = '';
+      refreshBaseHint();
       const sym = $('wizard-symbol');
       if (sym) setTimeout(() => sym.focus(), 30);
     }
+
+    const wizardSymbol = $('wizard-symbol');
+    if (wizardSymbol) wizardSymbol.addEventListener('change', refreshBaseHint);
 
     function closeWizard() {
       if (wizard) wizard.hidden = true;
@@ -93,6 +131,7 @@
         params.gridSize = numVal('w-gridSize', 12);
         params.tradeAmount = numVal('w-tradeAmount', 0.01);
         params.maxLoss = numVal('w-maxLoss', 300);
+        params.maxLossPct = numVal('w-maxLossPct', 10);
         params.maxShifts = numVal('w-maxShifts', 10);
         params.pauseDuration = numVal('w-pauseDurationMin', 15) * 60;
         params.priceChangeThreshold = numVal('w-priceChangeThresholdPct', 0.3) / 100;
@@ -155,6 +194,8 @@
       }
       const stopBot = t.closest('.js-stop-bot');
       if (stopBot) {
+        const botId = stopBot.dataset.bot || '';
+        if (!window.confirm('Stop bot ' + botId + '? Its open orders will be cancelled and the bot will be archived.')) return;
         stopBot.disabled = true;
         try {
           await api('/bots/' + encodeURIComponent(stopBot.dataset.bot), { method: 'DELETE' });
@@ -164,7 +205,7 @@
         return;
       }
       if (t.closest('.js-stop-all')) {
-        if (!window.confirm('Stop all bots and pause trading?')) return;
+        if (!window.confirm('Stop all bots, cancel every open order, and pause trading (kill switch)?')) return;
         try {
           await api('/emergency-stop', { method: 'POST', body: '{}' });
         } finally {
@@ -279,6 +320,7 @@
           if (action === 'grid.shifted') text = 'Grid protection moved ' + botId + ' grid to ' + price + (reason ? ' (' + reason + ')' : '');
           else if (action === 'grid.paused') text = 'Grid protection paused ' + botId + (reason ? ' (' + reason + ')' : '') + (price ? ' at ' + price : '');
           else if (action === 'grid.resumed') text = 'Grid protection resumed ' + botId + (price ? ' at ' + price : '') + (reason ? ' (' + reason + ')' : '');
+          else if (action === 'grid.recentered') text = 'Grid protection recentered ' + botId + (price ? ' at ' + price : '') + ' (manual)';
           else if (action === 'guard.paused') text = 'Market guard paused ' + botId + (price ? ' at ' + price : '');
           else if (action === 'guard.resumed') text = 'Market guard resumed ' + botId + (price ? ' at ' + price : '');
           if (text) items.push({ time: ts, html: activityItem('🛡️', text, ts, 'act-protect') });
@@ -311,8 +353,14 @@
       view: { xMin: 0, xMax: 0, yMin: 0, yMax: 0, fullXMin: 0, fullXMax: 0, zoomed: false },
       barSeconds: 60,
       resetAutoFit: null,
+      showOrders: localStorage.getItem('gullveig.chart.orders') !== '0',
+      showTrades: localStorage.getItem('gullveig.chart.trades') !== '0',
     };
     if (!['50', '100', '200', 'all'].includes(chartState.window)) chartState.window = '100';
+    const showOrdersCb = $('chart-show-orders');
+    const showTradesCb = $('chart-show-trades');
+    if (showOrdersCb) showOrdersCb.checked = chartState.showOrders;
+    if (showTradesCb) showTradesCb.checked = chartState.showTrades;
 
     function allSymbols() {
       const seen = new Set();
@@ -618,12 +666,17 @@
           if (t.side === 'BUY') buys[idx] = t.price;
           else if (t.side === 'SELL') sells[idx] = t.price;
         });
-        const orders = (data.orders || []).map((o) => ({
+        if (!chartState.showTrades) {
+          buys.fill(null);
+          sells.fill(null);
+        }
+        let orders = (data.orders || []).map((o) => ({
           side: String(field(o, 'side') || '').toUpperCase(),
           price: Number(field(o, 'price') || 0),
           qty: Number(field(o, 'qty') || 0),
           botId: field(o, 'botId') || field(o, 'BotID') || '',
         })).filter((o) => o.price > 0);
+        if (!chartState.showOrders) orders = [];
         chartState.orders = orders;
 
         // Work out the visible time window and a padded Y range so the price
@@ -752,6 +805,20 @@
         loadChartData();
       });
     });
+    if (showOrdersCb) {
+      showOrdersCb.addEventListener('change', () => {
+        chartState.showOrders = showOrdersCb.checked;
+        localStorage.setItem('gullveig.chart.orders', showOrdersCb.checked ? '1' : '0');
+        loadChartData();
+      });
+    }
+    if (showTradesCb) {
+      showTradesCb.addEventListener('change', () => {
+        chartState.showTrades = showTradesCb.checked;
+        localStorage.setItem('gullveig.chart.trades', showTradesCb.checked ? '1' : '0');
+        loadChartData();
+      });
+    }
     const autofitBtn = $('chart-autofit');
     if (autofitBtn) {
       autofitBtn.addEventListener('click', () => {

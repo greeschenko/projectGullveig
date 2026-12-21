@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/utils"
 	"greeschenko/projectGullveig/internal/wallet"
 )
 
@@ -59,6 +61,7 @@ type StartRequest struct {
 type Record struct {
 	ID          string
 	Symbol      string
+	BaseAsset   string
 	Strategy    string
 	ParamsJSON  string
 	BudgetQuote float64
@@ -69,14 +72,26 @@ type Record struct {
 	Broker      strategy.Broker
 }
 
+// AssetBalance reports total/reserved/available base-asset budget for one coin.
+type AssetBalance struct {
+	Asset     string  `json:"asset"`
+	Total     float64 `json:"total"`
+	Reserved  float64 `json:"reserved"`
+	Available float64 `json:"available"`
+}
+
 // Manager owns all bots and enforces the total budget across them.
 type Manager struct {
 	mu sync.Mutex
 
 	totalQuote    float64
-	totalBase     float64
 	reservedQuote float64
-	reservedBase  float64
+	totalBases    map[string]float64
+	reservedBases map[string]float64
+	// legacyBase is true for New(totalQuote, totalBase, ...): one unnamed base
+	// asset shared by all bots (backwards compatible with single-pair callers).
+	legacyBase      bool
+	legacyBaseAsset string
 
 	brokerFactory   BrokerFactory
 	marketFactory   MarketFactory
@@ -88,6 +103,7 @@ type Manager struct {
 	rootCtx   context.Context
 	persist   Persistence
 	eventSink func(eventType string, data map[string]any)
+	alertSink func(severity, alertType, message string)
 	mode      string
 	limits    RiskLimits
 	halted    bool
@@ -100,9 +116,23 @@ type Manager struct {
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
+	m := NewWithBaseAssets(totalQuote, map[string]float64{"": totalBase}, bf, mf, sf)
+	m.legacyBase = true
+	return m
+}
+
+// NewWithBaseAssets constructs a manager with independent base-asset budgets
+// keyed by asset symbol (e.g. {"ETH": 1.5, "BTC": 0.2}). Each bot's symbol
+// determines which base asset its budget is reserved from.
+func NewWithBaseAssets(totalQuote float64, bases map[string]float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
+	tb := make(map[string]float64, len(bases))
+	for k, v := range bases {
+		tb[strings.ToUpper(k)] = v
+	}
 	return &Manager{
 		totalQuote:      totalQuote,
-		totalBase:       totalBase,
+		totalBases:      tb,
+		reservedBases:   make(map[string]float64),
 		brokerFactory:   bf,
 		marketFactory:   mf,
 		strategyFactory: sf,
@@ -110,6 +140,14 @@ func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf S
 		stopping:        make(map[string]bool),
 		rootCtx:         context.Background(),
 	}
+}
+
+// baseKeyLocked maps an asset name to the internal balance-map key.
+func (m *Manager) baseKeyLocked(asset string) string {
+	if m.legacyBase {
+		return ""
+	}
+	return strings.ToUpper(asset)
 }
 
 // SetRootContext sets the lifetime context for bots started via the manager.
@@ -139,6 +177,14 @@ func (m *Manager) SetEventSink(fn func(eventType string, data map[string]any)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.eventSink = fn
+}
+
+// SetAlertSink attaches an optional alert callback (wired to the tracker in
+// the daemon so protection events also reach alerts/notifications).
+func (m *Manager) SetAlertSink(fn func(severity, alertType, message string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.alertSink = fn
 }
 
 // SetLimits configures global guardrails enforced on Start.
@@ -185,23 +231,49 @@ func (m *Manager) Portfolio() Portfolio {
 	return p
 }
 
-// ExpectedBalances returns the quote/base balances implied by the virtual
-// budgets and bot ledgers (used for reconciliation against the real account).
+// ExpectedBalances returns the quote and summed base balances implied by the
+// virtual budgets and bot ledgers (compatibility helper for single-base use;
+// prefer ExpectedAssetBalances for multi-asset reconciliation).
 func (m *Manager) ExpectedBalances() (quote, base float64) {
+	quote, bases := m.ExpectedAssetBalances()
+	for _, v := range bases {
+		base += v
+	}
+	return quote, base
+}
+
+// ExpectedAssetBalances returns the expected quote balance and per-base-asset
+// balances (including funds held by running bot ledgers).
+func (m *Manager) ExpectedAssetBalances() (quote float64, bases map[string]float64) {
 	m.mu.Lock()
 	quote = m.totalQuote - m.reservedQuote
-	base = m.totalBase - m.reservedBase
+	bases = make(map[string]float64, len(m.totalBases))
+	for k, v := range m.totalBases {
+		bases[k] = v - m.reservedBases[k]
+	}
 	recs := make([]Record, 0, len(m.bots))
 	for _, r := range m.bots {
 		recs = append(recs, *r)
 	}
+	legacyLabel := m.legacyBaseAsset
+	legacy := m.legacyBase
 	m.mu.Unlock()
 
 	for _, rec := range recs {
 		quote += rec.Ledger.QuoteFree() + rec.Ledger.QuoteLocked()
-		base += rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
+		key := rec.BaseAsset
+		if legacy {
+			key = ""
+		}
+		bases[key] += rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
 	}
-	return quote, base
+	if legacy && legacyLabel != "" {
+		if v, ok := bases[""]; ok {
+			delete(bases, "")
+			bases[legacyLabel] = v
+		}
+	}
+	return quote, bases
 }
 
 // Halt engages the kill switch: no new bots can start until Resume is called.
@@ -271,8 +343,17 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	if req.BudgetQuote > m.totalQuote-m.reservedQuote {
 		return "", fmt.Errorf("insufficient quote budget: requested %v, available %v", req.BudgetQuote, m.totalQuote-m.reservedQuote)
 	}
-	if req.BudgetBase > m.totalBase-m.reservedBase {
-		return "", fmt.Errorf("insufficient base budget: requested %v, available %v", req.BudgetBase, m.totalBase-m.reservedBase)
+	baseAsset, _ := utils.ParsePair(req.Symbol)
+	if m.legacyBase && m.legacyBaseAsset == "" && baseAsset != "" {
+		m.legacyBaseAsset = baseAsset
+	}
+	bkey := m.baseKeyLocked(baseAsset)
+	availBase := m.totalBases[bkey] - m.reservedBases[bkey]
+	if req.BudgetBase > availBase {
+		if m.legacyBase {
+			return "", fmt.Errorf("insufficient base budget: requested %v, available %v", req.BudgetBase, availBase)
+		}
+		return "", fmt.Errorf("insufficient base budget %s: requested %v, available %v", baseAsset, req.BudgetBase, availBase)
 	}
 
 	broker := m.brokerFactory(req.Symbol)
@@ -302,6 +383,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.bots[id] = &Record{
 		ID:          id,
 		Symbol:      req.Symbol,
+		BaseAsset:   baseAsset,
 		Strategy:    req.Strategy,
 		ParamsJSON:  string(paramsJSON),
 		BudgetQuote: req.BudgetQuote,
@@ -312,7 +394,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		Broker:      broker,
 	}
 	m.reservedQuote += req.BudgetQuote
-	m.reservedBase += req.BudgetBase
+	m.reservedBases[bkey] += req.BudgetBase
 
 	if m.persist != nil {
 		rec := m.bots[id]
@@ -352,10 +434,11 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	delete(m.bots, id)
 	delete(m.stopping, id)
+	bkey := m.baseKeyLocked(rec.BaseAsset)
 	m.totalQuote += lq - rec.BudgetQuote
-	m.totalBase += lb - rec.BudgetBase
+	m.totalBases[bkey] += lb - rec.BudgetBase
 	m.reservedQuote -= rec.BudgetQuote
-	m.reservedBase -= rec.BudgetBase
+	m.reservedBases[bkey] -= rec.BudgetBase
 	m.mu.Unlock()
 
 	if persist != nil {
@@ -383,6 +466,24 @@ func (m *Manager) StopAll(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// Recenter asks a running grid-like bot to cancel its orders and place a
+// fresh grid at the current market price (clears pause, resets shift budget).
+func (m *Manager) Recenter(ctx context.Context, id string) error {
+	rec, ok := m.Get(id)
+	if !ok {
+		return fmt.Errorf("unknown bot %s", id)
+	}
+	price := rec.Bot.MarketPrice()
+	if price <= 0 {
+		return fmt.Errorf("bot %s has no market price yet", id)
+	}
+	if err := rec.Bot.Recenter(ctx, price); err != nil {
+		return err
+	}
+	m.drainProtectionEvents(rec)
+	return nil
 }
 
 // Update stops and restarts a bot with new params (same id/symbol/strategy/budget).
@@ -441,7 +542,27 @@ func (m *Manager) ReservedQuote() float64 {
 func (m *Manager) ReservedBase() float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.reservedBase
+	var sum float64
+	for _, v := range m.reservedBases {
+		sum += v
+	}
+	return sum
+}
+
+func (m *Manager) ReservedBases() map[string]float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]float64, len(m.reservedBases))
+	for k, v := range m.reservedBases {
+		label := k
+		if m.legacyBase && label == "" {
+			label = m.legacyBaseAsset
+		}
+		if label != "" {
+			out[label] = v
+		}
+	}
+	return out
 }
 
 func (m *Manager) AvailableQuote() float64 {
@@ -453,7 +574,39 @@ func (m *Manager) AvailableQuote() float64 {
 func (m *Manager) AvailableBase() float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.totalBase - m.reservedBase
+	var sum float64
+	for k, v := range m.totalBases {
+		sum += v - m.reservedBases[k]
+	}
+	return sum
+}
+
+// AvailableBaseAsset returns the free base budget for a single asset.
+func (m *Manager) AvailableBaseAsset(asset string) float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := m.baseKeyLocked(asset)
+	return m.totalBases[key] - m.reservedBases[key]
+}
+
+// BaseBalances returns total/reserved/available base budgets keyed by asset.
+func (m *Manager) BaseBalances() []AssetBalance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]AssetBalance, 0, len(m.totalBases))
+	for k, total := range m.totalBases {
+		label := k
+		if m.legacyBase {
+			label = m.legacyBaseAsset
+			if label == "" {
+				label = "BASE"
+			}
+		}
+		res := m.reservedBases[k]
+		out = append(out, AssetBalance{Asset: label, Total: total, Reserved: res, Available: total - res})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Asset < out[j].Asset })
+	return out
 }
 
 // RunSync periodically polls each bot's broker for fills/cancellations and
@@ -571,6 +724,7 @@ func (m *Manager) drainProtectionEvents(rec Record) {
 	m.mu.Lock()
 	p := m.persist
 	sink := m.eventSink
+	alertSink := m.alertSink
 	m.mu.Unlock()
 	for _, ev := range evs {
 		ts := ev.Time
@@ -587,25 +741,35 @@ func (m *Manager) drainProtectionEvents(rec Record) {
 			data["symbol"] = rec.Symbol
 			sink(ev.Type, data)
 		}
+		if alertSink != nil {
+			sev := "info"
+			if ev.Type == "grid.paused" {
+				sev = "critical"
+			} else if ev.Type == "guard.paused" || ev.Type == "grid.shifted" || ev.Type == "guard.resumed" {
+				sev = "warning"
+			}
+			alertSink(sev, ev.Type, rec.ID+" "+rec.Symbol+" "+ev.Detail())
+		}
 	}
 }
 
 // RiskStatus is a point-in-time observability snapshot of budgets and limits.
 type RiskStatus struct {
-	Mode           string     `json:"mode,omitempty"`
-	Halted         bool       `json:"halted"`
-	Bots           int        `json:"bots"`
-	TotalQuote     float64    `json:"totalQuote"`
-	TotalBase      float64    `json:"totalBase"`
-	ReservedQuote  float64    `json:"reservedQuote"`
-	ReservedBase   float64    `json:"reservedBase"`
-	AvailableQuote float64    `json:"availableQuote"`
-	AvailableBase  float64    `json:"availableBase"`
-	Portfolio      Portfolio  `json:"portfolio"`
-	Limits         RiskLimits `json:"limits"`
-	PeakNetWorth   float64    `json:"peakNetWorth"`
-	DrawdownPct    float64    `json:"drawdownPct"`
-	TotalBudgetPct float64    `json:"totalBudgetPct"`
+	Mode           string         `json:"mode,omitempty"`
+	Halted         bool           `json:"halted"`
+	Bots           int            `json:"bots"`
+	TotalQuote     float64        `json:"totalQuote"`
+	TotalBase      float64        `json:"totalBase"`
+	ReservedQuote  float64        `json:"reservedQuote"`
+	ReservedBase   float64        `json:"reservedBase"`
+	AvailableQuote float64        `json:"availableQuote"`
+	AvailableBase  float64        `json:"availableBase"`
+	BaseBalances   []AssetBalance `json:"baseBalances,omitempty"`
+	Portfolio      Portfolio      `json:"portfolio"`
+	Limits         RiskLimits     `json:"limits"`
+	PeakNetWorth   float64        `json:"peakNetWorth"`
+	DrawdownPct    float64        `json:"drawdownPct"`
+	TotalBudgetPct float64        `json:"totalBudgetPct"`
 }
 
 // Status returns the manager's current budget, risk and portfolio snapshot.
@@ -616,13 +780,30 @@ func (m *Manager) Status() RiskStatus {
 	if port.TotalNetWorth > m.peakNetWorth {
 		m.peakNetWorth = port.TotalNetWorth
 	}
+	var totalBase, reservedBase, availableBase float64
+	balances := make([]AssetBalance, 0, len(m.totalBases))
+	for k, total := range m.totalBases {
+		res := m.reservedBases[k]
+		label := k
+		if m.legacyBase {
+			label = m.legacyBaseAsset
+			if label == "" {
+				label = "BASE"
+			}
+		}
+		totalBase += total
+		reservedBase += res
+		availableBase += total - res
+		balances = append(balances, AssetBalance{Asset: label, Total: total, Reserved: res, Available: total - res})
+	}
+	sort.Slice(balances, func(i, j int) bool { return balances[i].Asset < balances[j].Asset })
 	st := RiskStatus{
 		Mode: m.mode, Halted: m.halted, Bots: len(recs),
-		TotalQuote: m.totalQuote, TotalBase: m.totalBase,
-		ReservedQuote: m.reservedQuote, ReservedBase: m.reservedBase,
+		TotalQuote: m.totalQuote, TotalBase: totalBase,
+		ReservedQuote: m.reservedQuote, ReservedBase: reservedBase,
 		AvailableQuote: m.totalQuote - m.reservedQuote,
-		AvailableBase:  m.totalBase - m.reservedBase,
-		Portfolio:      port, Limits: m.limits, PeakNetWorth: m.peakNetWorth,
+		AvailableBase:  availableBase, BaseBalances: balances,
+		Portfolio: port, Limits: m.limits, PeakNetWorth: m.peakNetWorth,
 	}
 	m.mu.Unlock()
 	if st.TotalQuote > 0 {

@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 	"sort"
+	"time"
 
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/strategy"
@@ -17,21 +18,29 @@ type SimConfig struct {
 	BudgetQuote float64
 	BudgetBase  float64
 	PriceRange  float64
+	// Protection enables the same grid protection controller used live.
+	// Zero value disables all protection rules.
+	Protection strategy.GridProtection
 }
 
 // SimResult is the outcome of a grid simulation over a candle series.
 type SimResult struct {
-	InitWorth      float64
-	NetWorthEnd    float64
-	Profit         float64
-	Realized       float64
-	Unrealized     float64
-	Fees           float64
-	Fills          int
-	Buys           int
-	Sells          int
-	MaxDrawdownPct float64
-	Equity         []float64
+	InitWorth         float64
+	NetWorthEnd       float64
+	Profit            float64
+	Realized          float64
+	Unrealized        float64
+	Fees              float64
+	Fills             int
+	Buys              int
+	Sells             int
+	MaxDrawdownPct    float64
+	Equity            []float64
+	WinningSells      int
+	LosingSells       int
+	ProtectionShifts  int
+	ProtectionPauses  int
+	ProtectionResumes int
 }
 
 type simBroker struct {
@@ -88,12 +97,24 @@ func RunGrid(candles []exchange.Kline, cfg SimConfig) (SimResult, error) {
 	res.InitWorth = ledger.NetWorth(first)
 
 	grid := strategy.NewGrid(broker)
+	prot := cfg.Protection
 	params := map[string]any{
-		"priceRange":  cfg.PriceRange,
-		"gridSize":    cfg.GridSize,
-		"tradeAmount": cfg.TradeAmount,
+		"priceRange":               cfg.PriceRange,
+		"gridSize":                 cfg.GridSize,
+		"tradeAmount":              cfg.TradeAmount,
+		"maxLoss":                  prot.MaxLoss,
+		"maxLossPct":               prot.MaxLossPct,
+		"maxShifts":                float64(prot.MaxShifts),
+		"pauseDuration":            prot.PauseDuration.Seconds(),
+		"priceChangeThreshold":     prot.PriceChangeThreshold,
+		"shiftThresholdMultiplier": prot.ShiftThresholdMultiplier,
+		"minShiftInterval":         prot.MinShiftInterval.Seconds(),
 	}
-	if err := grid.Init(context.Background(), strategy.Market{Symbol: "SIM", Price: first}, params, ledger); err != nil {
+	baseTime := time.Unix(1700000000, 0).UTC()
+	if len(candles) > 0 && !candles[0].OpenTime.IsZero() {
+		baseTime = candles[0].OpenTime
+	}
+	if err := grid.Init(context.Background(), strategy.Market{Symbol: "SIM", Price: first, Time: baseTime}, params, ledger); err != nil {
 		return res, err
 	}
 
@@ -121,6 +142,7 @@ func RunGrid(candles []exchange.Kline, cfg SimConfig) (SimResult, error) {
 			}
 			delete(broker.orders, o.ID)
 			fee := o.Price * o.Qty * cfg.FeeRate
+			realizedBefore := ledger.Realized()
 			if err := grid.OnFill(ctx, strategy.Fill{
 				OrderID: o.ID, Symbol: "SIM", Side: o.Side, Price: o.Price, Qty: o.Qty, Fee: fee,
 			}); err != nil {
@@ -131,10 +153,32 @@ func RunGrid(candles []exchange.Kline, cfg SimConfig) (SimResult, error) {
 				res.Buys++
 			} else {
 				res.Sells++
+				if delta := ledger.Realized() - realizedBefore; delta > 0 {
+					res.WinningSells++
+				} else if delta < 0 {
+					res.LosingSells++
+				}
 			}
 		}
 
+		candleTime := c.OpenTime
+		if candleTime.IsZero() {
+			candleTime = baseTime.Add(time.Duration(i) * time.Hour)
+		}
+		if err := grid.OnTick(ctx, strategy.Market{Symbol: "SIM", Price: c.Close, Time: candleTime}); err != nil {
+			return res, err
+		}
 		equity = append(equity, ledger.NetWorth(c.Close))
+	}
+	for _, ev := range grid.DrainEvents() {
+		switch ev.Type {
+		case "grid.shifted":
+			res.ProtectionShifts++
+		case "grid.paused":
+			res.ProtectionPauses++
+		case "grid.resumed":
+			res.ProtectionResumes++
+		}
 	}
 
 	res.Equity = equity
@@ -162,4 +206,46 @@ func maxDrawdownPct(equity []float64) float64 {
 		}
 	}
 	return maxDD
+}
+
+// RunGridResult runs the full strategy simulation (including protection) and
+// maps its metrics to the backtest.Result shape used by web/API clients.
+func RunGridResult(candles []exchange.Kline, cfg SimConfig) (Result, error) {
+	sim, err := RunGrid(candles, cfg)
+	if err != nil {
+		return Result{}, err
+	}
+	res := Result{
+		RoundTrips: sim.Sells,
+		Wins:       sim.WinningSells,
+		WinRate: func() float64 {
+			if sim.Sells > 0 {
+				return float64(sim.WinningSells) / float64(sim.Sells) * 100
+			}
+			return 0
+		}(),
+		RealizedPnL:       sim.Realized,
+		FinalEquity:       sim.NetWorthEnd,
+		NetWorthEnd:       sim.NetWorthEnd,
+		Profit:            sim.Profit,
+		Fees:              sim.Fees,
+		MaxDrawdownPct:    sim.MaxDrawdownPct,
+		ProtectionShifts:  sim.ProtectionShifts,
+		ProtectionPauses:  sim.ProtectionPauses,
+		ProtectionResumes: sim.ProtectionResumes,
+	}
+	if sim.Sells > 0 {
+		res.AvgPerTrip = sim.Realized / float64(sim.Sells)
+	}
+	// Absolute max drawdown in quote currency from the equity curve.
+	peak := 0.0
+	for _, v := range sim.Equity {
+		if v > peak {
+			peak = v
+		}
+		if dd := peak - v; dd > res.MaxDrawdown {
+			res.MaxDrawdown = dd
+		}
+	}
+	return res, nil
 }

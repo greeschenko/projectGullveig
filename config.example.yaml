@@ -35,6 +35,7 @@ trading:
   gridSize: 30
   tradeAmount: 0.02
   maxLoss: 300
+  maxLossPct: 10            # shift on drawdown > 10% of bot value (0 = use absolute maxLoss)
   maxShifts: 10
   pauseDuration: "15m"
   priceChangeThreshold: 0.003

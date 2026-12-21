@@ -14,7 +14,7 @@
     <h2>Risk limits</h2>
     {{if .Message}}<div class="ok">{{.Message}}</div>{{end}}
     {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
-    <form method="post" action="/ui/settings" class="grid3">
+    <form method="post" action="/ui/settings" class="grid3" onsubmit="return confirm('Save new risk limits? They apply immediately to new bots and global protections.')">
       <input name="maxBots" value="{{.Limits.MaxBots}}" placeholder="maxBots">
       <input name="maxPerBotBudget" value="{{printf "%v" .Limits.MaxPerBotBudget}}" placeholder="maxPerBotBudget">
       <input name="maxTotalBudgetPct" value="{{printf "%v" .Limits.MaxTotalBudgetPct}}" placeholder="maxTotalBudgetPct">

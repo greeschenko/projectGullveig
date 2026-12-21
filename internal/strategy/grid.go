@@ -37,21 +37,22 @@ type Grid struct {
 	defaultProtection GridProtection
 	now               func() time.Time
 
-	mu              sync.Mutex
-	orders          map[string]*OrderView
-	stopped         bool
-	paused          bool
-	pauseReason     string
-	pausePrice      float64
-	pauseSince      time.Time
-	center          float64
-	halfRange       float64
-	shiftsUsed      int
-	lastShiftAt     time.Time
-	peakProfit      float64
-	currentDrawdown float64
-	lastPrice       float64
-	events          []ProtectionEvent
+	mu               sync.Mutex
+	orders           map[string]*OrderView
+	stopped          bool
+	paused           bool
+	pauseReason      string
+	pausePrice       float64
+	pauseSince       time.Time
+	center           float64
+	halfRange        float64
+	shiftsUsed       int
+	lastShiftAt      time.Time
+	peakProfit       float64
+	currentDrawdown  float64
+	lastPrice        float64
+	effectiveMaxLoss float64
+	events           []ProtectionEvent
 }
 
 type gridLevel struct {
@@ -99,6 +100,10 @@ func (g *Grid) Init(ctx context.Context, m Market, params map[string]any, ledger
 	g.events = nil
 	g.center = m.Price
 	g.halfRange = p.PriceRange / 2
+	g.effectiveMaxLoss = p.MaxLoss
+	if p.MaxLossPct > 0 && ledger != nil {
+		g.effectiveMaxLoss = ledger.InitialWorth() * p.MaxLossPct / 100
+	}
 	return g.placeGridLocked(ctx, m.Price)
 }
 
@@ -142,7 +147,7 @@ func (g *Grid) OnTick(ctx context.Context, m Market) error {
 		return nil
 	}
 
-	if g.params.MaxLoss > 0 && drawdown > g.params.MaxLoss {
+	if g.effectiveMaxLoss > 0 && drawdown > g.effectiveMaxLoss {
 		if g.shiftsExhaustedLocked() {
 			return g.pauseLocked(ctx, price, now, "max_shifts")
 		}
@@ -210,7 +215,7 @@ func (g *Grid) shiftLocked(ctx context.Context, price float64, now time.Time, re
 	}
 	g.recordEventLocked(ProtectionEvent{
 		Type: "grid.shifted", Time: now, Reason: reason, Price: price, Center: g.center,
-		Drawdown: g.currentDrawdown, MaxLoss: g.params.MaxLoss,
+		Drawdown: g.currentDrawdown, MaxLoss: g.effectiveMaxLoss,
 		ShiftsUsed: g.shiftsUsed, MaxShifts: g.params.MaxShifts,
 	})
 	return nil
@@ -226,7 +231,7 @@ func (g *Grid) pauseLocked(ctx context.Context, price float64, now time.Time, re
 	g.pauseSince = now
 	g.recordEventLocked(ProtectionEvent{
 		Type: "grid.paused", Time: now, Reason: reason, Price: price, Center: g.center,
-		PausePrice: price, Drawdown: g.currentDrawdown, MaxLoss: g.params.MaxLoss,
+		PausePrice: price, Drawdown: g.currentDrawdown, MaxLoss: g.effectiveMaxLoss,
 		ShiftsUsed: g.shiftsUsed, MaxShifts: g.params.MaxShifts,
 	})
 	return nil
@@ -252,7 +257,7 @@ func (g *Grid) resumeLocked(ctx context.Context, price float64, now time.Time, p
 	}
 	g.recordEventLocked(ProtectionEvent{
 		Type: "grid.resumed", Time: now, Reason: reason, Price: price, Center: g.center,
-		ShiftsUsed: 0, MaxShifts: g.params.MaxShifts, MaxLoss: g.params.MaxLoss,
+		ShiftsUsed: 0, MaxShifts: g.params.MaxShifts, MaxLoss: g.effectiveMaxLoss,
 	})
 	return nil
 }
@@ -291,6 +296,46 @@ func (g *Grid) drainEventsLocked() []ProtectionEvent {
 	copy(out, g.events)
 	g.events = nil
 	return out
+}
+
+// Recenter cancels all open orders and places a fresh grid at price, clearing
+// any pause and resetting the shift budget. Used by manual recovery actions.
+func (g *Grid) Recenter(ctx context.Context, price float64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return fmt.Errorf("grid is stopped")
+	}
+	if price <= 0 {
+		return fmt.Errorf("price must be positive")
+	}
+	if err := g.cancelOrdersLocked(ctx); err != nil {
+		return err
+	}
+	now := time.Now()
+	if g.now != nil {
+		now = g.now()
+	}
+	profit := g.currentProfitLocked(price)
+	g.center = price
+	g.halfRange = g.params.PriceRange / 2
+	g.paused = false
+	g.pauseReason = ""
+	g.pausePrice = 0
+	g.pauseSince = time.Time{}
+	g.shiftsUsed = 0
+	g.lastShiftAt = now
+	g.peakProfit = profit
+	g.currentDrawdown = 0
+	g.lastPrice = price
+	if err := g.placeGridLocked(ctx, price); err != nil {
+		return err
+	}
+	g.recordEventLocked(ProtectionEvent{
+		Type: "grid.recentered", Time: now, Reason: "manual", Price: price, Center: price,
+		ShiftsUsed: 0, MaxShifts: g.params.MaxShifts, MaxLoss: g.effectiveMaxLoss,
+	})
+	return nil
 }
 
 func (g *Grid) placeGridLocked(ctx context.Context, center float64) error {
@@ -364,19 +409,24 @@ func (g *Grid) State() any {
 		orders = append(orders, *o)
 	}
 	return map[string]any{
-		"orders":      orders,
-		"center":      g.center,
-		"halfRange":   g.halfRange,
-		"paused":      g.paused,
-		"pauseReason": g.pauseReason,
-		"pausePrice":  g.pausePrice,
-		"shiftsUsed":  g.shiftsUsed,
-		"maxShifts":   g.params.MaxShifts,
-		"maxLoss":     g.params.MaxLoss,
-		"drawdown":    g.currentDrawdown,
-		"peakProfit":  g.peakProfit,
-		"price":       g.lastPrice,
-		"stopped":     g.stopped,
+		"orders":                   orders,
+		"center":                   g.center,
+		"halfRange":                g.halfRange,
+		"paused":                   g.paused,
+		"pauseReason":              g.pauseReason,
+		"pausePrice":               g.pausePrice,
+		"shiftsUsed":               g.shiftsUsed,
+		"maxShifts":                g.params.MaxShifts,
+		"maxLoss":                  g.effectiveMaxLoss,
+		"maxLossPct":               g.params.MaxLossPct,
+		"drawdown":                 g.currentDrawdown,
+		"peakProfit":               g.peakProfit,
+		"price":                    g.lastPrice,
+		"stopped":                  g.stopped,
+		"priceChangeThreshold":     g.params.PriceChangeThreshold,
+		"pauseDurationSec":         g.params.PauseDuration.Seconds(),
+		"shiftThresholdMultiplier": g.params.ShiftThresholdMultiplier,
+		"minShiftIntervalSec":      g.params.MinShiftInterval.Seconds(),
 	}
 }
 
@@ -503,6 +553,13 @@ func parseGridParamsWithDefaults(p map[string]any, def GridProtection) (GridPara
 		}
 		out.MaxLoss = v
 	}
+	if raw, exists := p["maxLossPct"]; exists && raw != nil {
+		v, ok := toFloat(raw)
+		if !ok || v < 0 {
+			return GridParams{}, fmt.Errorf("invalid maxLossPct")
+		}
+		out.MaxLossPct = v
+	}
 	if raw, exists := p["maxShifts"]; exists && raw != nil {
 		v, ok := toFloat(raw)
 		if !ok || v < 0 {
@@ -577,6 +634,7 @@ func gridParamsMap(p GridParams) map[string]any {
 		"gridSize":                 float64(p.GridSize),
 		"tradeAmount":              p.TradeAmount,
 		"maxLoss":                  p.MaxLoss,
+		"maxLossPct":               p.MaxLossPct,
 		"maxShifts":                float64(p.MaxShifts),
 		"pauseDuration":            p.PauseDuration.Seconds(),
 		"priceChangeThreshold":     p.PriceChangeThreshold,

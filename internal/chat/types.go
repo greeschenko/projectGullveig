@@ -86,6 +86,12 @@ type Bootstrap struct {
 	Messages []Message `json:"messages"`
 }
 
+// SessionResetter is an optional Backend capability: start a fresh session
+// (used by the "New chat" button) while keeping old sessions in the workspace.
+type SessionResetter interface {
+	ResetSession(ctx context.Context) (*Session, error)
+}
+
 // Backend is implemented by the OpenCode process/API adapter.
 type Backend interface {
 	Status(ctx context.Context) (*Status, error)

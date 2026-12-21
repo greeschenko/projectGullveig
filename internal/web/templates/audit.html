@@ -7,5 +7,6 @@
 <table><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>
 {{range .Records}}<tr><td>{{.TS.Format "2006-01-02 15:04:05"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Detail}}</td></tr>
 {{else}}<tr><td colspan="4" class="muted">No audit records.</td></tr>{{end}}
-</tbody></table></div></main></body></html>
+</tbody></table></div>  <p><a href="/api/export/audit.csv">Export CSV</a></p>
+</main></body></html>
 {{end}}

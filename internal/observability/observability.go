@@ -10,17 +10,29 @@ import (
 	"greeschenko/projectGullveig/internal/utils"
 )
 
-// ReconcileStatus is the latest account reconciliation snapshot.
+// AssetReconcile compares expected/actual balances for one base asset.
+type AssetReconcile struct {
+	Asset    string  `json:"asset"`
+	Expected float64 `json:"expected"`
+	Actual   float64 `json:"actual"`
+	Drift    float64 `json:"drift"`
+	OK       bool    `json:"ok"`
+}
+
+// ReconcileStatus is the latest account reconciliation snapshot. BaseExpected/
+// BaseActual/BaseDrift retain the primary base asset for compatibility; Assets
+// carries per-asset results for multi-pair setups.
 type ReconcileStatus struct {
-	CheckedAt     time.Time `json:"checkedAt"`
-	QuoteExpected float64   `json:"quoteExpected"`
-	QuoteActual   float64   `json:"quoteActual"`
-	BaseExpected  float64   `json:"baseExpected"`
-	BaseActual    float64   `json:"baseActual"`
-	QuoteDrift    float64   `json:"quoteDrift"`
-	BaseDrift     float64   `json:"baseDrift"`
-	OK            bool      `json:"ok"`
-	Error         string    `json:"error,omitempty"`
+	CheckedAt     time.Time        `json:"checkedAt"`
+	QuoteExpected float64          `json:"quoteExpected"`
+	QuoteActual   float64          `json:"quoteActual"`
+	BaseExpected  float64          `json:"baseExpected"`
+	BaseActual    float64          `json:"baseActual"`
+	QuoteDrift    float64          `json:"quoteDrift"`
+	BaseDrift     float64          `json:"baseDrift"`
+	Assets        []AssetReconcile `json:"assets,omitempty"`
+	OK            bool             `json:"ok"`
+	Error         string           `json:"error,omitempty"`
 }
 
 // Alert is an operational notification.
@@ -82,7 +94,17 @@ func (t *Tracker) RecordReconcile(r ReconcileStatus) {
 	r.QuoteDrift = r.QuoteActual - r.QuoteExpected
 	r.BaseDrift = r.BaseActual - r.BaseExpected
 	if r.Error == "" {
-		r.OK = abs(r.QuoteDrift) <= 1 && abs(r.BaseDrift) <= 0.001
+		ok := abs(r.QuoteDrift) <= 1
+		if len(r.Assets) > 0 {
+			for i := range r.Assets {
+				r.Assets[i].Drift = r.Assets[i].Actual - r.Assets[i].Expected
+				r.Assets[i].OK = abs(r.Assets[i].Drift) <= 0.001
+				ok = ok && r.Assets[i].OK
+			}
+		} else {
+			ok = ok && abs(r.BaseDrift) <= 0.001
+		}
+		r.OK = ok
 	}
 	t.mu.Lock()
 	t.reconcile = r

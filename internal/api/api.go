@@ -37,10 +37,11 @@ type EquityFunc func(botID string, limit int) (any, error)
 
 // Reconcile compares expected (virtual) balances with the real account.
 type Reconcile struct {
-	QuoteExpected float64 `json:"quoteExpected"`
-	QuoteActual   float64 `json:"quoteActual"`
-	BaseExpected  float64 `json:"baseExpected"`
-	BaseActual    float64 `json:"baseActual"`
+	QuoteExpected float64                        `json:"quoteExpected"`
+	QuoteActual   float64                        `json:"quoteActual"`
+	BaseExpected  float64                        `json:"baseExpected"`
+	BaseActual    float64                        `json:"baseActual"`
+	Assets        []observability.AssetReconcile `json:"assets,omitempty"`
 }
 
 // ReconcileFunc computes a reconciliation snapshot.
@@ -184,6 +185,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /bots", s.handleStartBot)
 	mux.HandleFunc("GET /bots/{id}", s.handleGetBot)
 	mux.HandleFunc("DELETE /bots/{id}", s.handleStopBot)
+	mux.HandleFunc("POST /bots/{id}/recenter", s.handleRecenterBot)
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
 	mux.HandleFunc("POST /resume", s.handleResume)
 	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
@@ -209,6 +211,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /trades", s.handleTrades)
 	mux.HandleFunc("GET /equity/totals", s.handleEquityTotals)
 	mux.HandleFunc("GET /decisions", s.handleDecisions)
+	mux.HandleFunc("GET /export/trades.csv", s.handleExportTrades)
+	mux.HandleFunc("GET /export/audit.csv", s.handleExportAudit)
+	mux.HandleFunc("GET /export/decisions.csv", s.handleExportDecisions)
+	mux.HandleFunc("GET /export/equity.csv", s.handleExportEquity)
 	mux.HandleFunc("GET /forward", s.handleForwardList)
 	mux.HandleFunc("POST /forward/{name}", s.handleForwardPut)
 	mux.HandleFunc("GET /forward/{name}", s.handleForwardGet)
@@ -217,6 +223,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /chat/bootstrap", s.handleChatBootstrap)
 	mux.HandleFunc("POST /chat/messages", s.handleChatMessages)
 	mux.HandleFunc("POST /chat/stop", s.handleChatStop)
+	mux.HandleFunc("POST /chat/reset", s.handleChatReset)
 	mux.HandleFunc("POST /chat/model", s.handleChatModel)
 	mux.HandleFunc("POST /chat/permissions/{requestID}", s.handleChatPermission)
 }
@@ -231,6 +238,8 @@ func (s *Server) handleBudget(w http.ResponseWriter, _ *http.Request) {
 		"reservedBase":   s.mgr.ReservedBase(),
 		"availableQuote": s.mgr.AvailableQuote(),
 		"availableBase":  s.mgr.AvailableBase(),
+		"reservedBases":  s.mgr.ReservedBases(),
+		"baseBalances":   s.mgr.BaseBalances(),
 		"halted":         s.mgr.Halted(),
 	})
 }
@@ -320,6 +329,18 @@ func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish("bot.stopped", withDecisionID(map[string]any{"id": id}, decisionIDFromRequest(r)))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRecenterBot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := s.mgr.Recenter(ctx, id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.publish("bot.recentered", withDecisionID(map[string]any{"id": id}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, map[string]any{"status": "recentered"})
 }
 
 func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +511,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	if s.tracker != nil {
 		s.tracker.RecordReconcile(observability.ReconcileStatus{
 			CheckedAt: time.Now().UTC(), QuoteExpected: data.QuoteExpected, QuoteActual: data.QuoteActual,
-			BaseExpected: data.BaseExpected, BaseActual: data.BaseActual,
+			BaseExpected: data.BaseExpected, BaseActual: data.BaseActual, Assets: data.Assets,
 		})
 	}
 	writeJSON(w, http.StatusOK, data)
@@ -623,13 +644,20 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 }
 
 type backtestRequest struct {
-	Symbol      string  `json:"symbol"`
-	Interval    string  `json:"interval"`
-	Limit       int     `json:"limit"`
-	PriceRange  float64 `json:"priceRange"`
-	GridSize    int     `json:"gridSize"`
-	TradeAmount float64 `json:"tradeAmount"`
-	Fee         float64 `json:"fee"`
+	Symbol                   string  `json:"symbol"`
+	Interval                 string  `json:"interval"`
+	Limit                    int     `json:"limit"`
+	PriceRange               float64 `json:"priceRange"`
+	GridSize                 int     `json:"gridSize"`
+	TradeAmount              float64 `json:"tradeAmount"`
+	Fee                      float64 `json:"fee"`
+	MaxLoss                  float64 `json:"maxLoss"`
+	MaxLossPct               float64 `json:"maxLossPct"`
+	MaxShifts                int     `json:"maxShifts"`
+	PauseDuration            float64 `json:"pauseDuration"`
+	PriceChangeThreshold     float64 `json:"priceChangeThreshold"`
+	ShiftThresholdMultiplier float64 `json:"shiftThresholdMultiplier"`
+	MinShiftInterval         float64 `json:"minShiftInterval"`
 }
 
 func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
@@ -655,16 +683,26 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	closes := make([]float64, len(ks))
-	for i, k := range ks {
-		closes[i] = k.Close
-	}
-	res := backtest.Run(closes, backtest.Config{
+	res, err := backtest.RunGridResult(ks, backtest.SimConfig{
 		PriceRange:  req.PriceRange,
 		GridSize:    req.GridSize,
 		TradeAmount: req.TradeAmount,
 		FeeRate:     req.Fee,
+		BudgetQuote: 10000, BudgetBase: 1,
+		Protection: strategy.GridProtection{
+			MaxLoss:                  req.MaxLoss,
+			MaxLossPct:               req.MaxLossPct,
+			MaxShifts:                req.MaxShifts,
+			PauseDuration:            time.Duration(req.PauseDuration * float64(time.Second)),
+			PriceChangeThreshold:     req.PriceChangeThreshold,
+			ShiftThresholdMultiplier: req.ShiftThresholdMultiplier,
+			MinShiftInterval:         time.Duration(req.MinShiftInterval * float64(time.Second)),
+		},
 	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

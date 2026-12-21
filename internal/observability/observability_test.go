@@ -147,3 +147,33 @@ func TestTailFile(t *testing.T) {
 		t.Fatal("expected missing file error")
 	}
 }
+
+func TestReconcileMultiAssetChecksAllBases(t *testing.T) {
+	tr := NewTracker()
+	tr.RecordReconcile(ReconcileStatus{
+		QuoteExpected: 100, QuoteActual: 100,
+		BaseExpected: 1, BaseActual: 1,
+		Assets: []AssetReconcile{
+			{Asset: "ETH", Expected: 1, Actual: 1},
+			{Asset: "BTC", Expected: 0.5, Actual: 0.503},
+		},
+	})
+	st := tr.Reconcile()
+	if st.OK {
+		t.Fatal("expected drift on BTC to make reconcile not OK")
+	}
+	if d := st.Assets[1].Drift; d < 0.0029 || d > 0.0031 || st.Assets[1].OK {
+		t.Fatalf("BTC asset reconcile = %+v", st.Assets[1])
+	}
+	tr.RecordReconcile(ReconcileStatus{
+		QuoteExpected: 100, QuoteActual: 100.2,
+		Assets: []AssetReconcile{
+			{Asset: "ETH", Expected: 1, Actual: 1.0002},
+			{Asset: "BTC", Expected: 0.5, Actual: 0.5002},
+		},
+	})
+	st = tr.Reconcile()
+	if !st.OK || !st.Assets[0].OK || !st.Assets[1].OK {
+		t.Fatalf("expected OK reconcile: %+v", st)
+	}
+}

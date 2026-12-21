@@ -213,6 +213,18 @@ func (b *Bot) Describe() string {
 	return "Running " + s.Name() + " strategy."
 }
 
+// Recenter asks the strategy (if it supports protection control) to cancel its
+// orders and restart centered at price.
+func (b *Bot) Recenter(ctx context.Context, price float64) error {
+	b.mu.Lock()
+	s := b.strategy
+	b.mu.Unlock()
+	if pc, ok := s.(strategy.ProtectionController); ok {
+		return pc.Recenter(ctx, price)
+	}
+	return errors.New("strategy does not support recentering")
+}
+
 // DrainEvents returns pending protection events from the strategy (empty when
 // the strategy does not report events).
 func (b *Bot) DrainEvents() []strategy.ProtectionEvent {

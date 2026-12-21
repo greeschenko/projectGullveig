@@ -61,6 +61,9 @@ make run        # build and run
 make check      # build account/volatility checker utility
 make backtest   # build the backtest CLI
 make test       # run all tests
+make race       # go test ./... -count=1 -race
+make smoke      # offline end-to-end smoke (webdemo + auth + API/UI)
+make backup     # timestamped copy of gullveig.db + chat session into backups/
 make vet        # go vet
 make fmt        # list files that need gofmt
 make fresh      # clean state files (orders, pnl)
@@ -74,6 +77,7 @@ See `config.example.yaml` for the full set of options. Key fields:
 mode: "testnet"          # "live" or "testnet"
 logFile: "bot.log"
 logFormat: "text"        # "text" or "json"
+symbols: ["ETHUSDT", "BTCUSDT"]  # available pairs; defaults to trading.pair
 
 state:
   ordersFile: "orders_state.json"
@@ -84,7 +88,8 @@ trading:
   priceRange: 600        # total grid width (quote currency)
   gridSize: 30           # number of steps
   tradeAmount: 0.02      # base-asset quantity per order
-  maxLoss: 300           # max drawdown before pausing (quote currency)
+  maxLoss: 300           # fallback absolute drawdown limit (when maxLossPct=0)
+  maxLossPct: 10         # shift when drawdown > 10% of bot starting value (0 = use maxLoss)
   maxShifts: 10          # max grid re-centers before pausing
   pauseDuration: "15m"
   priceChangeThreshold: 0.003
@@ -126,6 +131,19 @@ token for API/UI/WS), `-dry-run` (simulate orders, no exchange calls),
 `-chat-dir` (default `.gullveig-chat`), `-chat-disabled`, `-opencode-bin`.
 The API is served both at the root and under `/api/`.
 
+**Multi-pair budgets & exposure:** `Manager` tracks per-asset base budgets
+(`ETH`, `BTC`, …) independently: every bot reserves base from its own symbol's
+asset, rejects "insufficient base budget BTC" instead of borrowing ETH,
+absorbs profits/positions back into the same asset on stop, and reconcile
+compares quote plus every configured base asset (`/api/reconcile` returns
+`assets[]`, status shows per-asset expected/actual/drift). The start wizard
+lists configured pairs, updates `Base budget (ETH/BTC/…)` dynamically and
+shows the available coin balance from `/api/budget` (`baseBalances[]`).
+A missing/unsafe setup is visible in the header badges: mode (`TESTNET`,
+`PAPER`, `LIVE`), auth (`TOKEN AUTH`/`NO TOKEN`) and network exposure (`LAN` /
+`LAN OPEN`). The daemon logs a warning when `-token` is empty; use
+`-addr 127.0.0.1:18090` for loopback-only or `-token` for LAN access.
+
 **One-command start:** `./gullveigd` from the directory containing `config.yaml`
 starts the engine, HTTP API/web UI and the embedded OpenCode trading chat. It
 prints the UI/API/MCP addresses (no browser auto-open). Embedded chat uses a
@@ -138,8 +156,13 @@ panel reports why it is unavailable.
 
 Chat API (served under `/api/`): `GET /chat/status`, `GET /chat/bootstrap`,
 `POST /chat/messages` (SSE events `delta/tool/permission/done/error`),
-`POST /chat/stop`, `POST /chat/model`, `POST /chat/permissions/{id}`.
+`POST /chat/stop`, `POST /chat/reset` (new session), `POST /chat/model`,
+`POST /chat/permissions/{id}`.
 The UI has a floating Chat panel on every page; manual bot controls remain.
+Chat also shows a token-free live bot/PnL summary at the top, quick prompt
+chips (`Status now`, `Why paused?`, `Show results`, `Pause risky bots`), a
+`↺` New chat button, per-message copy, conversation export and clearer
+permission cards (`Allow once` / `Allow always` / `Reject`).
 Registered strategies: `grid`, `grid_guarded` (tick-history trend/volatility
 guard), `dca` (spot DCA + take-profit), `momentum` (spot long/flat SMA trend).
 `GET /strategies` / MCP `list_strategies` expose parameter schemas; the start
@@ -196,9 +219,21 @@ Observability surface:
   `maxShifts` pause (cancel orders) and resume on a `priceChangeThreshold`
   move from the pause price or after `pauseDuration`, resetting the shift
   count and recentering. State/Describe expose pause reason/shifts; protection
-  events (`grid.shifted`, `grid.paused`, `grid.resumed`, `guard.paused`,
-  `guard.resumed`) are audited, published on the event bus and shown in the
-  human Recent activity feed;
+  events (`grid.shifted`, `grid.paused`, `grid.resumed`, `grid.recentered`,
+  `guard.paused`, `guard.resumed`) are audited, published on the event bus,
+  raised as alerts/notifications and shown in the human Recent activity feed.
+  `maxLossPct` protects a bot relative to its starting value (default 10%);
+  `maxLoss` is the fallback absolute limit when `maxLossPct=0`. Bot detail has
+  a structured **Protection** card (state, pause reason, shifts, drawdown,
+  next trigger) and a **Recenter now** button (`POST /bots/{id}/recenter` /
+  MCP `recenter_bot`) that cancels orders, clears pause/guard state, resets
+  shifts and places a fresh grid at the current price;
+- Backtest (`RunGrid` / `/ui/backtest` / `POST /backtest`) runs the real grid
+  strategy including protection rules and reports protection shifts/pauses/
+  resumes, net worth, fees and max drawdown %;
+- Chart overlay toggles hide/show open-order levels and trade markers;
+- CSV exports: `GET /export/trades.csv`, `/export/audit.csv`,
+  `/export/decisions.csv`, `/export/equity.csv` (links on the obs pages);
 - `/obs/agent` merges agent decisions, traced MCP tool calls, audit and trades
   into one timeline; `?decision=<id>` filters one decision trace and
   `?format=json` exports it; dashboard/status panel shows recent agent decisions;
@@ -223,7 +258,7 @@ make mcp
 ./gullveig-mcp -daemon http://localhost:18090
 ```
 
-Exposed MCP tools: `start_bot`, `stop_bot`, `list_bots`, `get_bot_status`,
+Exposed MCP tools: `start_bot`, `stop_bot`, `recenter_bot`, `list_bots`, `get_bot_status`,
 `get_budget`, `emergency_stop`, `report_decision`, `list_symbols`,
 `get_market_stats`, `get_market_forecast`, `get_news_sentiment`, `get_klines`,
 `backtest_grid`, `update_bot_params`, `get_portfolio`, `get_status`,

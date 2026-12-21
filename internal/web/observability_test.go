@@ -11,7 +11,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/events"
+	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/forecast"
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/news"
@@ -316,9 +318,10 @@ func TestDashboardMetricsBar(t *testing.T) {
 func TestWizardExposesGridProtectionDefaults(t *testing.T) {
 	mgr := newTestManager()
 	srv := New(mgr, events.NewBus(10))
+	srv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
 	srv.SetGridDefaults(strategy.GridProtection{
-		MaxLoss: 75, MaxShifts: 4, PauseDuration: 5 * time.Minute,
-		PriceChangeThreshold: 0.01, ShiftThresholdMultiplier: 2.5, MinShiftInterval: 30 * time.Second,
+		MaxLoss: 75, MaxLossPct: 8, MaxShifts: 4, PauseDuration: 5 * time.Minute,
+		PriceChangeThreshold: 0.03, ShiftThresholdMultiplier: 2.5, MinShiftInterval: 30 * time.Second,
 	})
 	mux := http.NewServeMux()
 	srv.Register(mux)
@@ -333,9 +336,11 @@ func TestWizardExposesGridProtectionDefaults(t *testing.T) {
 	text := string(body)
 	for _, want := range []string{
 		`id="w-maxLoss"`, `value="75"`,
+		`id="w-maxLossPct"`, `value="8.0"`,
+		`value="BTCUSDT"`, `data-base="BTC"`,
 		`id="w-maxShifts"`, `value="4"`,
 		`id="w-pauseDurationMin"`, `value="5"`,
-		`id="w-priceChangeThresholdPct"`, `value="1.00"`,
+		`id="w-priceChangeThresholdPct"`, `value="3.00"`,
 		`id="w-shiftThresholdMultiplier"`, `value="2.5"`,
 		`id="w-minShiftInterval"`, `value="30"`,
 		"Max loss before protection", "Auto-fit", `id="window-buttons"`, "chat-latest",
@@ -344,4 +349,114 @@ func TestWizardExposesGridProtectionDefaults(t *testing.T) {
 			t.Errorf("overview missing %q", want)
 		}
 	}
+}
+
+func TestModeAuthAndListenBadges(t *testing.T) {
+	mgr := newTestManager()
+	srv := New(mgr, events.NewBus(10))
+	srv.SetMode("live")
+	srv.SetAuthEnabled(false)
+	srv.SetListenAddr(":18090")
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer func() { srv.Hub().Close(); ts.Close() }()
+	get := func() string {
+		resp, err := http.Get(ts.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return string(b)
+	}
+	body := get()
+	for _, want := range []string{"LIVE", "NO TOKEN", "LAN OPEN"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("live open page missing %q", want)
+		}
+	}
+	srv.SetMode("testnet")
+	srv.SetAuthEnabled(true)
+	srv.SetListenAddr("127.0.0.1:18090")
+	body = get()
+	for _, want := range []string{"TESTNET", "TOKEN AUTH"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("testnet auth page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "LAN OPEN") {
+		t.Error("loopback listener should not show LAN OPEN")
+	}
+}
+
+func TestProtectionViewAndPanel(t *testing.T) {
+	view := buildProtectionView(map[string]any{
+		"paused": true, "pauseReason": "max_shifts", "pausePrice": 1500.0,
+		"shiftsUsed": 2, "maxShifts": 2, "drawdown": 120.0, "maxLoss": 100.0,
+		"maxLossPct": 10.0, "center": 1500.0, "price": 1450.0,
+		"priceChangeThreshold": 0.003, "pauseDurationSec": 900.0,
+	}, "Paused by grid protection")
+	if view == nil || !view.Has || !view.Paused || view.ShiftsUsed != 2 || view.MaxShifts != 2 {
+		t.Fatalf("protection view = %+v", view)
+	}
+	if !strings.Contains(view.NextStep, "Recenter now") || !strings.Contains(view.NextStep, "0.30%") {
+		t.Fatalf("next step = %q", view.NextStep)
+	}
+	if guard := buildProtectionView(map[string]any{
+		"paused": true, "guardPaused": true, "pauses": 1, "resumes": 0,
+		"grid": map[string]any{"shiftsUsed": 0, "maxShifts": 10, "maxLoss": 300.0, "center": 100.0, "price": 100.0},
+	}, "Guard paused"); guard == nil || !guard.GuardPaused || !guard.Has {
+		t.Fatalf("guard protection view = %+v", guard)
+	}
+
+	// Full bot detail page with a real grid strategy exposes the panel + button.
+	mgr := manager.New(10000, 10,
+		func(string) strategy.Broker { return gridTestBroker{} },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(name string, b strategy.Broker) (strategy.Strategy, error) {
+			if name == "grid" {
+				return strategy.NewGrid(b), nil
+			}
+			return testStrategy{}, nil
+		},
+	)
+	srv := New(mgr, events.NewBus(10))
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer func() { srv.Hub().Close(); ts.Close() }()
+	if _, err := mgr.Start(context.Background(), manager.StartRequest{
+		Symbol: "ETHUSDT", Strategy: "grid",
+		Params:      map[string]any{"priceRange": 100.0, "gridSize": 4.0, "tradeAmount": 0.01, "maxLossPct": 10.0},
+		BudgetQuote: 1000, BudgetBase: 1, StartPrice: 2000, Interval: time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(ts.URL + "/ui/bots/bot-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	text := string(body)
+	for _, want := range []string{"Protection", "Grid shifts used", "Recenter now", "Grid active"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("bot detail protection panel missing %q", want)
+		}
+	}
+}
+
+type gridTestBroker struct{}
+
+func (gridTestBroker) PlaceLimit(context.Context, exchange.OrderSide, float64, float64) (string, error) {
+	return "o-test", nil
+}
+func (gridTestBroker) Cancel(context.Context, string) error { return nil }
+func (gridTestBroker) Filters() exchange.SymbolFilters {
+	return exchange.SymbolFilters{TickSize: 0.01, StepSize: 0.0001, MinNotional: 1}
 }

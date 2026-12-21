@@ -126,6 +126,18 @@ test('chart window, padded auto-fit Y, zoom/pan and reset work', async ({ page }
   await expect(page.locator('#chart-autofit')).toHaveClass(/active/);
   await expect(page.locator('#chart-autofit')).toContainText('Auto-fit ✓');
   await expect(page.locator('#chat-latest')).toBeHidden();
+
+  // Overlay toggles hide/show trade markers and open-order levels.
+  await page.locator('#chart-show-trades').uncheck();
+  await expect.poll(() => page.evaluate(() => {
+    const s = (window as any).__overview.chartState;
+    return s.lastData.buys.every((v: any) => v === null) && s.lastData.sells.every((v: any) => v === null);
+  })).toBe(true);
+  await page.locator('#chart-show-orders').uncheck();
+  await expect.poll(() => page.evaluate(() => (window as any).__overview.chartState.lastData.orders.length)).toBe(0);
+  await page.locator('#chart-show-trades').check();
+  await page.locator('#chart-show-orders').check();
+  await expect.poll(() => page.evaluate(() => new Set((window as any).__overview.chartState.lastData.buys).size)).toBeGreaterThan(1);
 });
 
 test('token query exchanges to cookie and pages work without token', async ({ page, request }) => {
@@ -135,6 +147,7 @@ test('token query exchanges to cookie and pages work without token', async ({ pa
   await page.goto('http://127.0.0.1:18081/?token=secret');
   await expect(page).toHaveURL('http://127.0.0.1:18081/');
   await expect(page).toHaveTitle(/Gullveig/);
+  await expect(page.locator('.mode-badges')).toContainText('TOKEN AUTH');
   await expect(page.locator('.big-metrics')).toContainText('Total PnL');
   await openPro(page);
   await page.getByRole('link', { name: 'Markets' }).click();

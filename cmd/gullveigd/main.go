@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -95,14 +96,18 @@ func main() {
 		log.Error("Failed to fetch account for budget", "error", err)
 		return
 	}
-	var quoteFree, baseFree float64
+	var quoteFree float64
 	if bal, ok := acc[quoteAsset]; ok {
 		quoteFree = bal.Free
 	}
-	if bal, ok := acc[baseAsset]; ok {
-		baseFree = bal.Free
+	baseAssets := baseAssetsForConfig(cfg)
+	baseFrees := make(map[string]float64, len(baseAssets))
+	for _, asset := range baseAssets {
+		if bal, ok := acc[asset]; ok {
+			baseFrees[asset] = bal.Free
+		}
 	}
-	log.Info("Budget from account", "quoteAsset", quoteAsset, "quoteFree", quoteFree, "baseAsset", baseAsset, "baseFree", baseFree)
+	log.Info("Budget from account", "quoteAsset", quoteAsset, "quoteFree", quoteFree, "baseAssets", baseFrees)
 
 	// Clean slate: cancel any orders left on the exchange (e.g. after a crash)
 	// before restoring bots, so we never double up exposure.
@@ -127,9 +132,12 @@ func main() {
 		return newFn(broker), nil
 	}
 
-	mgr := manager.New(quoteFree, baseFree, brokerFactory, marketFactory, strategyFactory)
+	mgr := manager.NewWithBaseAssets(quoteFree, baseFrees, brokerFactory, marketFactory, strategyFactory)
 	mgr.SetRootContext(ctx)
 	mgr.SetMode(cfg.Mode)
+	mgr.SetAlertSink(func(severity, alertType, message string) {
+		tracker.Raise(observability.Alert{Severity: severity, Type: alertType, Message: message})
+	})
 
 	maxBots, maxPerBot, maxPct, maxPair, maxDD := cfg.RiskSettings()
 	mgr.SetLimits(manager.RiskLimits{
@@ -225,6 +233,12 @@ func main() {
 	webServer := web.New(mgr, bus)
 	webServer.SetSymbols(cfg.TradableSymbols())
 	webServer.SetGridDefaults(gridProtection)
+	webServer.SetMode(cfg.Mode)
+	webServer.SetAuthEnabled(*apiToken != "")
+	webServer.SetListenAddr(*addr)
+	if *apiToken == "" {
+		log.Warn("No -token set: UI/API/MCP have no authentication; use -addr 127.0.0.1:18090 or set -token", "addr", *addr)
+	}
 	webServer.SetReconcileStatus(tracker.Reconcile)
 	webServer.SetAlerts(tracker.Alerts)
 	webServer.SetForward(forwardReg.All)
@@ -257,16 +271,14 @@ func main() {
 		if err != nil {
 			return backtest.Result{}, err
 		}
-		closes := make([]float64, len(ks))
-		for i, k := range ks {
-			closes[i] = k.Close
-		}
-		return backtest.Run(closes, backtest.Config{
+		return backtest.RunGridResult(ks, backtest.SimConfig{
 			PriceRange:  p.PriceRange,
 			GridSize:    p.GridSize,
 			TradeAmount: p.TradeAmount,
 			FeeRate:     p.Fee,
-		}), nil
+			BudgetQuote: 10000, BudgetBase: 1,
+			Protection: p.Protection,
+		})
 	})
 	if st != nil {
 		webServer.SetEquity(func(botID string, limit int) (any, error) {
@@ -317,25 +329,59 @@ func main() {
 			tracker.Raise(observability.Alert{Severity: observability.SeverityWarning, Type: "reconcile_error", Message: err.Error()})
 			return api.Reconcile{}, err
 		}
-		qe, be := mgr.ExpectedBalances()
-		var qa, ba float64
+		qe, expectedBases := mgr.ExpectedAssetBalances()
+		var qa float64
 		if b := acc[quoteAsset]; b != nil {
 			qa = b.Free + b.Locked
 		}
-		if b := acc[baseAsset]; b != nil {
-			ba = b.Free + b.Locked
+		assetSet := map[string]bool{}
+		for a := range expectedBases {
+			assetSet[a] = true
 		}
-		tracker.RecordReconcile(observability.ReconcileStatus{
+		for _, sym := range cfg.TradableSymbols() {
+			a, _ := utils.ParsePair(sym)
+			if a != "" {
+				assetSet[a] = true
+			}
+		}
+		assets := make([]observability.AssetReconcile, 0, len(assetSet))
+		for _, a := range sortedKeys(assetSet) {
+			exp := expectedBases[a]
+			var act float64
+			if b := acc[a]; b != nil {
+				act = b.Free + b.Locked
+			}
+			assets = append(assets, observability.AssetReconcile{Asset: a, Expected: exp, Actual: act, Drift: act - exp})
+		}
+		var be, ba float64
+		for _, a := range assets {
+			if a.Asset == baseAsset {
+				be, ba = a.Expected, a.Actual
+				break
+			}
+		}
+		st := observability.ReconcileStatus{
 			CheckedAt: time.Now().UTC(), QuoteExpected: qe, QuoteActual: qa,
-			BaseExpected: be, BaseActual: ba,
-		})
-		if st := tracker.Reconcile(); !st.OK {
+			BaseExpected: be, BaseActual: ba, Assets: assets,
+		}
+		tracker.RecordReconcile(st)
+		if cur := tracker.Reconcile(); !cur.OK {
+			var parts []string
+			parts = append(parts, fmt.Sprintf("quoteDrift=%+.4f", cur.QuoteDrift))
+			for _, a := range cur.Assets {
+				if !a.OK {
+					parts = append(parts, fmt.Sprintf("%sDrift=%+.6f", a.Asset, a.Drift))
+				}
+			}
+			if len(parts) == 1 {
+				parts = append(parts, fmt.Sprintf("baseDrift=%+.6f", cur.BaseDrift))
+			}
 			tracker.Raise(observability.Alert{
 				Severity: observability.SeverityWarning, Type: "reconcile_drift",
-				Message: fmt.Sprintf("quoteDrift=%+.4f baseDrift=%+.6f", st.QuoteDrift, st.BaseDrift),
+				Message: strings.Join(parts, " "),
 			})
 		}
-		return api.Reconcile{QuoteExpected: qe, QuoteActual: qa, BaseExpected: be, BaseActual: ba}, nil
+		return api.Reconcile{QuoteExpected: qe, QuoteActual: qa, BaseExpected: be, BaseActual: ba, Assets: assets}, nil
 	}
 	apiServer.SetReconcile(reconcileFn)
 
@@ -355,11 +401,20 @@ func main() {
 				}
 				qd := r.QuoteActual - r.QuoteExpected
 				bd := r.BaseActual - r.BaseExpected
-				if math.Abs(qd) > 1 || math.Abs(bd) > 0.001 {
-					log.Warn("Reconciliation drift", "quoteDrift", qd, "baseDrift", bd)
+				drift := math.Abs(qd) > 1 || math.Abs(bd) > 0.001
+				assetDrifts := map[string]any{}
+				for _, a := range r.Assets {
+					d := a.Actual - a.Expected
+					assetDrifts[a.Asset] = d
+					if math.Abs(d) > 0.001 {
+						drift = true
+					}
+				}
+				if drift {
+					log.Warn("Reconciliation drift", "quoteDrift", qd, "baseDrift", bd, "assetDrifts", assetDrifts)
 				}
 				bus.Publish(events.Event{Type: "reconcile", Data: map[string]any{
-					"quoteDrift": qd, "baseDrift": bd,
+					"quoteDrift": qd, "baseDrift": bd, "assetDrifts": assetDrifts,
 				}})
 			}
 		}
@@ -544,6 +599,9 @@ func gridProtectionFromConfig(cfg *config.Config) strategy.GridProtection {
 	if t.MaxLoss > 0 {
 		p.MaxLoss = t.MaxLoss
 	}
+	if t.MaxLossPct > 0 {
+		p.MaxLossPct = t.MaxLossPct
+	}
 	if t.MaxShifts > 0 {
 		p.MaxShifts = t.MaxShifts
 	}
@@ -556,4 +614,27 @@ func gridProtectionFromConfig(cfg *config.Config) strategy.GridProtection {
 	p.PauseDuration = cfg.PauseDurationParsed()
 	p.MinShiftInterval = cfg.MinShiftCooldown()
 	return p
+}
+
+// baseAssetsForConfig returns unique base assets for all configured symbols.
+func baseAssetsForConfig(cfg *config.Config) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, sym := range cfg.TradableSymbols() {
+		a, _ := utils.ParsePair(sym)
+		if a != "" && !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func sortedKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

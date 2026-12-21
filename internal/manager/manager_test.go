@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -624,6 +625,10 @@ func TestProtectionEventsAuditedAndPublished(t *testing.T) {
 		gotType = eventType
 		gotData = data
 	})
+	var alertSev, alertType, alertMsg string
+	m.SetAlertSink(func(severity, typ, message string) {
+		alertSev, alertType, alertMsg = severity, typ, message
+	})
 	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -642,9 +647,154 @@ func TestProtectionEventsAuditedAndPublished(t *testing.T) {
 	if gotData["bot"] != id || gotData["symbol"] != "ETHUSDT" || gotData["reason"] != "max_shifts" {
 		t.Fatalf("published data = %+v", gotData)
 	}
+	if alertSev != "critical" || alertType != "grid.paused" || !strings.Contains(alertMsg, id) {
+		t.Fatalf("alert = %q %q %q", alertSev, alertType, alertMsg)
+	}
 	// Events are drained: the next sync does not duplicate them.
 	m.SyncOnce(context.Background())
 	if fp.audits != startAudits+1 {
 		t.Fatalf("event duplicated on next sync: audits=%d", fp.audits)
+	}
+}
+
+func newMultiMgr(bases map[string]float64) *Manager {
+	return NewWithBaseAssets(1000, bases,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(_ string, _ strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+}
+
+func TestMultiAssetBaseBudgetsAreIndependent(t *testing.T) {
+	m := newMultiMgr(map[string]float64{"ETH": 1.0, "BTC": 0.5})
+	ethID, err := m.Start(context.Background(), StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, BudgetBase: 0.6, Interval: time.Hour, StartPrice: 2000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	btcID, err := m.Start(context.Background(), StartRequest{
+		Symbol: "BTCUSDT", Strategy: "test", BudgetQuote: 200, BudgetBase: 0.4, Interval: time.Hour, StartPrice: 40000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.AvailableBaseAsset("ETH"); !approxFloat(got, 0.4) {
+		t.Fatalf("available ETH = %v, want 0.4", got)
+	}
+	if got := m.AvailableBaseAsset("BTC"); !approxFloat(got, 0.1) {
+		t.Fatalf("available BTC = %v, want 0.1", got)
+	}
+	// Insufficient BTC must not be satisfied from ETH.
+	if _, err := m.Start(context.Background(), StartRequest{
+		Symbol: "BTCUSDT", Strategy: "test", BudgetQuote: 10, BudgetBase: 0.2, Interval: time.Hour, StartPrice: 40000,
+	}); err == nil || !strings.Contains(err.Error(), "BTC") {
+		t.Fatalf("expected BTC insufficient error, got %v", err)
+	}
+	if _, err := m.Start(context.Background(), StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 10, BudgetBase: 0.5, Interval: time.Hour, StartPrice: 2000,
+	}); err == nil {
+		t.Fatal("expected ETH insufficient error")
+	}
+	recs := m.List()
+	if len(recs) != 2 {
+		t.Fatalf("bots = %d, want 2", len(recs))
+	}
+	for _, r := range recs {
+		if r.Symbol == "ETHUSDT" && r.BaseAsset != "ETH" {
+			t.Fatalf("ETH record BaseAsset = %q", r.BaseAsset)
+		}
+		if r.Symbol == "BTCUSDT" && r.BaseAsset != "BTC" {
+			t.Fatalf("BTC record BaseAsset = %q", r.BaseAsset)
+		}
+	}
+	q, bases := m.ExpectedAssetBalances()
+	if !approxFloat(q, 1000) {
+		t.Fatalf("expected total quote = 1000 (free 700 + bot budgets 300), got %v", q)
+	}
+	if !approxFloat(bases["ETH"], 1.0) || !approxFloat(bases["BTC"], 0.5) {
+		t.Fatalf("expected base balances ETH=1 BTC=0.5, got %+v", bases)
+	}
+	reserved := m.ReservedBases()
+	if !approxFloat(reserved["ETH"], 0.6) || !approxFloat(reserved["BTC"], 0.4) {
+		t.Fatalf("reserved bases = %+v", reserved)
+	}
+	balances := m.BaseBalances()
+	if len(balances) != 2 || balances[0].Asset != "BTC" || balances[1].Asset != "ETH" {
+		t.Fatalf("base balances = %+v", balances)
+	}
+	// Stopping the BTC bot absorbs its 0.4 BTC back without touching ETH.
+	if err := m.Stop(context.Background(), btcID); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.AvailableBaseAsset("BTC"); !approxFloat(got, 0.5) {
+		t.Fatalf("available BTC after stop = %v, want 0.5", got)
+	}
+	if got := m.AvailableBaseAsset("ETH"); !approxFloat(got, 0.4) {
+		t.Fatalf("available ETH changed = %v, want 0.4", got)
+	}
+	if err := m.Stop(context.Background(), ethID); err != nil {
+		t.Fatal(err)
+	}
+	_, bases = m.ExpectedAssetBalances()
+	if !approxFloat(bases["ETH"], 1.0) || !approxFloat(bases["BTC"], 0.5) {
+		t.Fatalf("bases after stop all = %+v", bases)
+	}
+}
+
+func approxFloat(a, b float64) bool {
+	return math.Abs(a-b) < 1e-9
+}
+
+type recenterStrategy struct {
+	testStrategy
+	price  float64
+	events []strategy.ProtectionEvent
+}
+
+func (r *recenterStrategy) Recenter(_ context.Context, price float64) error {
+	r.price = price
+	r.events = append(r.events, strategy.ProtectionEvent{
+		Type: "grid.recentered", Reason: "manual", Price: price, Center: price,
+		Time: time.Now(),
+	})
+	return nil
+}
+
+func (r *recenterStrategy) DrainEvents() []strategy.ProtectionEvent {
+	out := r.events
+	r.events = nil
+	return out
+}
+
+func TestManagerRecenterAuditsAndPublishes(t *testing.T) {
+	strat := &recenterStrategy{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	var published string
+	m.SetEventSink(func(eventType string, data map[string]any) { published = eventType })
+	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Recenter(context.Background(), id); err != nil {
+		t.Fatalf("Recenter failed: %v", err)
+	}
+	if strat.price != 2000 {
+		t.Fatalf("recenter price = %v, want current market price 2000", strat.price)
+	}
+	if fp.lastAction != "grid.recentered" || !strings.Contains(fp.lastDetail, id) {
+		t.Fatalf("audit action=%q detail=%q", fp.lastAction, fp.lastDetail)
+	}
+	if published != "grid.recentered" {
+		t.Fatalf("published = %q", published)
+	}
+	if err := m.Recenter(context.Background(), "missing"); err == nil {
+		t.Fatal("expected error for unknown bot")
 	}
 }

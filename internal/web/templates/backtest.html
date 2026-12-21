@@ -21,6 +21,13 @@
       <input name="gridSize" value="{{.Form.GridSize}}" placeholder="gridSize">
       <input name="tradeAmount" value="{{.Form.TradeAmount}}" placeholder="tradeAmount">
       <input name="fee" value="{{.Form.Fee}}" placeholder="fee">
+      <input name="maxLossPct" value="{{.Form.MaxLossPct}}" placeholder="max loss % of bot value (0 = off)">
+      <input name="maxLoss" value="{{.Form.MaxLoss}}" placeholder="max loss fallback USDT">
+      <input name="maxShifts" value="{{.Form.MaxShifts}}" placeholder="max grid shifts (0 = unlimited)">
+      <input name="pauseDurationMin" value="{{.Form.PauseDurationMin}}" placeholder="pause minutes">
+      <input name="priceChangeThresholdPct" value="{{.Form.PriceChangeThresholdPct}}" placeholder="resume price move %">
+      <input name="shiftThresholdMultiplier" value="{{.Form.ShiftThresholdMultiplier}}" placeholder="recenter × range">
+      <input name="minShiftInterval" value="{{.Form.MinShiftInterval}}" placeholder="min seconds between shifts">
       <button type="submit">Run</button>
     </form>
   </div>
@@ -35,6 +42,10 @@
       <tr><th>Avg / trip</th><td>{{printf "%.4f" .Result.AvgPerTrip}}</td></tr>
       <tr><th>Max drawdown</th><td>{{printf "%.4f" .Result.MaxDrawdown}}</td></tr>
       <tr><th>Final equity</th><td>{{printf "%.4f" .Result.FinalEquity}}</td></tr>
+      {{if .Result.NetWorthEnd}}<tr><th>Net worth end</th><td>{{printf "%.4f" .Result.NetWorthEnd}}</td></tr>{{end}}
+      {{if .Result.Fees}}<tr><th>Fees</th><td>{{printf "%.4f" .Result.Fees}}</td></tr>{{end}}
+      {{if .Result.MaxDrawdownPct}}<tr><th>Max drawdown %</th><td>{{printf "%.2f%%" .Result.MaxDrawdownPct}}</td></tr>{{end}}
+      <tr><th>Protection shifts / pauses / resumes</th><td>{{.Result.ProtectionShifts}} / {{.Result.ProtectionPauses}} / {{.Result.ProtectionResumes}}</td></tr>
     </table>
   </div>
   {{end}}

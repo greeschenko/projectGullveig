@@ -12,6 +12,7 @@
 {{range .Points}}<tr><td>{{.Bucket}}</td><td>{{printf "%.4f" .NetWorth}}</td><td>{{printf "%.4f" .Realized}}</td><td>{{printf "%.4f" .Unrealized}}</td></tr>
 {{else}}<tr><td colspan="4" class="muted">No equity history.</td></tr>{{end}}
 </tbody></table></div>
+  <p><a href="/api/export/equity.csv">Export CSV</a></p>
 </main>
 <script>
 (function(){

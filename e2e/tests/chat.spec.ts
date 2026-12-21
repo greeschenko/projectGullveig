@@ -32,6 +32,8 @@ test('embedded chat streams reply with tool cards and keeps history', async ({ p
   await expect(page.locator('#chat-messages .code-copy').first()).toBeVisible();
   await expect(page.locator('#chat-form .chat-composer')).toBeVisible();
   await expect(page.locator('#chat-latest')).toBeHidden();
+  await expect(page.locator('#chat-export')).toBeVisible();
+  await expect(page.locator('.chat-copy-msg').first()).toBeVisible();
 
   // Reload: panel state + history restored from bootstrap with same inline order.
   await page.reload();
@@ -84,6 +86,23 @@ test('chat opens on the newest message and shows Latest button when scrolled up'
   await expect(page.locator('#chat-latest')).toBeHidden();
 });
 
+test('chat quick prompts, status context and new chat reset work', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#chat-toggle').click();
+  await expect(page.locator('#chat-status')).toHaveText('ready', { timeout: 10000 });
+  await expect(page.locator('#chat-context')).toContainText('Total PnL');
+  await expect(page.locator('#chat-quick button')).toHaveCount(4);
+  await page.locator('#chat-quick button', { hasText: 'Status now' }).click();
+  await expect(page.locator('#chat-messages .chat-msg.assistant').last()).toContainText('What is happening now?', { timeout: 10000 });
+  await expect(page.locator('#chat-send')).toBeEnabled({ timeout: 10000 });
+
+  page.once('dialog', (d) => d.accept());
+  await page.locator('#chat-reset').click();
+  await expect(page.locator('#chat-status')).toHaveText('ready', { timeout: 10000 });
+  await expect(page.locator('#chat-messages')).not.toContainText('What is happening now?');
+  await expect(page.locator('#chat-messages')).toContainText('Ready to help');
+});
+
 test('start wizard exposes strategy presets', async ({ page }) => {
   await page.goto('/');
   await page.locator('.js-start-bot').first().click();
@@ -92,6 +111,11 @@ test('start wizard exposes strategy presets', async ({ page }) => {
   await page.locator('#start-wizard details.expert summary').click();
   await expect(page.locator('label.w-protect').first()).toBeVisible();
   await expect(page.locator('#w-maxLoss')).toHaveValue('300');
+  await expect(page.locator('#w-maxLossPct')).toHaveValue('10.0');
+  await expect(page.locator('#wizard-symbol option')).toHaveCount(2);
+  await page.locator('#wizard-symbol').selectOption('BTCUSDT');
+  await expect(page.locator('#wizard-base-label')).toHaveText('BTC');
+  await expect(page.locator('#wizard-base-hint')).toContainText('Available BTC: 5.000000');
   await expect(page.locator('#w-maxShifts')).toHaveValue('10');
   await expect(page.locator('#w-priceChangeThresholdPct')).toHaveValue('0.30');
   await page.locator('#preset-grid .preset[data-preset="dca"]').click();
@@ -102,6 +126,7 @@ test('start wizard exposes strategy presets', async ({ page }) => {
   await page.locator('#preset-grid .preset[data-preset="grid_guarded"]').click();
   await expect(page.locator('label.w-guard').first()).toBeVisible();
   await expect(page.locator('label.w-protect').first()).toBeVisible();
+  await expect(page.locator('#wizard-symbol')).toContainText('ETHUSDT');
   await page.locator('#preset-grid .preset[data-preset="momentum"]').click();
   await expect(page.locator('label.w-mom').first()).toBeVisible();
   await page.locator('.js-close-wizard').first().click();

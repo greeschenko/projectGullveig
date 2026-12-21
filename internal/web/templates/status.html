@@ -19,6 +19,7 @@
       <h2>Risk usage</h2>
       <div>Budget: {{printf "%.2f" .Risk.ReservedQuote}} / {{printf "%.2f" .Risk.TotalQuote}} ({{printf "%.1f" .Risk.TotalBudgetPct}}%)</div>
       <div>Available quote: {{printf "%.2f" .Risk.AvailableQuote}}</div>
+      {{range .Risk.BaseBalances}}<div>{{.Asset}}: total {{printf "%.6f" .Total}} · reserved {{printf "%.6f" .Reserved}} · available {{printf "%.6f" .Available}}</div>{{end}}
       <div>Drawdown: {{printf "%.2f" .Risk.DrawdownPct}}%{{if gt .Risk.Limits.GlobalMaxDrawdownPct 0.0}} / limit {{printf "%.2f" .Risk.Limits.GlobalMaxDrawdownPct}}%{{end}}</div>
     </div>
     <div class="card mini">
@@ -29,6 +30,7 @@
         {{else}}<div class="badge crit">DRIFT WARN</div>{{end}}
         <div>quoteDrift: <b>{{printf "%+.4f" .Reconcile.QuoteDrift}}</b></div>
         <div>baseDrift: <b>{{printf "%+.6f" .Reconcile.BaseDrift}}</b></div>
+        {{range .Reconcile.Assets}}<div>{{.Asset}}: expected {{printf "%.6f" .Expected}} · actual {{printf "%.6f" .Actual}} · drift <b class="{{if .OK}}pos{{else}}neg{{end}}">{{printf "%+.6f" .Drift}}</b></div>{{end}}
         <div class="muted">checked {{.Reconcile.CheckedAt.Format "15:04:05"}} UTC</div>
       {{else}}<div class="muted">No reconcile data yet.</div>{{end}}
     </div>

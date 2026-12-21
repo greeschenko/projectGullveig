@@ -491,6 +491,29 @@ func (m *Manager) EnsureSession(ctx context.Context) (*chat.Session, error) {
 	return created.Data.toChat(), nil
 }
 
+// ResetSession creates a fresh OpenCode session in the workspace and makes it
+// the active chat session (old sessions remain available in OpenCode history).
+func (m *Manager) ResetSession(ctx context.Context) (*chat.Session, error) {
+	if err := m.ensureStarted(ctx); err != nil {
+		return nil, err
+	}
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	var created struct {
+		Data ocSession `json:"data"`
+	}
+	if err := m.doJSON(ctx, http.MethodPost, "/api/session", nil, map[string]any{
+		"title":    "Gullveig trading chat",
+		"agent":    agentID,
+		"location": map[string]string{"directory": m.workspace},
+	}, &created); err != nil {
+		return nil, err
+	}
+	m.sessionID = created.Data.ID
+	_ = m.saveSessionFile(created.Data.ID)
+	return created.Data.toChat(), nil
+}
+
 func (m *Manager) ensureAgent(ctx context.Context, sess *ocSession) error {
 	if sess.Agent == agentID {
 		return nil

@@ -44,6 +44,8 @@
         <button type="button" data-window="200">200 bars</button>
         <button type="button" data-window="all">All</button>
       </div>
+      <label class="chart-toggle"><input type="checkbox" id="chart-show-orders" checked> Orders</label>
+      <label class="chart-toggle"><input type="checkbox" id="chart-show-trades" checked> Trades</label>
       <button type="button" id="chart-autofit" class="autofit-btn active" title="Reset zoom and auto-fit prices to the visible candles">Auto-fit ✓</button>
       <span id="chart-scale-hint" class="chart-scale-hint">Auto-fit · Y fits visible prices</span>
     </div>
@@ -98,17 +100,19 @@
     </div>
     <input type="hidden" id="wizard-strategy" value="grid">
     <div class="wizard-grid">
-      <label>Pair<input id="wizard-symbol" value="ETHUSDT" autocomplete="off"></label>
+      <label>Pair<select id="wizard-symbol">{{range .Pairs}}<option value="{{.Symbol}}" data-base="{{.Base}}">{{.Symbol}}</option>{{end}}</select></label>
       <label>Budget (USDT)<input id="wizard-budget-quote" type="number" value="300" min="1" step="1"></label>
-      <label>Base budget (coin)<input id="wizard-budget-base" type="number" value="0.10" min="0" step="0.001"></label>
+      <label>Base budget (<span id="wizard-base-label">coin</span>)<input id="wizard-budget-base" type="number" value="0.10" min="0" step="0.001"></label>
     </div>
+    <div id="wizard-base-hint" class="muted small-note wizard-base-hint">Checking available coin balance…</div>
     <details class="expert">
       <summary>Advanced settings</summary>
       <div class="wizard-grid advanced">
         <label class="w-grid">Price range<input id="w-priceRange" type="number" value="60" step="1"></label>
         <label class="w-grid">Grid steps<input id="w-gridSize" type="number" value="12" step="1"></label>
         <label class="w-grid">Amount per order<input id="w-tradeAmount" type="number" value="0.01" step="0.001"></label>
-        <label class="w-protect">Max loss before protection (USDT)<input id="w-maxLoss" type="number" value="{{printf "%.0f" .GridDefaults.MaxLoss}}" step="1" title="Shift the grid when loss from peak profit exceeds this amount; 0 disables"></label>
+        <label class="w-protect">Max loss before protection (% of bot value)<input id="w-maxLossPct" type="number" value="{{printf "%.1f" .GridDefaults.MaxLossPct}}" step="0.5" title="Shift the grid when loss from peak profit exceeds this percent of the bot's starting value; 0 disables (then the USDT limit below applies)"></label>
+        <label class="w-protect">Max loss fallback (USDT)<input id="w-maxLoss" type="number" value="{{printf "%.0f" .GridDefaults.MaxLoss}}" step="1" title="Absolute loss limit used when max loss % is 0"></label>
         <label class="w-protect">Max grid shifts<input id="w-maxShifts" type="number" value="{{.GridDefaults.MaxShifts}}" step="1" title="Pause protection after this many shifts; 0 means unlimited"></label>
         <label class="w-protect">Pause duration (minutes)<input id="w-pauseDurationMin" type="number" value="{{printf "%.0f" .GridDefaults.PauseDurationMin}}" step="1" title="After a pause, restart after this time even without a price move"></label>
         <label class="w-protect">Resume after price move (%)<input id="w-priceChangeThresholdPct" type="number" value="{{printf "%.2f" .GridDefaults.PriceChangeThresholdPct}}" step="0.05" title="Restart a paused grid after price moves this percent from the pause price"></label>

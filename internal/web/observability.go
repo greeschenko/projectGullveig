@@ -537,6 +537,97 @@ func extractOpenOrders(state any) []openOrderRow {
 	return out
 }
 
+type protectionView struct {
+	Has                     bool
+	Paused                  bool
+	GuardPaused             bool
+	PauseReason             string
+	PausePrice              float64
+	ShiftsUsed              int
+	MaxShifts               int
+	Drawdown                float64
+	MaxLoss                 float64
+	MaxLossPct              float64
+	Center                  float64
+	Price                   float64
+	Pauses                  int
+	Resumes                 int
+	PriceChangeThresholdPct float64
+	PauseDurationSec        float64
+	NextStep                string
+	Summary                 string
+}
+
+func numField(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
+func buildProtectionView(state any, describe string) *protectionView {
+	root, ok := state.(map[string]any)
+	if !ok || root == nil {
+		return nil
+	}
+	pv := &protectionView{Summary: describe}
+	gridMap := root
+	if _, hasGuard := root["guardPaused"]; hasGuard {
+		pv.GuardPaused, _ = root["guardPaused"].(bool)
+		pv.Pauses = int(numField(root["pauses"]))
+		pv.Resumes = int(numField(root["resumes"]))
+		if inner, ok := root["grid"].(map[string]any); ok {
+			gridMap = inner
+		}
+	}
+	_, hasGridProtection := gridMap["shiftsUsed"]
+	if !hasGridProtection && !pv.GuardPaused {
+		return nil
+	}
+	pv.Has = true
+	pv.Paused, _ = root["paused"].(bool)
+	pv.PauseReason, _ = gridMap["pauseReason"].(string)
+	pv.PausePrice = numField(gridMap["pausePrice"])
+	pv.ShiftsUsed = int(numField(gridMap["shiftsUsed"]))
+	pv.MaxShifts = int(numField(gridMap["maxShifts"]))
+	pv.Drawdown = numField(gridMap["drawdown"])
+	pv.MaxLoss = numField(gridMap["maxLoss"])
+	pv.MaxLossPct = numField(gridMap["maxLossPct"])
+	pv.Center = numField(gridMap["center"])
+	pv.Price = numField(gridMap["price"])
+	pv.PriceChangeThresholdPct = numField(gridMap["priceChangeThreshold"]) * 100
+	pv.PauseDurationSec = numField(gridMap["pauseDurationSec"])
+	if pv.GuardPaused {
+		pv.NextStep = "Waiting for the market to calm down (trend/volatility guard). Recenter now clears the pause manually."
+	} else if pv.Paused {
+		var waits []string
+		if pv.PriceChangeThresholdPct > 0 && pv.PausePrice > 0 {
+			waits = append(waits, fmt.Sprintf("price moves %.2f%% from $%.2f", pv.PriceChangeThresholdPct, pv.PausePrice))
+		}
+		if pv.PauseDurationSec > 0 {
+			waits = append(waits, fmt.Sprintf("%s passes", (time.Duration(pv.PauseDurationSec)*time.Second).String()))
+		}
+		if len(waits) > 0 {
+			pv.NextStep = "Resume when " + strings.Join(waits, " or ") + ", or click Recenter now."
+		} else {
+			pv.NextStep = "Click Recenter now to restart the grid."
+		}
+	} else if pv.MaxShifts > 0 {
+		pv.NextStep = fmt.Sprintf("Shifts used: %d/%d. Grid shifts on protection loss or when price leaves the range too far.", pv.ShiftsUsed, pv.MaxShifts)
+	} else {
+		pv.NextStep = "Grid protection is active (unlimited shifts)."
+	}
+	return pv
+}
+
 type botDetailData struct {
 	ID           string
 	Symbol       string
@@ -560,6 +651,7 @@ type botDetailData struct {
 	Trades       []tradeLogRow
 	Stats        tradeStats
 	OpenOrders   []openOrderRow
+	Protection   *protectionView
 	StateJSON    string
 	Audit        []store.AuditRecord
 }
@@ -599,13 +691,15 @@ func (s *Server) buildBotDetail(id string) (botDetailData, bool) {
 		if b, err := json.MarshalIndent(state, "", "  "); err == nil {
 			stateJSON = string(b)
 		}
+		desc := rec.Bot.Describe()
 		data = botDetailData{
 			ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
 			Running: st.Running, BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
 			MarketPrice: price, NetWorth: snap.NetWorth, InitialWorth: init, PnL: pnl, ReturnPct: ret,
 			Realized: snap.Realized, Unrealized: snap.Unrealized, Fees: snap.Fees,
 			Ticks: st.Ticks, LastError: st.LastError, CreatedAt: rec.CreatedAt,
-			OpenOrders: extractOpenOrders(state), StateJSON: stateJSON,
+			OpenOrders: extractOpenOrders(state), Protection: buildProtectionView(state, desc),
+			StateJSON: stateJSON,
 		}
 		botID = rec.ID
 	} else if s.botArchive != nil {

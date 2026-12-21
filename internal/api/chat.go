@@ -116,6 +116,19 @@ func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleChatReset(w http.ResponseWriter, r *http.Request) {
+	if s.chatSvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "chat is not configured")
+		return
+	}
+	sess, err := s.chatSvc.Reset(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": sess})
+}
+
 func (s *Server) handleChatModel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID         string `json:"id"`

@@ -48,6 +48,34 @@
   }
   refresh();
   setInterval(refresh, 5000);
+
+  document.addEventListener('click', async (e) => {
+    const btn = e.target instanceof Element ? e.target.closest('.js-recenter-btn') : null;
+    if (!btn) return;
+    if (!window.confirm('Cancel all open orders and recenter this bot at the current price? Protection pause and shift count will be reset.')) return;
+    btn.disabled = true;
+    const msg = document.getElementById('recenter-msg');
+    if (msg) msg.textContent = 'Recentering…';
+    try {
+      const res = await fetch('/api/bots/' + encodeURIComponent(btn.dataset.bot) + '/recenter', {
+        method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: '{}',
+      });
+      if (res.ok) {
+        if (msg) msg.textContent = 'Recentered.';
+        setTimeout(() => {
+          if (window.htmx) window.htmx.ajax('GET', '/ui/bots/' + encodeURIComponent(botID) + '/live', {target: '#bot-live', swap: 'outerHTML'});
+        }, 1200);
+      } else {
+        let text = 'Recenter failed';
+        try { const d = await res.json(); if (d.error) text = d.error; } catch (_) {}
+        if (msg) msg.textContent = text;
+      }
+    } catch (err) {
+      if (msg) msg.textContent = String(err);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 })();
 </script>
 </body>
@@ -81,6 +109,26 @@
     <div class="muted">Params: {{.ParamsJSON}}</div>
   </div>
 </div>
+
+{{if .Protection}}
+<div class="card"><h2>Protection</h2>
+  <div class="inline">
+    {{if .Protection.Paused}}<span class="badge crit">Paused</span>{{else}}<span class="badge ok">Active</span>{{end}}
+    {{if .Protection.GuardPaused}}<span class="badge warn">Market guard paused</span>{{end}}
+    {{if not .Archived}}<button type="button" class="js-recenter-btn" data-bot="{{.ID}}">Recenter now</button>{{end}}
+    <span id="recenter-msg" class="muted"></span>
+  </div>
+  <p>{{.Protection.Summary}}</p>
+  <p class="muted">{{.Protection.NextStep}}</p>
+  <table>
+    {{if .Protection.GuardPaused}}<tr><th>Guard pauses / resumes</th><td>{{.Protection.Pauses}} / {{.Protection.Resumes}}</td></tr>{{end}}
+    <tr><th>Grid shifts used</th><td>{{.Protection.ShiftsUsed}}{{if gt .Protection.MaxShifts 0}} / {{.Protection.MaxShifts}}{{else}} (unlimited){{end}}</td></tr>
+    <tr><th>Drawdown / loss limit</th><td>{{printf "%.4f" .Protection.Drawdown}} / {{printf "%.4f" .Protection.MaxLoss}}{{if gt .Protection.MaxLossPct 0.0}} (from {{printf "%.1f" .Protection.MaxLossPct}}% of bot value){{end}}</td></tr>
+    <tr><th>Grid center / last price</th><td>{{printf "%.4f" .Protection.Center}} / {{printf "%.4f" .Protection.Price}}</td></tr>
+    {{if .Protection.Paused}}<tr><th>Pause reason</th><td>{{if .Protection.PauseReason}}{{.Protection.PauseReason}}{{else}}paused{{end}} at ${{printf "%.4f" .Protection.PausePrice}}</td></tr>{{end}}
+  </table>
+</div>
+{{end}}
 
 <div class="card"><h2>Open orders / strategy state</h2>
 {{if .OpenOrders}}
