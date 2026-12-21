@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"greeschenko/projectGullveig/internal/exchange"
 	"greeschenko/projectGullveig/internal/wallet"
@@ -117,9 +119,18 @@ func TestGridInitInsufficientBase(t *testing.T) {
 	}
 }
 
+func gridOrders(g *Grid) []OrderView {
+	st, _ := g.State().(map[string]any)
+	if st == nil {
+		return nil
+	}
+	orders, _ := st["orders"].([]OrderView)
+	return orders
+}
+
 func findOrder(t *testing.T, g *Grid, side exchange.OrderSide, price float64) OrderView {
 	t.Helper()
-	for _, o := range g.State().([]OrderView) {
+	for _, o := range gridOrders(g) {
 		if o.Side == side && approx(o.Price, price) {
 			return o
 		}
@@ -269,7 +280,7 @@ func TestGridCancelAll(t *testing.T) {
 	if !approx(l.QuoteLocked(), 0) || !approx(l.BaseLocked(), 0) {
 		t.Errorf("funds not released: quote=%v base=%v", l.QuoteLocked(), l.BaseLocked())
 	}
-	if got := len(g.State().([]OrderView)); got != 0 {
+	if got := len(gridOrders(g)); got != 0 {
 		t.Errorf("grid still tracks %d orders", got)
 	}
 }
@@ -334,4 +345,282 @@ func TestGridOnFillPlacesAdjacentExitWhenFree(t *testing.T) {
 
 	// a SELL exit must now rest at 1900+step = 1950
 	findOrder(t, g, exchange.OrderSideSell, 1950)
+}
+
+func gridParamsProtected(rangeV float64, size int, amount float64, extra map[string]any) map[string]any {
+	p := gridParams(rangeV, size, amount)
+	for k, v := range extra {
+		p[k] = v
+	}
+	return p
+}
+
+func TestGridOnTickRecentersOnPriceMove(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	params := gridParamsProtected(200, 4, 0.01, map[string]any{
+		"maxLoss": 0.0, "shiftThresholdMultiplier": 3.0,
+	})
+	if err := g.Init(context.Background(), Market{Price: 2000, Time: start}, params, l); err != nil {
+		t.Fatal(err)
+	}
+	totalQuoteBefore := l.QuoteFree() + l.QuoteLocked()
+	totalBaseBefore := l.BaseFree() + l.BaseLocked()
+	oldOrders := len(br.orders)
+
+	// |2700 - 2000| = 700 > 3*200 -> recenter.
+	if err := g.OnTick(context.Background(), Market{Price: 2700, Time: start.Add(time.Minute)}); err != nil {
+		t.Fatalf("OnTick failed: %v", err)
+	}
+	st := g.State().(map[string]any)
+	if !approx(st["center"].(float64), 2700) {
+		t.Fatalf("center = %v, want 2700", st["center"])
+	}
+	if st["shiftsUsed"].(int) != 1 {
+		t.Fatalf("shiftsUsed = %v, want 1", st["shiftsUsed"])
+	}
+	if got := len(gridOrders(g)); got != oldOrders {
+		t.Fatalf("orders after recenter = %d, want %d", got, oldOrders)
+	}
+	// The new ladder is centered at the new price.
+	findOrder(t, g, exchange.OrderSideBuy, 2700)
+	findOrder(t, g, exchange.OrderSideBuy, 2600)
+	findOrder(t, g, exchange.OrderSideSell, 2800)
+	// Ledger balances are preserved and fully accounted for by the new orders.
+	if !approx(l.QuoteFree()+l.QuoteLocked(), totalQuoteBefore) {
+		t.Errorf("quote total changed: %v -> %v", totalQuoteBefore, l.QuoteFree()+l.QuoteLocked())
+	}
+	if !approx(l.BaseFree()+l.BaseLocked(), totalBaseBefore) {
+		t.Errorf("base total changed: %v -> %v", totalBaseBefore, l.BaseFree()+l.BaseLocked())
+	}
+	// levels: 2600, 2650, 2700 BUY; 2750, 2800 SELL.
+	if !approx(l.QuoteLocked(), (2600+2650+2700)*0.01) {
+		t.Errorf("quote locked = %v, want %v", l.QuoteLocked(), (2600+2650+2700)*0.01)
+	}
+	if !approx(l.BaseLocked(), 0.02) {
+		t.Errorf("base locked = %v, want 0.02", l.BaseLocked())
+	}
+	events := g.DrainEvents()
+	if len(events) != 1 || events[0].Type != "grid.shifted" || events[0].Reason != "price_move" {
+		t.Fatalf("events = %+v", events)
+	}
+	if d := g.Describe(); !contains(d, "Shifts: 1/") {
+		t.Fatalf("describe missing shifts: %q", d)
+	}
+}
+
+func TestGridProtectionMaxLossCooldownPauseAndResume(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	t0 := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	params := gridParamsProtected(200, 4, 0.01, map[string]any{
+		"maxLoss": 100.0, "maxShifts": 2.0, "minShiftInterval": 60.0,
+		"shiftThresholdMultiplier": 0.0, "priceChangeThreshold": 0.02,
+		"pauseDuration": 600.0,
+	})
+	if err := g.Init(context.Background(), Market{Price: 2000, Time: t0}, params, l); err != nil {
+		t.Fatal(err)
+	}
+	// Price falls -> loss > maxLoss -> shift #1 at t0.
+	if err := g.OnTick(context.Background(), Market{Price: 1500, Time: t0}); err != nil {
+		t.Fatal(err)
+	}
+	st := g.State().(map[string]any)
+	if st["shiftsUsed"].(int) != 1 || st["paused"].(bool) {
+		t.Fatalf("after first shift: %+v", st)
+	}
+	if !approx(st["center"].(float64), 1500) {
+		t.Fatalf("center = %v, want 1500", st["center"])
+	}
+	// Further drop while cooldown is active: must wait, no shift.
+	if err := g.OnTick(context.Background(), Market{Price: 1390, Time: t0.Add(10 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	st = g.State().(map[string]any)
+	if st["shiftsUsed"].(int) != 1 || !approx(st["center"].(float64), 1500) {
+		t.Fatalf("cooldown should block shift: %+v", st)
+	}
+	// After cooldown -> shift #2.
+	if err := g.OnTick(context.Background(), Market{Price: 1390, Time: t0.Add(61 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	st = g.State().(map[string]any)
+	if st["shiftsUsed"].(int) != 2 || !approx(st["center"].(float64), 1390) {
+		t.Fatalf("after second shift: %+v", st)
+	}
+	// Another loss with shift budget exhausted -> pause and cancel orders.
+	if err := g.OnTick(context.Background(), Market{Price: 1200, Time: t0.Add(130 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	st = g.State().(map[string]any)
+	if !st["paused"].(bool) || st["pauseReason"].(string) != "max_shifts" {
+		t.Fatalf("expected paused by max_shifts: %+v", st)
+	}
+	if len(br.orders) != 0 || len(gridOrders(g)) != 0 {
+		t.Fatalf("orders should be cancelled while paused: broker=%d grid=%d", len(br.orders), len(gridOrders(g)))
+	}
+	if !approx(l.QuoteLocked(), 0) || !approx(l.BaseLocked(), 0) {
+		t.Fatalf("funds should be released while paused: q=%v b=%v", l.QuoteLocked(), l.BaseLocked())
+	}
+	if d := g.Describe(); !contains(d, "Paused by grid protection") || !contains(d, "2.00%") {
+		t.Fatalf("paused describe = %q", d)
+	}
+	// Small move does not resume.
+	if err := g.OnTick(context.Background(), Market{Price: 1210, Time: t0.Add(140 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if !g.State().(map[string]any)["paused"].(bool) {
+		t.Fatal("paused grid should not resume on tiny move")
+	}
+	// Significant price move (>2%) resumes, recenters, and resets shift count.
+	if err := g.OnTick(context.Background(), Market{Price: 1230, Time: t0.Add(150 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	st = g.State().(map[string]any)
+	if st["paused"].(bool) || st["shiftsUsed"].(int) != 0 || !approx(st["center"].(float64), 1230) {
+		t.Fatalf("expected resume at 1230: %+v", st)
+	}
+	if len(gridOrders(g)) != 5 {
+		t.Fatalf("expected fresh grid orders after resume, got %d", len(gridOrders(g)))
+	}
+	events := g.DrainEvents()
+	var kinds []string
+	for _, ev := range events {
+		kinds = append(kinds, ev.Type+":"+ev.Reason)
+	}
+	joined := strings.Join(kinds, ",")
+	for _, want := range []string{"grid.shifted:max_loss", "grid.paused:max_shifts", "grid.resumed:price_move"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("events missing %s: %v", want, kinds)
+		}
+	}
+}
+
+func TestGridPauseResumeOnPauseDuration(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGrid(br)
+	t0 := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	params := gridParamsProtected(200, 4, 0.01, map[string]any{
+		"maxLoss": 50.0, "maxShifts": 1.0, "minShiftInterval": 0.0,
+		"shiftThresholdMultiplier": 0.0, "priceChangeThreshold": 0.5,
+		"pauseDuration": "10m",
+	})
+	if err := g.Init(context.Background(), Market{Price: 2000, Time: t0}, params, l); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.OnTick(context.Background(), Market{Price: 1500, Time: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.OnTick(context.Background(), Market{Price: 1200, Time: t0.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if !g.State().(map[string]any)["paused"].(bool) {
+		t.Fatal("expected paused")
+	}
+	// Same price before pause duration passes: still paused.
+	if err := g.OnTick(context.Background(), Market{Price: 1200, Time: t0.Add(5 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if !g.State().(map[string]any)["paused"].(bool) {
+		t.Fatal("should still be paused before duration")
+	}
+	// Duration elapsed -> resume even without price movement.
+	if err := g.OnTick(context.Background(), Market{Price: 1200, Time: t0.Add(11 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	st := g.State().(map[string]any)
+	if st["paused"].(bool) || st["shiftsUsed"].(int) != 0 {
+		t.Fatalf("expected resume after duration: %+v", st)
+	}
+	events := g.DrainEvents()
+	found := false
+	for _, ev := range events {
+		if ev.Type == "grid.resumed" && ev.Reason == "pause_elapsed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected resumed pause_elapsed event, got %+v", events)
+	}
+}
+
+func TestParseGridProtectionParams(t *testing.T) {
+	p, err := parseGridParamsWithDefaults(map[string]any{
+		"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01,
+		"maxLoss": 50.0, "maxShifts": 3.0, "minShiftInterval": "30s",
+		"shiftThresholdMultiplier": 2.5, "priceChangeThreshold": 0.01,
+		"pauseDuration": 120.0,
+	}, DefaultGridProtection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.MaxLoss != 50 || p.MaxShifts != 3 || p.MinShiftInterval != 30*time.Second ||
+		p.ShiftThresholdMultiplier != 2.5 || p.PriceChangeThreshold != 0.01 || p.PauseDuration != 2*time.Minute {
+		t.Fatalf("unexpected protection: %+v", p.GridProtection)
+	}
+	// Defaults applied when omitted.
+	plain, err := parseGridParams(map[string]any{"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01})
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := DefaultGridProtection()
+	if plain.GridProtection != def {
+		t.Fatalf("defaults = %+v, want %+v", plain.GridProtection, def)
+	}
+	// Explicit zero disables a protection field.
+	zeroed, err := parseGridParams(map[string]any{"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01, "maxLoss": 0.0, "shiftThresholdMultiplier": 0.0})
+	if err != nil || zeroed.MaxLoss != 0 || zeroed.ShiftThresholdMultiplier != 0 {
+		t.Fatalf("explicit zero not respected: %+v err=%v", zeroed.GridProtection, err)
+	}
+	if _, err := parseGridParams(map[string]any{"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01, "maxLoss": -1.0}); err == nil {
+		t.Error("negative maxLoss should error")
+	}
+	if _, err := parseGridParams(map[string]any{"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01, "pauseDuration": "bad"}); err == nil {
+		t.Error("invalid duration should error")
+	}
+}
+
+func TestGuardedGridDelegatesGridProtection(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 2000)
+	g := NewGuardedGrid(br)
+	params := map[string]any{
+		"priceRange": 200.0, "gridSize": 4.0, "tradeAmount": 0.01,
+		"lookback": 2.0, "maxTrendPct": 100.0, "maxVolPct": 100.0,
+		"maxLoss": 0.0, "shiftThresholdMultiplier": 1.0,
+	}
+	if err := g.Init(context.Background(), Market{Price: 2000}, params, l); err != nil {
+		t.Fatal(err)
+	}
+	// Warm up the guard window; huge thresholds keep the guard active.
+	for _, price := range []float64{2100, 2300} {
+		if err := g.OnTick(context.Background(), Market{Price: price}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := g.State().(map[string]any)
+	if st["guardPaused"].(bool) || st["paused"].(bool) {
+		t.Fatalf("guard should not pause: %+v", st)
+	}
+	gridSt := st["grid"].(map[string]any)
+	if !approx(gridSt["center"].(float64), 2300) {
+		t.Fatalf("inner grid center = %v, want 2300 (|price-center|>range)", gridSt["center"])
+	}
+	if gridSt["shiftsUsed"].(int) != 1 {
+		t.Fatalf("inner shiftsUsed = %v, want 1", gridSt["shiftsUsed"])
+	}
+	events := g.DrainEvents()
+	found := false
+	for _, ev := range events {
+		if ev.Type == "grid.shifted" && ev.Reason == "price_move" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected delegated grid.shifted event, got %+v", events)
+	}
 }

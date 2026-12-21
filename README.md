@@ -173,11 +173,32 @@ Observability surface:
   auto-refreshing equity chart; stopped bots are archived in SQLite and remain
   viewable at `/ui/bots/{id}`;
 - Chat renders assistant Markdown safely (vendored marked + DOMPurify) with
-  code blocks, lists, tables and links; tool calls are inline compact segments
-  in the message at the point they occurred (short names without `gullveig_`
-  prefix, icon status ✓/✗/…, duplicates deduped by call id; 3+ consecutive
-  calls collapse into a `<details>` summary, auto-open on errors; ordered
+  code blocks (copy button), lists, tables and links; modern bubbles/avatars/
+  timestamps/composer; the panel opens on the newest message (also after
+  reload/reopen), auto-follows near the bottom, and shows a **↓ Latest**
+  button when you scroll up; tool calls are inline compact segments in the
+  message at the point they occurred (short names without `gullveig_` prefix,
+  icon status ✓/✗/…, duplicates deduped by call id; 3+ consecutive calls
+  collapse into a `<details>` summary, auto-open on errors; ordered
   `Message.Parts` preserve history order);
+- Market chart has a visible-bar selector (`50 / 100 / 200 / All`), a taller
+  responsive canvas, padded **Auto-fit** Y scaling on the visible prices
+  (open-order lines outside the visible range are not drawn instead of
+  squashing the chart), mouse-wheel zoom, drag-to-pan, double-click reset and
+  an `Auto-fit` button; Y re-fits automatically while zooming/panning;
+- Grid protection is active for `grid` and `grid_guarded` via
+  `strategy.GridProtection` (config `trading.maxLoss`, `maxShifts`,
+  `pauseDuration`, `priceChangeThreshold`, `shiftThresholdMultiplier`,
+  `minShiftInterval` are used as daemon defaults and shown in the wizard's
+  Advanced settings; per-bot params can override or disable with 0):
+  recenter when `|price-center| > shiftThresholdMultiplier * priceRange`;
+  shift on drawdown above `maxLoss` with `minShiftInterval` cooldown; after
+  `maxShifts` pause (cancel orders) and resume on a `priceChangeThreshold`
+  move from the pause price or after `pauseDuration`, resetting the shift
+  count and recentering. State/Describe expose pause reason/shifts; protection
+  events (`grid.shifted`, `grid.paused`, `grid.resumed`, `guard.paused`,
+  `guard.resumed`) are audited, published on the event bus and shown in the
+  human Recent activity feed;
 - `/obs/agent` merges agent decisions, traced MCP tool calls, audit and trades
   into one timeline; `?decision=<id>` filters one decision trace and
   `?format=json` exports it; dashboard/status panel shows recent agent decisions;

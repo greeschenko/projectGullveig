@@ -12,15 +12,27 @@
     const statusEl = document.getElementById('chat-status');
     const modelSel = document.getElementById('chat-model');
     const permEl = document.getElementById('chat-permissions');
+    const latestBtn = document.getElementById('chat-latest');
 
     let state = { available: false, streaming: false, models: [] };
+    let autoFollow = true;
 
     function setOpen(open) {
       panel.hidden = !open;
       toggle.classList.toggle('hidden', open);
-      if (open) localStorage.setItem('gullveig-chat-open', '1');
-      else localStorage.removeItem('gullveig-chat-open');
-      if (open) setTimeout(() => input && input.focus(), 50);
+      if (open) {
+        localStorage.setItem('gullveig-chat-open', '1');
+      } else {
+        localStorage.removeItem('gullveig-chat-open');
+      }
+      if (open) {
+        // Always open on the newest message, even if the panel was hidden
+        // while history was bootstrapped (scrollHeight was 0 then).
+        const jump = () => scrollToLatest('auto');
+        requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
+        setTimeout(jump, 60);
+        setTimeout(() => { jump(); if (input) input.focus(); }, 140);
+      }
     }
     if (localStorage.getItem('gullveig-chat-open') === '1') setOpen(true);
     toggle.addEventListener('click', () => setOpen(true));
@@ -38,8 +50,70 @@
       statusEl.className = 'badge ' + (cls || 'info');
     }
 
-    function scrollBottom() {
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+    function isNearBottom() {
+      return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 72;
+    }
+
+    function setAutoFollow(on) {
+      autoFollow = !!on;
+      if (latestBtn) latestBtn.hidden = autoFollow;
+    }
+
+    function scrollToLatest(behavior) {
+      setAutoFollow(true);
+      const top = messagesEl.scrollHeight;
+      if (messagesEl.scrollTo) messagesEl.scrollTo({ top, behavior: behavior || 'auto' });
+      else messagesEl.scrollTop = top;
+    }
+
+    function afterContentChange() {
+      if (autoFollow) scrollToLatest('auto');
+      else if (latestBtn) latestBtn.hidden = false;
+    }
+
+    messagesEl.addEventListener('scroll', () => {
+      if (panel.hidden) return;
+      if (isNearBottom()) setAutoFollow(true);
+      else if (messagesEl.scrollHeight > messagesEl.clientHeight + 4) setAutoFollow(false);
+    });
+    if (latestBtn) {
+      latestBtn.addEventListener('click', () => scrollToLatest('smooth'));
+    }
+
+    function formatTime(ts) {
+      let d;
+      if (ts == null || ts === '' || ts === 0) d = new Date();
+      else {
+        const n = Number(ts);
+        d = Number.isFinite(n) && n > 0 ? new Date(n > 1e11 ? n : n * 1000) : new Date(ts);
+      }
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function addCodeCopy(root) {
+      root.querySelectorAll('pre').forEach((pre) => {
+        if (pre.parentElement && pre.parentElement.classList.contains('code-wrap')) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'code-wrap';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'code-copy';
+        btn.textContent = 'Copy';
+        btn.addEventListener('click', async () => {
+          const code = pre.innerText || '';
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(code);
+            btn.textContent = 'Copied';
+          } catch (_) {
+            btn.textContent = 'Failed';
+          }
+          setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+        });
+        pre.parentNode.insertBefore(wrap, pre);
+        wrap.appendChild(pre);
+        wrap.appendChild(btn);
+      });
     }
 
     function renderMarkdown(el, raw) {
@@ -143,7 +217,10 @@
         div.className = 'chat-text';
         if (seg.error) div.classList.add('error');
         if (bubble.role === 'user') div.textContent = seg.text || '';
-        else renderMarkdown(div, seg.text || '');
+        else {
+          renderMarkdown(div, seg.text || '');
+          addCodeCopy(div);
+        }
         host.appendChild(div);
         i++;
       }
@@ -155,22 +232,40 @@
       requestAnimationFrame(() => {
         bubble.pending = false;
         renderBubble(bubble);
-        scrollBottom();
+        afterContentChange();
       });
     }
 
-    function createBubble(role) {
+    function createBubble(role, opts) {
+      const o = opts || {};
       const wrap = document.createElement('div');
       wrap.className = 'chat-msg ' + role;
+      const avatar = document.createElement('div');
+      avatar.className = 'chat-avatar';
+      avatar.textContent = role === 'user' ? 'You' : '✦';
+      const body = document.createElement('div');
+      body.className = 'chat-body';
       const meta = document.createElement('div');
       meta.className = 'chat-meta';
-      meta.textContent = role === 'user' ? 'You' : 'Assistant';
+      const author = document.createElement('span');
+      author.className = 'chat-author';
+      author.textContent = role === 'user' ? 'You' : 'Gullveig';
+      const when = document.createElement('span');
+      when.className = 'chat-time';
+      when.textContent = formatTime(o.time);
+      meta.appendChild(author);
+      meta.appendChild(when);
+      const bubbleEl = document.createElement('div');
+      bubbleEl.className = 'chat-bubble';
       const segmentsEl = document.createElement('div');
       segmentsEl.className = 'chat-segments';
-      wrap.appendChild(meta);
-      wrap.appendChild(segmentsEl);
+      bubbleEl.appendChild(segmentsEl);
+      body.appendChild(meta);
+      body.appendChild(bubbleEl);
+      wrap.appendChild(avatar);
+      wrap.appendChild(body);
       messagesEl.appendChild(wrap);
-      return { wrap, segmentsEl, role, segments: [], pending: false };
+      return { wrap, body, bubbleEl, segmentsEl, role, segments: [], pending: false };
     }
 
     function appendText(bubble, text, isError) {
@@ -223,7 +318,7 @@
       const bubble = createBubble(role);
       if (text) bubble.segments.push({ type: 'text', text });
       renderBubble(bubble);
-      scrollBottom();
+      afterContentChange();
       return bubble;
     }
 
@@ -330,14 +425,17 @@
         panel.title = 'workspace: ' + (st.workspace || '') + ' · session: ' + data.session.id;
       }
       (data.messages || []).forEach((m) => {
-        const bubble = createBubble(m.role || 'assistant');
+        const bubble = createBubble(m.role || 'assistant', { time: m.created_at });
         bubble.segments = messageSegments(m);
         renderBubble(bubble);
       });
       if (!(data.messages || []).length) {
         addMessage('assistant', 'Ready to help. Ask what to do with bots or the market.');
       }
-      scrollBottom();
+      setAutoFollow(true);
+      const jump = () => scrollToLatest('auto');
+      requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
+      setTimeout(jump, 80);
     }
 
     async function bootstrapChat() {
@@ -395,9 +493,11 @@
 
     async function sendPrompt(text) {
       if (state.streaming || !text.trim()) return;
+      setAutoFollow(true);
       addMessage('user', text);
       const bubble = createBubble('assistant');
       renderBubble(bubble);
+      afterContentChange();
       setStreaming(true);
       try {
         const res = await api('/chat/messages', { method: 'POST', body: JSON.stringify({ text }) });
@@ -430,11 +530,19 @@
       }
     }
 
+    function autoResizeInput() {
+      if (!input) return;
+      input.style.height = 'auto';
+      input.style.height = Math.min(input.scrollHeight || 24, 140) + 'px';
+    }
+    input.addEventListener('input', autoResizeInput);
+
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
+      autoResizeInput();
       sendPrompt(text);
     });
     input.addEventListener('keydown', (e) => {

@@ -151,10 +151,20 @@ func SymbolPrice(client exchange.Client) func(ctx context.Context, symbol string
 
 // Strategies returns the built-in strategy registry.
 func Strategies() map[string]func(broker strategy.Broker) strategy.Strategy {
+	return StrategiesWithProtection(strategy.DefaultGridProtection())
+}
+
+// StrategiesWithProtection returns the built-in strategy registry with custom
+// default grid protection settings (from config.yaml).
+func StrategiesWithProtection(protection strategy.GridProtection) map[string]func(broker strategy.Broker) strategy.Strategy {
 	return map[string]func(broker strategy.Broker) strategy.Strategy{
-		"grid":         func(broker strategy.Broker) strategy.Strategy { return strategy.NewGrid(broker) },
-		"grid_guarded": func(broker strategy.Broker) strategy.Strategy { return strategy.NewGuardedGrid(broker) },
-		"dca":          func(broker strategy.Broker) strategy.Strategy { return strategy.NewDCA(broker) },
-		"momentum":     func(broker strategy.Broker) strategy.Strategy { return strategy.NewMomentum(broker) },
+		"grid": func(broker strategy.Broker) strategy.Strategy {
+			return strategy.NewGridWithProtection(broker, protection)
+		},
+		"grid_guarded": func(broker strategy.Broker) strategy.Strategy {
+			return strategy.NewGuardedGridWithProtection(broker, protection)
+		},
+		"dca":      func(broker strategy.Broker) strategy.Strategy { return strategy.NewDCA(broker) },
+		"momentum": func(broker strategy.Broker) strategy.Strategy { return strategy.NewMomentum(broker) },
 	}
 }

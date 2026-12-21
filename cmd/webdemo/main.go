@@ -143,6 +143,7 @@ func main() {
 	now := time.Now().UTC()
 	auditRows := []store.AuditRecord{
 		{ID: 1, Actor: "system", Action: "bot.started", Detail: "bot-1", TS: now},
+		{ID: 2, Actor: "system", Action: "grid.shifted", Detail: "bot-1 price=1990.0000 center=1990.0000 reason=price_move shifts=1/10", TS: now.Add(-time.Minute)},
 	}
 	tradeRows := []store.TradeRecord{
 		{ID: 1, BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 1990, Qty: 0.01, Fee: 0.0199, OrderID: "sim-1", TS: now},

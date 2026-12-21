@@ -1,20 +1,29 @@
 {{define "chat"}}
-<button id="chat-toggle" class="chat-toggle" type="button">💬 Chat</button>
+<button id="chat-toggle" class="chat-toggle" type="button"><span class="chat-toggle-icon">💬</span> Chat</button>
 <aside id="chat-panel" class="chat-panel" hidden>
   <div class="chat-head">
-    <strong>Gullveig assistant</strong>
-    <span id="chat-status" class="badge info">loading…</span>
+    <div class="chat-head-avatar">✦</div>
+    <div class="chat-head-info">
+      <strong>Gullveig assistant</strong>
+      <div class="chat-head-sub"><span id="chat-status" class="badge info">loading…</span></div>
+    </div>
     <select id="chat-model" class="chat-model" title="Model"></select>
-    <button id="chat-close" type="button" class="chat-close" title="Close">×</button>
+    <button id="chat-close" type="button" class="chat-close" title="Close" aria-label="Close chat">×</button>
   </div>
-  <div id="chat-messages" class="chat-messages"></div>
+  <div class="chat-messages-wrap">
+    <div id="chat-messages" class="chat-messages"></div>
+    <button id="chat-latest" class="chat-latest" type="button" hidden>↓ Latest</button>
+  </div>
   <div id="chat-permissions" class="chat-permissions"></div>
   <form id="chat-form" class="chat-form">
-    <textarea id="chat-input" rows="2" placeholder="Message the assistant…"></textarea>
-    <div class="chat-actions">
-      <button id="chat-send" type="submit">Send</button>
-      <button id="chat-stop" type="button" class="danger" disabled>Stop</button>
+    <div class="chat-composer">
+      <textarea id="chat-input" rows="1" placeholder="Message the assistant…" autocomplete="off"></textarea>
+      <div class="chat-actions">
+        <button id="chat-send" type="submit">Send</button>
+        <button id="chat-stop" type="button" class="danger" disabled>Stop</button>
+      </div>
     </div>
+    <div class="chat-hint">Enter to send · Shift+Enter for a new line</div>
   </form>
 </aside>
 <script src="/assets/marked.min.js"></script>

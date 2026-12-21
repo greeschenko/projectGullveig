@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"greeschenko/projectGullveig/internal/wallet"
 )
@@ -14,9 +15,7 @@ import (
 // grid cancels its orders and pauses; once conditions normalize it restarts
 // centered at the current price.
 type GuardedGridParams struct {
-	PriceRange  float64
-	GridSize    int
-	TradeAmount float64
+	GridParams
 	Lookback    int
 	MaxTrendPct float64
 	MaxVolPct   float64
@@ -24,10 +23,11 @@ type GuardedGridParams struct {
 
 // GuardedGrid wraps Grid with a defensive regime filter.
 type GuardedGrid struct {
-	broker     Broker
-	ledger     *wallet.Ledger
-	gridParams map[string]any
-	params     GuardedGridParams
+	broker            Broker
+	ledger            *wallet.Ledger
+	gridParams        map[string]any
+	params            GuardedGridParams
+	defaultProtection GridProtection
 
 	mu      sync.Mutex
 	grid    *Grid
@@ -36,22 +36,37 @@ type GuardedGrid struct {
 	stopped bool
 	resumes int
 	pauses  int
+	events  []ProtectionEvent
 }
 
 func NewGuardedGrid(broker Broker) *GuardedGrid {
-	return &GuardedGrid{broker: broker, params: GuardedGridParams{Lookback: 20, MaxTrendPct: 2, MaxVolPct: 0.5}}
+	return NewGuardedGridWithProtection(broker, DefaultGridProtection())
+}
+
+// NewGuardedGridWithProtection constructs a guarded grid with default grid
+// protection values applied to every grid it creates.
+func NewGuardedGridWithProtection(broker Broker, protection GridProtection) *GuardedGrid {
+	return &GuardedGrid{
+		broker:            broker,
+		defaultProtection: protection,
+		params:            GuardedGridParams{Lookback: 20, MaxTrendPct: 2, MaxVolPct: 0.5},
+	}
 }
 
 func (g *GuardedGrid) Name() string { return "grid_guarded" }
 
 func parseGuardedGridParams(p map[string]any) (GuardedGridParams, error) {
-	base, err := parseGridParams(p)
+	return parseGuardedGridParamsWithDefaults(p, DefaultGridProtection())
+}
+
+func parseGuardedGridParamsWithDefaults(p map[string]any, def GridProtection) (GuardedGridParams, error) {
+	base, err := parseGridParamsWithDefaults(p, def)
 	if err != nil {
 		return GuardedGridParams{}, err
 	}
 	out := GuardedGridParams{
-		PriceRange: base.PriceRange, GridSize: base.GridSize, TradeAmount: base.TradeAmount,
-		Lookback: 20, MaxTrendPct: 2, MaxVolPct: 0.5,
+		GridParams: base,
+		Lookback:   20, MaxTrendPct: 2, MaxVolPct: 0.5,
 	}
 	if v, ok := toFloat(p["lookback"]); ok {
 		out.Lookback = int(v)
@@ -69,7 +84,7 @@ func parseGuardedGridParams(p map[string]any) (GuardedGridParams, error) {
 }
 
 func (g *GuardedGrid) Init(ctx context.Context, m Market, params map[string]any, ledger *wallet.Ledger) error {
-	p, err := parseGuardedGridParams(params)
+	p, err := parseGuardedGridParamsWithDefaults(params, g.defaultProtection)
 	if err != nil {
 		return err
 	}
@@ -77,9 +92,7 @@ func (g *GuardedGrid) Init(ctx context.Context, m Market, params map[string]any,
 	defer g.mu.Unlock()
 	g.params = p
 	g.ledger = ledger
-	g.gridParams = map[string]any{
-		"priceRange": p.PriceRange, "gridSize": float64(p.GridSize), "tradeAmount": p.TradeAmount,
-	}
+	g.gridParams = gridParamsMap(p.GridParams)
 	g.prices = nil
 	if m.Price > 0 {
 		g.prices = append(g.prices, m.Price)
@@ -87,7 +100,8 @@ func (g *GuardedGrid) Init(ctx context.Context, m Market, params map[string]any,
 	g.paused = false
 	g.stopped = false
 	g.resumes, g.pauses = 0, 0
-	g.grid = NewGrid(g.broker)
+	g.events = nil
+	g.grid = NewGridWithProtection(g.broker, g.defaultProtection)
 	return g.grid.Init(ctx, m, g.gridParams, ledger)
 }
 
@@ -117,17 +131,55 @@ func (g *GuardedGrid) OnTick(ctx context.Context, m Market) error {
 	case !ok && !g.paused:
 		g.paused = true
 		g.pauses++
+		g.recordEventLocked(ProtectionEvent{
+			Type: "guard.paused", Time: m.Time, Reason: "trend_or_volatility", Price: m.Price,
+			ShiftsUsed: g.grid.shiftsUsedLocked(), MaxShifts: g.params.MaxShifts,
+		})
 		return g.grid.CancelAll(ctx)
 	case ok && g.paused:
+		if g.grid != nil {
+			g.events = append(g.events, g.grid.DrainEvents()...)
+		}
 		g.paused = false
 		g.resumes++
-		g.grid = NewGrid(g.broker)
+		g.grid = NewGridWithProtection(g.broker, g.defaultProtection)
 		if err := g.grid.Init(ctx, m, g.gridParams, g.ledger); err != nil {
 			g.paused = true
 			return err
 		}
+		g.recordEventLocked(ProtectionEvent{
+			Type: "guard.resumed", Time: m.Time, Reason: "normalized", Price: m.Price,
+			ShiftsUsed: 0, MaxShifts: g.params.MaxShifts,
+		})
+		return nil
 	}
-	return nil
+	if g.paused || g.grid == nil {
+		return nil
+	}
+	return g.grid.OnTick(ctx, m)
+}
+
+func (g *GuardedGrid) recordEventLocked(ev ProtectionEvent) {
+	if ev.Time.IsZero() {
+		ev.Time = time.Now()
+	}
+	g.events = append(g.events, ev)
+	if len(g.events) > 200 {
+		g.events = g.events[len(g.events)-200:]
+	}
+}
+
+// DrainEvents returns guard and grid protection events since the last call.
+func (g *GuardedGrid) DrainEvents() []ProtectionEvent {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]ProtectionEvent, len(g.events))
+	copy(out, g.events)
+	g.events = nil
+	if g.grid != nil {
+		out = append(out, g.grid.DrainEvents()...)
+	}
+	return out
 }
 
 func tickVolPct(prices []float64) float64 {
@@ -188,12 +240,16 @@ func (g *GuardedGrid) State() any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var gridState any
+	gridPaused := false
 	if g.grid != nil {
 		gridState = g.grid.State()
+		if gs, ok := gridState.(map[string]any); ok {
+			gridPaused, _ = gs["paused"].(bool)
+		}
 	}
 	return map[string]any{
-		"grid": gridState, "paused": g.paused, "pauses": g.pauses,
-		"resumes": g.resumes, "stopped": g.stopped, "prices": len(g.prices),
+		"grid": gridState, "paused": g.paused || gridPaused, "guardPaused": g.paused,
+		"pauses": g.pauses, "resumes": g.resumes, "stopped": g.stopped, "prices": len(g.prices),
 	}
 }
 

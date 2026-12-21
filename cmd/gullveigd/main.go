@@ -108,7 +108,8 @@ func main() {
 	// before restoring bots, so we never double up exposure.
 	cancelOrphanOrders(ctx, client, cfg.TradableSymbols(), log)
 
-	strategies := exec.Strategies()
+	gridProtection := gridProtectionFromConfig(cfg)
+	strategies := exec.StrategiesWithProtection(gridProtection)
 	brokerFactory := func(symbol string) strategy.Broker {
 		if *dryRun {
 			return exec.NewDryRunBroker()
@@ -138,6 +139,7 @@ func main() {
 		MaxPairExposure:      maxPair,
 		GlobalMaxDrawdownPct: maxDD,
 	})
+	log.Info("Grid protection defaults", "maxLoss", gridProtection.MaxLoss, "maxShifts", gridProtection.MaxShifts, "pauseDuration", gridProtection.PauseDuration, "priceChangeThreshold", gridProtection.PriceChangeThreshold, "shiftThresholdMultiplier", gridProtection.ShiftThresholdMultiplier, "minShiftInterval", gridProtection.MinShiftInterval)
 	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "maxPairExposure", maxPair, "globalMaxDrawdownPct", maxDD, "mode", cfg.Mode)
 
 	if cfg.Mode == "live" {
@@ -217,8 +219,12 @@ func main() {
 	}
 	bus := events.NewBus(200)
 	apiServer.SetBus(bus)
+	mgr.SetEventSink(func(eventType string, data map[string]any) {
+		bus.Publish(events.Event{Type: eventType, Data: data})
+	})
 	webServer := web.New(mgr, bus)
 	webServer.SetSymbols(cfg.TradableSymbols())
+	webServer.SetGridDefaults(gridProtection)
 	webServer.SetReconcileStatus(tracker.Reconcile)
 	webServer.SetAlerts(tracker.Alerts)
 	webServer.SetForward(forwardReg.All)
@@ -524,4 +530,30 @@ func uiBaseURL(addr string) string {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// gridProtectionFromConfig builds grid protection defaults from config.yaml.
+// Missing/zero config fields fall back to safe defaults; per-bot params can
+// still override (and explicitly disable with 0).
+func gridProtectionFromConfig(cfg *config.Config) strategy.GridProtection {
+	p := strategy.DefaultGridProtection()
+	if cfg == nil {
+		return p
+	}
+	t := cfg.Trading
+	if t.MaxLoss > 0 {
+		p.MaxLoss = t.MaxLoss
+	}
+	if t.MaxShifts > 0 {
+		p.MaxShifts = t.MaxShifts
+	}
+	if t.PriceChangeThreshold > 0 {
+		p.PriceChangeThreshold = t.PriceChangeThreshold
+	}
+	if t.ShiftThresholdMultiplier > 0 {
+		p.ShiftThresholdMultiplier = t.ShiftThresholdMultiplier
+	}
+	p.PauseDuration = cfg.PauseDurationParsed()
+	p.MinShiftInterval = cfg.MinShiftCooldown()
+	return p
 }

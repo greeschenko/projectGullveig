@@ -85,11 +85,12 @@ type Manager struct {
 	bots map[string]*Record
 	seq  int
 
-	rootCtx context.Context
-	persist Persistence
-	mode    string
-	limits  RiskLimits
-	halted  bool
+	rootCtx   context.Context
+	persist   Persistence
+	eventSink func(eventType string, data map[string]any)
+	mode      string
+	limits    RiskLimits
+	halted    bool
 
 	// stopping marks bots whose Stop is in flight (kept in bots/ledger until
 	// the final atomic removal so expected balances stay continuous).
@@ -131,6 +132,13 @@ func (m *Manager) SetMode(mode string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.mode = mode
+}
+
+// SetEventSink attaches an optional publisher for bot protection events.
+func (m *Manager) SetEventSink(fn func(eventType string, data map[string]any)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.eventSink = fn
 }
 
 // SetLimits configures global guardrails enforced on Start.
@@ -493,6 +501,7 @@ func (m *Manager) syncOnce(ctx context.Context) {
 	var totalNetWorth float64
 
 	for _, rec := range recs {
+		m.drainProtectionEvents(rec)
 		if fs, ok := rec.Broker.(strategy.FillSource); ok {
 			if events, err := fs.PollEvents(ctx); err == nil {
 				for _, ev := range events {
@@ -548,6 +557,35 @@ func (m *Manager) syncOnce(ctx context.Context) {
 				_ = p.Audit("system", "risk.auto_stop", fmt.Sprintf("%.2f%%", ddPct), time.Now())
 			}
 			_ = m.StopAll(ctx)
+		}
+	}
+}
+
+// drainProtectionEvents publishes/audits grid protection actions reported by a
+// bot strategy since the last sync pass.
+func (m *Manager) drainProtectionEvents(rec Record) {
+	evs := rec.Bot.DrainEvents()
+	if len(evs) == 0 {
+		return
+	}
+	m.mu.Lock()
+	p := m.persist
+	sink := m.eventSink
+	m.mu.Unlock()
+	for _, ev := range evs {
+		ts := ev.Time
+		if ts.IsZero() {
+			ts = time.Now()
+		}
+		detail := rec.ID + " " + ev.Detail()
+		if p != nil {
+			_ = p.Audit("system", ev.Type, detail, ts)
+		}
+		if sink != nil {
+			data := ev.Data()
+			data["bot"] = rec.ID
+			data["symbol"] = rec.Symbol
+			sink(ev.Type, data)
 		}
 	}
 }

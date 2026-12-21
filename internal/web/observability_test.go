@@ -17,6 +17,7 @@ import (
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/store"
+	"greeschenko/projectGullveig/internal/strategy"
 )
 
 func newObsWebServer(t *testing.T) (*httptest.Server, *Server) {
@@ -309,5 +310,38 @@ func TestDashboardMetricsBar(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(part), "Your bots") || !strings.Contains(string(part), "Test") && !strings.Contains(string(part), "test") {
 		t.Fatalf("overview partial bad: %d", resp.StatusCode)
+	}
+}
+
+func TestWizardExposesGridProtectionDefaults(t *testing.T) {
+	mgr := newTestManager()
+	srv := New(mgr, events.NewBus(10))
+	srv.SetGridDefaults(strategy.GridProtection{
+		MaxLoss: 75, MaxShifts: 4, PauseDuration: 5 * time.Minute,
+		PriceChangeThreshold: 0.01, ShiftThresholdMultiplier: 2.5, MinShiftInterval: 30 * time.Second,
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer func() { srv.Hub().Close(); ts.Close() }()
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	text := string(body)
+	for _, want := range []string{
+		`id="w-maxLoss"`, `value="75"`,
+		`id="w-maxShifts"`, `value="4"`,
+		`id="w-pauseDurationMin"`, `value="5"`,
+		`id="w-priceChangeThresholdPct"`, `value="1.00"`,
+		`id="w-shiftThresholdMultiplier"`, `value="2.5"`,
+		`id="w-minShiftInterval"`, `value="30"`,
+		"Max loss before protection", "Auto-fit", `id="window-buttons"`, "chat-latest",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("overview missing %q", want)
+		}
 	}
 }

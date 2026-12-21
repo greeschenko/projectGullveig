@@ -58,6 +58,76 @@ test('overview chart renders prices, trade markers and activity', async ({ page 
   await expect(page.locator('#activity-list')).toContainText('Assistant:');
 });
 
+test('chart window, padded auto-fit Y, zoom/pan and reset work', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#chart canvas')).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('#window-buttons button[data-window="100"]')).toHaveClass(/active/);
+  await expect(page.locator('#chart-autofit')).toHaveClass(/active/);
+
+  const initial = await page.evaluate(() => {
+    const s = (window as any).__overview.chartState;
+    const d = s.lastData;
+    const values = [...d.ys, ...d.buys, ...d.sells].filter((v: any) => v !== null).map(Number);
+    const lo = Math.min(...values), hi = Math.max(...values);
+    return {
+      bars: d.xs.length,
+      view: { ...s.view },
+      lo, hi,
+      priceSpan: hi - lo,
+      ySpan: s.view.yMax - s.view.yMin,
+      zoomed: s.view.zoomed,
+    };
+  });
+  expect(initial.bars).toBe(100);
+  expect(initial.zoomed).toBe(false);
+  // Y auto-fit pads the visible price range (not squashed, not enormous).
+  expect(initial.view.yMin).toBeLessThan(initial.lo);
+  expect(initial.view.yMax).toBeGreaterThan(initial.hi);
+  expect(initial.ySpan).toBeGreaterThan(initial.priceSpan);
+  expect(initial.ySpan).toBeLessThan(initial.priceSpan * 1.2);
+  expect(initial.ySpan).toBeLessThan(80);
+  const box = await page.locator('#chart canvas').boundingBox();
+  expect(box!.height).toBeGreaterThanOrEqual(380);
+
+  // Window selector changes the bar count (and resets to auto-fit).
+  await page.locator('#window-buttons button[data-window="50"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__overview.chartState.lastData.xs.length)).toBe(50);
+  await expect(page.locator('#window-buttons button[data-window="50"]')).toHaveClass(/active/);
+  await page.locator('#window-buttons button[data-window="all"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__overview.chartState.lastData.xs.length)).toBe(500);
+
+  // Wheel zooms time axis; Y auto-fits visible prices; button offers reset.
+  await page.locator('#chart').scrollIntoViewIfNeeded();
+  const over = page.locator('#chart .u-over');
+  const overBox = (await over.boundingBox())!;
+  await page.mouse.move(overBox.x + overBox.width * 0.6, overBox.y + overBox.height * 0.5);
+  await page.mouse.wheel(0, -400);
+  await expect.poll(() => page.evaluate(() => (window as any).__overview.chartState.view.zoomed)).toBe(true);
+  await expect(page.locator('#chart-autofit')).not.toHaveClass(/active/);
+  await expect(page.locator('#chart-autofit')).toContainText('Auto-fit ↺');
+  const zoomed = await page.evaluate(() => {
+    const s = (window as any).__overview.chartState;
+    return { span: s.view.xMax - s.view.xMin, full: s.view.fullXMax - s.view.fullXMin };
+  });
+  expect(zoomed.span).toBeLessThan(zoomed.full);
+
+  // Dragging pans the zoomed window.
+  const beforePan = await page.evaluate(() => (window as any).__overview.chartState.view.xMin);
+  await page.mouse.move(overBox.x + overBox.width * 0.5, overBox.y + overBox.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(overBox.x + overBox.width * 0.35, overBox.y + overBox.height * 0.5, { steps: 4 });
+  await page.mouse.up();
+  const afterPan = await page.evaluate(() => (window as any).__overview.chartState.view.xMin);
+  expect(afterPan).toBeGreaterThan(beforePan);
+
+  // Auto-fit button restores the full window and padded Y range.
+  await page.locator('#chart-autofit').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__overview.chartState.view.zoomed)).toBe(false);
+  await expect(page.locator('#chart-autofit')).toHaveClass(/active/);
+  await expect(page.locator('#chart-autofit')).toContainText('Auto-fit ✓');
+  await expect(page.locator('#chat-latest')).toBeHidden();
+});
+
 test('token query exchanges to cookie and pages work without token', async ({ page, request }) => {
   const resp = await request.get('http://127.0.0.1:18081/metrics');
   expect(resp.status()).toBe(401);

@@ -40,8 +40,8 @@
       document.querySelectorAll('#preset-grid .preset').forEach((b) => {
         b.classList.toggle('selected', b.dataset.preset === preset);
       });
-      const show = { grid: ['w-grid'], grid_guarded: ['w-grid', 'w-guard'], dca: ['w-dca'], momentum: ['w-mom'] }[preset] || ['w-grid'];
-      ['w-grid', 'w-guard', 'w-dca', 'w-mom'].forEach((cls) => {
+      const show = { grid: ['w-grid', 'w-protect'], grid_guarded: ['w-grid', 'w-protect', 'w-guard'], dca: ['w-dca'], momentum: ['w-mom'] }[preset] || ['w-grid', 'w-protect'];
+      ['w-grid', 'w-protect', 'w-guard', 'w-dca', 'w-mom'].forEach((cls) => {
         document.querySelectorAll('.wizard-grid label.' + cls).forEach((el) => {
           el.style.display = show.includes(cls) ? '' : 'none';
         });
@@ -92,6 +92,12 @@
         params.priceRange = numVal('w-priceRange', 60);
         params.gridSize = numVal('w-gridSize', 12);
         params.tradeAmount = numVal('w-tradeAmount', 0.01);
+        params.maxLoss = numVal('w-maxLoss', 300);
+        params.maxShifts = numVal('w-maxShifts', 10);
+        params.pauseDuration = numVal('w-pauseDurationMin', 15) * 60;
+        params.priceChangeThreshold = numVal('w-priceChangeThresholdPct', 0.3) / 100;
+        params.shiftThresholdMultiplier = numVal('w-shiftThresholdMultiplier', 3);
+        params.minShiftInterval = numVal('w-minShiftInterval', 60);
         if (strategy === 'grid_guarded') {
           params.lookback = numVal('w-lookback', 20);
           params.maxTrendPct = numVal('w-maxTrendPct', 2);
@@ -226,12 +232,14 @@
       const list = $('activity-list');
       if (!list) return;
       try {
-        const [trRes, decRes] = await Promise.all([
+        const [trRes, decRes, auRes] = await Promise.all([
           api('/trades?limit=20'),
           api('/decisions?limit=5'),
+          api('/audit?limit=20').catch(() => null),
         ]);
         const trades = trRes.ok ? ((await trRes.json()).trades || []) : [];
         const decisions = decRes.ok ? ((await decRes.json()).decisions || []) : [];
+        const audits = auRes && auRes.ok ? ((await auRes.json()).audit || []) : [];
         const items = [];
         (Array.isArray(trades) ? trades : []).forEach((t) => {
           const side = String(field(t, 'side') || '').toUpperCase();
@@ -257,6 +265,24 @@
             html: activityItem('🤖', 'Assistant: ' + summary + (action ? ' (' + action + ')' : ''), ts, 'act-agent'),
           });
         });
+        (Array.isArray(audits) ? audits : []).forEach((a) => {
+          const action = String(field(a, 'action') || '');
+          if (!action.startsWith('grid.') && !action.startsWith('guard.')) return;
+          const detail = String(field(a, 'detail') || '');
+          const ts = field(a, 'ts') || field(a, 'TS');
+          const botId = detail.split(/\s+/)[0] || 'bot';
+          const pm = detail.match(/price=([0-9.]+)/);
+          const price = pm ? '$' + Number(pm[1]).toFixed(2) : '';
+          const rm = detail.match(/reason=([^\s]+)/);
+          const reason = rm ? rm[1].replace(/_/g, ' ') : '';
+          let text = '';
+          if (action === 'grid.shifted') text = 'Grid protection moved ' + botId + ' grid to ' + price + (reason ? ' (' + reason + ')' : '');
+          else if (action === 'grid.paused') text = 'Grid protection paused ' + botId + (reason ? ' (' + reason + ')' : '') + (price ? ' at ' + price : '');
+          else if (action === 'grid.resumed') text = 'Grid protection resumed ' + botId + (price ? ' at ' + price : '') + (reason ? ' (' + reason + ')' : '');
+          else if (action === 'guard.paused') text = 'Market guard paused ' + botId + (price ? ' at ' + price : '');
+          else if (action === 'guard.resumed') text = 'Market guard resumed ' + botId + (price ? ' at ' + price : '');
+          if (text) items.push({ time: ts, html: activityItem('🛡️', text, ts, 'act-protect') });
+        });
         items.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
         list.innerHTML = '';
         if (!items.length) {
@@ -276,10 +302,17 @@
       extra: [],
       selected: localStorage.getItem('gullveig.chart.symbol') || '',
       interval: localStorage.getItem('gullveig.chart.interval') || '5m',
+      window: localStorage.getItem('gullveig.chart.bars') || '100',
       chart: null,
+      abort: null,
       orders: [],
       lastData: null,
+      dataKey: '',
+      view: { xMin: 0, xMax: 0, yMin: 0, yMax: 0, fullXMin: 0, fullXMax: 0, zoomed: false },
+      barSeconds: 60,
+      resetAutoFit: null,
     };
+    if (!['50', '100', '200', 'all'].includes(chartState.window)) chartState.window = '100';
 
     function allSymbols() {
       const seen = new Set();
@@ -305,6 +338,7 @@
         b.textContent = sym;
         b.dataset.symbol = sym;
         b.addEventListener('click', () => {
+          if (chartState.selected !== sym) chartState.view.zoomed = false;
           chartState.selected = sym;
           localStorage.setItem('gullveig.chart.symbol', sym);
           renderChips();
@@ -318,6 +352,24 @@
       document.querySelectorAll('#interval-buttons button').forEach((b) => {
         b.classList.toggle('active', b.dataset.interval === chartState.interval);
       });
+    }
+
+    function renderWindowButtons() {
+      document.querySelectorAll('#window-buttons button[data-window]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.window === chartState.window);
+      });
+    }
+
+    function updateScaleUi() {
+      const btn = $('chart-autofit');
+      const hint = $('chart-scale-hint');
+      const zoomed = !!(chartState.view && chartState.view.zoomed);
+      if (btn) {
+        btn.classList.toggle('active', !zoomed);
+        btn.textContent = zoomed ? 'Auto-fit ↺' : 'Auto-fit ✓';
+        btn.setAttribute('aria-pressed', zoomed ? 'false' : 'true');
+      }
+      if (hint) hint.textContent = zoomed ? 'Zoomed · Y auto-fits to visible prices' : 'Auto-fit · Y fits visible prices';
     }
 
     async function loadSymbols() {
@@ -343,6 +395,7 @@
       }
       renderChips();
       renderIntervalButtons();
+      renderWindowButtons();
     }
 
     function nearestIdx(xs, t) {
@@ -355,6 +408,49 @@
         else hi = mid;
       }
       return lo;
+    }
+
+    function medianBarSeconds(xs) {
+      if (!xs || xs.length < 2) return 60;
+      const diffs = [];
+      for (let i = 1; i < xs.length; i++) {
+        const d = xs[i] - xs[i - 1];
+        if (d > 0) diffs.push(d);
+      }
+      if (!diffs.length) return 60;
+      diffs.sort((a, b) => a - b);
+      return diffs[Math.floor(diffs.length / 2)];
+    }
+
+    function computeYRange(xs, ys, buys, sells, xMin, xMax) {
+      let lo = Infinity, hi = -Infinity;
+      const take = (v) => {
+        if (Number.isFinite(v)) {
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      };
+      for (let i = 0; i < xs.length; i++) {
+        if (xs[i] < xMin || xs[i] > xMax) continue;
+        take(ys[i]);
+        take(buys[i]);
+        take(sells[i]);
+      }
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+        for (let i = 0; i < xs.length; i++) {
+          take(ys[i]);
+          take(buys[i]);
+          take(sells[i]);
+        }
+      }
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
+      if (hi - lo < 1e-9) {
+        const d = Math.max(Math.abs(lo) * 0.005, 0.5);
+        lo -= d;
+        hi += d;
+      }
+      const pad = (hi - lo) * 0.08;
+      return [lo - pad, hi + pad];
     }
 
     function drawOrderLines(u, orders) {
@@ -373,7 +469,7 @@
           const y = u.valToPos(price, 'y');
           if (!Number.isFinite(y)) return;
           const buy = o.side === 'BUY';
-          ctx.strokeStyle = buy ? 'rgba(74,222,128,0.65)' : 'rgba(248,113,113,0.65)';
+          ctx.strokeStyle = buy ? 'rgba(74,222,128,0.55)' : 'rgba(248,113,113,0.55)';
           ctx.beginPath();
           ctx.moveTo(left, y);
           ctx.lineTo(left + width, y);
@@ -385,6 +481,100 @@
       } catch (_) {}
     }
 
+    function applyChartView(xMin, xMax, zoomed) {
+      const d = chartState.lastData;
+      const u = chartState.chart;
+      if (!d || !chartState.view) return;
+      const v = chartState.view;
+      const fullSpan = Math.max(1e-9, v.fullXMax - v.fullXMin);
+      const minSpan = Math.max(chartState.barSeconds * 2, fullSpan / 500);
+      let span = Math.max(minSpan, Math.min(fullSpan, xMax - xMin));
+      let lo = xMin, hi = xMax;
+      if (hi - lo !== span) {
+        const mid = (lo + hi) / 2;
+        lo = mid - span / 2;
+        hi = mid + span / 2;
+      }
+      if (lo < v.fullXMin) { lo = v.fullXMin; hi = lo + span; }
+      if (hi > v.fullXMax) { hi = v.fullXMax; lo = hi - span; }
+      v.xMin = lo;
+      v.xMax = hi;
+      v.zoomed = zoomed === undefined ? (span < fullSpan * 0.999 || Math.abs(lo - v.fullXMin) > 1e-6) : !!zoomed;
+      const yr = computeYRange(d.xs, d.ys, d.buys, d.sells, v.xMin, v.xMax);
+      v.yMin = yr[0];
+      v.yMax = yr[1];
+      if (u) {
+        u.setScale('x', { min: v.xMin, max: v.xMax });
+        u.setScale('y', { min: v.yMin, max: v.yMax });
+        if (u.redraw) u.redraw(false);
+      }
+      updateScaleUi();
+    }
+
+    function resetChartAutoFit() {
+      const v = chartState.view;
+      if (!v) return;
+      applyChartView(v.fullXMin, v.fullXMax, false);
+    }
+    chartState.resetAutoFit = resetChartAutoFit;
+
+    function chartHeight(el) {
+      const width = (el && el.clientWidth) || 800;
+      return width < 600 ? 300 : 400;
+    }
+
+    function attachChartInteraction(chart, over) {
+      if (chartState.abort) {
+        try { chartState.abort.abort(); } catch (_) {}
+      }
+      const ac = new AbortController();
+      chartState.abort = ac;
+      const el = over || chart.over || chart.root;
+      if (!el) return;
+
+      el.addEventListener('wheel', (e) => {
+        if (!chartState.view || !chartState.lastData) return;
+        e.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        const v = chartState.view;
+        const span = v.xMax - v.xMin;
+        const anchor = v.xMin + span * frac;
+        const factor = e.deltaY > 0 ? 1.18 : 0.84;
+        const fullSpan = v.fullXMax - v.fullXMin;
+        const newSpan = Math.max(chartState.barSeconds * 2, Math.min(fullSpan, span * factor));
+        let lo = anchor - newSpan * frac;
+        let hi = lo + newSpan;
+        applyChartView(lo, hi, newSpan < fullSpan * 0.999);
+      }, { passive: false, signal: ac.signal });
+
+      let drag = null;
+      el.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || !chartState.view) return;
+        const v = chartState.view;
+        drag = { startX: e.clientX, xMin: v.xMin, xMax: v.xMax, width: el.clientWidth || 1 };
+        e.preventDefault();
+      }, { signal: ac.signal });
+      window.addEventListener('mousemove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.startX;
+        if (Math.abs(dx) < 2) return;
+        const v = chartState.view;
+        const span = drag.xMax - drag.xMin;
+        const dt = -(dx / Math.max(1, drag.width)) * span;
+        let lo = drag.xMin + dt;
+        let hi = drag.xMax + dt;
+        if (lo < v.fullXMin) { lo = v.fullXMin; hi = lo + span; }
+        if (hi > v.fullXMax) { hi = v.fullXMax; lo = hi - span; }
+        applyChartView(lo, hi, true);
+      }, { signal: ac.signal });
+      window.addEventListener('mouseup', () => { drag = null; }, { signal: ac.signal });
+      el.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        resetChartAutoFit();
+      }, { signal: ac.signal });
+    }
+
     async function loadChartData() {
       const el = $('chart');
       const errEl = $('chart-error');
@@ -392,8 +582,10 @@
       if (errEl) errEl.textContent = '';
       const sym = chartState.selected;
       const iv = chartState.interval;
+      const bars = chartState.window === 'all' ? 500 : (parseInt(chartState.window, 10) || 100);
+      const fetchLimit = chartState.window === 'all' ? 500 : Math.max(200, bars);
       try {
-        const url = '/chart-data?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(iv) + '&limit=200';
+        const url = '/chart-data?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(iv) + '&limit=' + fetchLimit;
         const res = await api(url);
         if (!res.ok) {
           let msg = 'Could not load price data (HTTP ' + res.status + ')';
@@ -402,15 +594,16 @@
           return;
         }
         const data = await res.json();
-        const klines = (data.klines || []).map((k) => ({
+        const allKlines = (data.klines || []).map((k) => ({
           time: new Date(field(k, 'time') || field(k, 'OpenTime')).getTime() / 1000,
           close: Number(field(k, 'close') ?? field(k, 'Close')),
         })).filter((k) => Number.isFinite(k.time) && Number.isFinite(k.close));
-        klines.sort((a, b) => a.time - b.time);
-        if (!klines.length) {
+        allKlines.sort((a, b) => a.time - b.time);
+        if (!allKlines.length) {
           if (errEl) errEl.textContent = 'No price data for ' + sym;
           return;
         }
+        const klines = chartState.window === 'all' ? allKlines : allKlines.slice(-bars);
         const xs = klines.map((k) => k.time);
         const ys = klines.map((k) => k.close);
         const buys = new Array(xs.length).fill(null);
@@ -432,7 +625,31 @@
           botId: field(o, 'botId') || field(o, 'BotID') || '',
         })).filter((o) => o.price > 0);
         chartState.orders = orders;
-        chartState.lastData = { xs, ys, buys, sells, orders, symbol: sym, interval: iv };
+
+        // Work out the visible time window and a padded Y range so the price
+        // line always uses the chart height instead of looking squashed.
+        const key = sym + '|' + iv + '|' + chartState.window;
+        const sameContext = chartState.dataKey === key;
+        chartState.barSeconds = medianBarSeconds(xs);
+        const padX = chartState.barSeconds * 0.6;
+        const fullXMin = xs[0] - padX;
+        const fullXMax = xs[xs.length - 1] + padX;
+        const prev = chartState.view || {};
+        let xMin = fullXMin, xMax = fullXMax, zoomed = false;
+        if (sameContext && prev.zoomed && prev.xMax > prev.xMin) {
+          const fullSpan = fullXMax - fullXMin;
+          const span = Math.min(fullSpan, prev.xMax - prev.xMin);
+          xMin = Math.max(fullXMin, Math.min(prev.xMin, fullXMax - span));
+          xMax = xMin + span;
+          zoomed = span < fullSpan * 0.999 || Math.abs(xMin - fullXMin) > 1e-6;
+        }
+        const yr = computeYRange(xs, ys, buys, sells, xMin, xMax);
+        chartState.view = {
+          xMin, xMax, yMin: yr[0], yMax: yr[1],
+          fullXMin, fullXMax, zoomed,
+        };
+        chartState.dataKey = key;
+        chartState.lastData = { xs, ys, buys, sells, orders, symbol: sym, interval: iv, window: chartState.window };
 
         const label = $('chart-symbol-label');
         if (label) label.textContent = sym + ' · ' + iv;
@@ -448,25 +665,50 @@
         }
 
         if (!window.uPlot) return;
+        if (chartState.abort) {
+          try { chartState.abort.abort(); } catch (_) {}
+          chartState.abort = null;
+        }
         if (chartState.chart) {
           try { chartState.chart.destroy(); } catch (_) {}
           chartState.chart = null;
         }
         el.innerHTML = '';
         const width = el.clientWidth || 800;
+        const height = chartHeight(el);
         const opts = {
           width,
-          height: 320,
-          scales: { x: { time: true } },
+          height,
+          legend: { show: false },
+          cursor: { drag: { x: false, y: false, setScale: false } },
+          scales: {
+            x: { time: true, auto: false, range: () => [chartState.view.xMin, chartState.view.xMax] },
+            y: { auto: false, range: () => [chartState.view.yMin, chartState.view.yMax] },
+          },
+          axes: [
+            {
+              stroke: '#8b93a1', font: '11px system-ui, sans-serif',
+              grid: { stroke: 'rgba(148,163,184,0.10)', width: 1, dash: [4, 4] },
+              ticks: { stroke: '#2a3444', width: 1, size: 4 },
+            },
+            {
+              stroke: '#8b93a1', font: '11px system-ui, sans-serif', size: 68,
+              grid: { stroke: 'rgba(148,163,184,0.13)', width: 1, dash: [4, 4] },
+              ticks: { stroke: '#2a3444', width: 1, size: 4 },
+            },
+          ],
           series: [
             {},
-            { label: 'Price', stroke: '#93c5fd', width: 1.5 },
+            { label: 'Price', stroke: '#60a5fa', width: 2, fill: 'rgba(96,165,250,0.08)' },
             { label: 'Buy', stroke: '#4ade80', width: 0, show: true, points: { show: true, size: 8, fill: '#4ade80', stroke: '#14532d' } },
             { label: 'Sell', stroke: '#f87171', width: 0, show: true, points: { show: true, size: 8, fill: '#f87171', stroke: '#7f1d1d' } },
           ],
           hooks: { draw: [function (u) { drawOrderLines(u, orders); }] },
         };
-        chartState.chart = new window.uPlot(opts, [xs, ys, buys, sells], el);
+        const chart = new window.uPlot(opts, [xs, ys, buys, sells], el);
+        chartState.chart = chart;
+        attachChartInteraction(chart, chart.over || chart.root);
+        updateScaleUi();
       } catch (e) {
         if (errEl) errEl.textContent = e.message || String(e);
       }
@@ -483,6 +725,7 @@
           chartState.extra.push(sym);
           localStorage.setItem('gullveig.chart.extra', JSON.stringify(chartState.extra));
         }
+        if (chartState.selected !== sym) chartState.view.zoomed = false;
         chartState.selected = sym;
         localStorage.setItem('gullveig.chart.symbol', sym);
         if (inp) inp.value = '';
@@ -492,16 +735,34 @@
     }
     document.querySelectorAll('#interval-buttons button').forEach((b) => {
       b.addEventListener('click', () => {
+        if (chartState.interval !== b.dataset.interval) chartState.view.zoomed = false;
         chartState.interval = b.dataset.interval || '5m';
         localStorage.setItem('gullveig.chart.interval', chartState.interval);
         renderIntervalButtons();
         loadChartData();
       });
     });
+    document.querySelectorAll('#window-buttons button[data-window]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const w = b.dataset.window || '100';
+        if (chartState.window !== w) chartState.view.zoomed = false;
+        chartState.window = w;
+        localStorage.setItem('gullveig.chart.bars', w);
+        renderWindowButtons();
+        loadChartData();
+      });
+    });
+    const autofitBtn = $('chart-autofit');
+    if (autofitBtn) {
+      autofitBtn.addEventListener('click', () => {
+        if (chartState.chart && chartState.lastData) resetChartAutoFit();
+        else loadChartData();
+      });
+    }
     window.addEventListener('resize', () => {
       if (chartState.chart) {
         const el = $('chart');
-        if (el) chartState.chart.setSize({ width: el.clientWidth || 800, height: 320 });
+        if (el) chartState.chart.setSize({ width: el.clientWidth || 800, height: chartHeight(el) });
       }
     });
 

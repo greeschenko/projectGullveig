@@ -14,7 +14,7 @@ func OpenOrders(state any) []OrderView {
 	case []OrderView:
 		out = append(out, v...)
 	case map[string]any:
-		for _, key := range []string{"grid", "order"} {
+		for _, key := range []string{"grid", "order", "orders"} {
 			if sub, ok := v[key]; ok && sub != nil {
 				out = append(out, OpenOrders(sub)...)
 			}

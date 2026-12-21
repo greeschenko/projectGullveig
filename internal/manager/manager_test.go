@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,6 +194,8 @@ type fakePersist struct {
 	savedTrades int
 	audits      int
 	equities    int
+	lastAction  string
+	lastDetail  string
 }
 
 func (f *fakePersist) SaveBot(id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error {
@@ -206,6 +209,8 @@ func (f *fakePersist) SaveTrade(botID, symbol, side string, price, qty, fee floa
 }
 func (f *fakePersist) Audit(actor, action, detail string, ts time.Time) error {
 	f.audits++
+	f.lastAction = action
+	f.lastDetail = detail
 	return nil
 }
 func (f *fakePersist) SaveEquity(botID string, ts time.Time, netWorth, realized, unrealized, drawdown float64) error {
@@ -586,5 +591,60 @@ func TestStatusSnapshot(t *testing.T) {
 	}
 	if st.Portfolio.TotalNetWorth <= 0 {
 		t.Fatalf("portfolio missing: %+v", st)
+	}
+}
+
+type eventStrategy struct {
+	testStrategy
+	events []strategy.ProtectionEvent
+}
+
+func (e *eventStrategy) DrainEvents() []strategy.ProtectionEvent {
+	out := e.events
+	e.events = nil
+	return out
+}
+
+func TestProtectionEventsAuditedAndPublished(t *testing.T) {
+	strat := &eventStrategy{events: []strategy.ProtectionEvent{{
+		Type: "grid.paused", Reason: "max_shifts", Price: 1500, PausePrice: 1500,
+		Drawdown: 120, MaxLoss: 100, ShiftsUsed: 2, MaxShifts: 2,
+		Time: time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC),
+	}}}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	var gotType string
+	var gotData map[string]any
+	m.SetEventSink(func(eventType string, data map[string]any) {
+		gotType = eventType
+		gotData = data
+	})
+	id, err := m.Start(context.Background(), req("ETHUSDT", 100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	startAudits := fp.audits
+	m.SyncOnce(context.Background())
+	if fp.audits != startAudits+1 {
+		t.Fatalf("audits = %d, want %d (protection event audited once)", fp.audits, startAudits+1)
+	}
+	if fp.lastAction != "grid.paused" || !strings.Contains(fp.lastDetail, id) || !strings.Contains(fp.lastDetail, "reason=max_shifts") {
+		t.Fatalf("audit action=%q detail=%q", fp.lastAction, fp.lastDetail)
+	}
+	if gotType != "grid.paused" {
+		t.Fatalf("published event type = %q", gotType)
+	}
+	if gotData["bot"] != id || gotData["symbol"] != "ETHUSDT" || gotData["reason"] != "max_shifts" {
+		t.Fatalf("published data = %+v", gotData)
+	}
+	// Events are drained: the next sync does not duplicate them.
+	m.SyncOnce(context.Background())
+	if fp.audits != startAudits+1 {
+		t.Fatalf("event duplicated on next sync: audits=%d", fp.audits)
 	}
 }

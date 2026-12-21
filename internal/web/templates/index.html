@@ -24,16 +24,28 @@
     </div>
     <div class="chart-controls">
       <div id="pair-chips" class="chips"></div>
+      <form id="add-pair-form" class="inline compact">
+        <input id="add-pair-input" placeholder="Add pair, e.g. SOLUSDT" maxlength="24" autocomplete="off">
+        <button type="submit">+ Add</button>
+      </form>
+    </div>
+    <div class="chart-toolbar">
       <div class="interval-group" id="interval-buttons">
+        <span class="toolbar-label">Timeframe</span>
         <button type="button" data-interval="1m">1m</button>
         <button type="button" data-interval="5m">5m</button>
         <button type="button" data-interval="15m">15m</button>
         <button type="button" data-interval="1h">1h</button>
       </div>
-      <form id="add-pair-form" class="inline compact">
-        <input id="add-pair-input" placeholder="Add pair, e.g. SOLUSDT" maxlength="24" autocomplete="off">
-        <button type="submit">+ Add</button>
-      </form>
+      <div class="window-group" id="window-buttons">
+        <span class="toolbar-label">Show</span>
+        <button type="button" data-window="50">50 bars</button>
+        <button type="button" data-window="100">100 bars</button>
+        <button type="button" data-window="200">200 bars</button>
+        <button type="button" data-window="all">All</button>
+      </div>
+      <button type="button" id="chart-autofit" class="autofit-btn active" title="Reset zoom and auto-fit prices to the visible candles">Auto-fit ✓</button>
+      <span id="chart-scale-hint" class="chart-scale-hint">Auto-fit · Y fits visible prices</span>
     </div>
     <div id="chart" class="market-chart"></div>
     <div id="chart-error" class="error"></div>
@@ -42,6 +54,7 @@
       <span><i class="legend-dot sell"></i> Sell trade</span>
       <span><i class="legend-line buy"></i> Open buy order</span>
       <span><i class="legend-line sell"></i> Open sell order</span>
+      <span class="muted">Scroll to zoom · drag to pan · double-click to auto-fit</span>
     </div>
   </section>
 
@@ -95,6 +108,12 @@
         <label class="w-grid">Price range<input id="w-priceRange" type="number" value="60" step="1"></label>
         <label class="w-grid">Grid steps<input id="w-gridSize" type="number" value="12" step="1"></label>
         <label class="w-grid">Amount per order<input id="w-tradeAmount" type="number" value="0.01" step="0.001"></label>
+        <label class="w-protect">Max loss before protection (USDT)<input id="w-maxLoss" type="number" value="{{printf "%.0f" .GridDefaults.MaxLoss}}" step="1" title="Shift the grid when loss from peak profit exceeds this amount; 0 disables"></label>
+        <label class="w-protect">Max grid shifts<input id="w-maxShifts" type="number" value="{{.GridDefaults.MaxShifts}}" step="1" title="Pause protection after this many shifts; 0 means unlimited"></label>
+        <label class="w-protect">Pause duration (minutes)<input id="w-pauseDurationMin" type="number" value="{{printf "%.0f" .GridDefaults.PauseDurationMin}}" step="1" title="After a pause, restart after this time even without a price move"></label>
+        <label class="w-protect">Resume after price move (%)<input id="w-priceChangeThresholdPct" type="number" value="{{printf "%.2f" .GridDefaults.PriceChangeThresholdPct}}" step="0.05" title="Restart a paused grid after price moves this percent from the pause price"></label>
+        <label class="w-protect">Recenter after × range<input id="w-shiftThresholdMultiplier" type="number" value="{{printf "%.1f" .GridDefaults.ShiftThresholdMultiplier}}" step="0.5" title="Move the grid center when price leaves the center by this multiple of price range; 0 disables"></label>
+        <label class="w-protect">Min seconds between shifts<input id="w-minShiftInterval" type="number" value="{{printf "%.0f" .GridDefaults.MinShiftIntervalSec}}" step="5" title="Cooldown between loss-driven grid shifts"></label>
         <label class="w-guard">Guard lookback (ticks)<input id="w-lookback" type="number" value="20"></label>
         <label class="w-guard">Pause above trend %<input id="w-maxTrendPct" type="number" value="2" step="0.1"></label>
         <label class="w-guard">Pause above volatility %<input id="w-maxVolPct" type="number" value="0.5" step="0.1"></label>

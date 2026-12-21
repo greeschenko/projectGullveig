@@ -212,3 +212,15 @@ func (b *Bot) Describe() string {
 	}
 	return "Running " + s.Name() + " strategy."
 }
+
+// DrainEvents returns pending protection events from the strategy (empty when
+// the strategy does not report events).
+func (b *Bot) DrainEvents() []strategy.ProtectionEvent {
+	b.mu.Lock()
+	s := b.strategy
+	b.mu.Unlock()
+	if r, ok := s.(strategy.ProtectionReporter); ok {
+		return r.DrainEvents()
+	}
+	return nil
+}

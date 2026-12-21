@@ -34,6 +34,7 @@ type Server struct {
 	backtestFn    BacktestFunc
 	settingsSaver func(manager.RiskLimits) error
 	symbols       []string
+	gridDefaults  strategy.GridProtection
 
 	audit           AuditFunc
 	trades          TradesFunc
@@ -86,9 +87,34 @@ func (s *Server) SetSymbols(syms []string) { s.symbols = syms }
 
 func New(mgr *manager.Manager, bus *events.Bus) *Server {
 	return &Server{
-		mgr:  mgr,
-		hub:  NewHub(bus),
-		tmpl: template.Must(template.ParseFS(templatesFS, "templates/*.html")),
+		mgr:          mgr,
+		hub:          NewHub(bus),
+		tmpl:         template.Must(template.ParseFS(templatesFS, "templates/*.html")),
+		gridDefaults: strategy.DefaultGridProtection(),
+	}
+}
+
+// SetGridDefaults sets the grid protection defaults shown in the start wizard.
+func (s *Server) SetGridDefaults(p strategy.GridProtection) { s.gridDefaults = p }
+
+type gridDefaultsView struct {
+	MaxLoss                  float64
+	MaxShifts                int
+	PauseDurationMin         float64
+	PriceChangeThresholdPct  float64
+	ShiftThresholdMultiplier float64
+	MinShiftIntervalSec      float64
+}
+
+func (s *Server) gridDefaultsView() gridDefaultsView {
+	p := s.gridDefaults
+	return gridDefaultsView{
+		MaxLoss:                  p.MaxLoss,
+		MaxShifts:                p.MaxShifts,
+		PauseDurationMin:         p.PauseDuration.Minutes(),
+		PriceChangeThresholdPct:  p.PriceChangeThreshold * 100,
+		ShiftThresholdMultiplier: p.ShiftThresholdMultiplier,
+		MinShiftIntervalSec:      p.MinShiftInterval.Seconds(),
 	}
 }
 
@@ -179,6 +205,7 @@ type dashboardData struct {
 	Realized       float64
 	Unrealized     float64
 	Fees           float64
+	GridDefaults   gridDefaultsView
 	Error          string
 }
 
@@ -221,6 +248,7 @@ func (s *Server) buildData(errMsg string) dashboardData {
 		ReservedQuote: s.mgr.ReservedQuote(), AvailableQuote: s.mgr.AvailableQuote(),
 		NetWorth: p.TotalNetWorth, InitialWorth: p.InitialWorth, TotalPnL: p.TotalPnL, ReturnPct: p.ReturnPct,
 		Realized: p.Realized, Unrealized: p.Unrealized, Fees: p.Fees, Error: errMsg,
+		GridDefaults: s.gridDefaultsView(),
 	}
 }
 
@@ -253,11 +281,11 @@ func (s *Server) handleUIStart(w http.ResponseWriter, r *http.Request) {
 	}
 	switch strategy {
 	case "grid":
-		addNum("priceRange")
-		addNum("gridSize")
-		addNum("tradeAmount")
+		for _, n := range []string{"priceRange", "gridSize", "tradeAmount", "maxLoss", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
+			addNum(n)
+		}
 	case "grid_guarded":
-		for _, n := range []string{"priceRange", "gridSize", "tradeAmount", "lookback", "maxTrendPct", "maxVolPct"} {
+		for _, n := range []string{"priceRange", "gridSize", "tradeAmount", "maxLoss", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval", "lookback", "maxTrendPct", "maxVolPct"} {
 			addNum(n)
 		}
 	case "dca":
