@@ -219,14 +219,247 @@
         } finally {
           refreshAll();
         }
+        return;
+      }
+      if (t.closest('#review-now')) {
+        const btn = t.closest('#review-now');
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const statusEl = $('review-status');
+        if (statusEl) statusEl.textContent = 'Review requested…';
+        try {
+          const res = await api('/agent/review/run', { method: 'POST', body: '{}' });
+          if (!res.ok) {
+            let msg = 'Could not start a review (HTTP ' + res.status + ')';
+            try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+            if (statusEl) statusEl.textContent = msg;
+          }
+        } catch (e) {
+          if (statusEl) statusEl.textContent = e.message || String(e);
+        } finally {
+          setTimeout(loadOpportunities, 500);
+          setTimeout(loadOpportunities, 1500);
+          setTimeout(loadOpportunities, 3500);
+        }
+        return;
+      }
+      const startWatch = t.closest('.js-start-watch');
+      if (startWatch) {
+        const id = startWatch.dataset.plan || '';
+        startWatch.disabled = true;
+        try {
+          const res = await api('/watch-plans/' + encodeURIComponent(id) + '/start', { method: 'POST', body: '{}' });
+          if (!res.ok) {
+            let msg = 'Could not start the bot (HTTP ' + res.status + ')';
+            try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+            window.alert(msg);
+          }
+        } catch (e) {
+          window.alert(e.message || String(e));
+        } finally {
+          loadOpportunities();
+          refreshAll();
+        }
+        return;
+      }
+      const cancelWatch = t.closest('.js-cancel-watch');
+      if (cancelWatch) {
+        const id = cancelWatch.dataset.plan || '';
+        if (!window.confirm('Cancel this watch plan? The system will stop waiting for these conditions.')) return;
+        cancelWatch.disabled = true;
+        try {
+          await api('/watch-plans/' + encodeURIComponent(id), {
+            method: 'DELETE',
+            body: JSON.stringify({ reason: 'cancelled from dashboard' }),
+          });
+        } finally {
+          loadOpportunities();
+        }
+        return;
       }
     });
+
+    // ---- Waiting for opportunity (watch plans + periodic review) ----
+    function fmtLocal(ts) {
+      const d = new Date(ts);
+      if (isNaN(d.getTime()) || d.getFullYear() < 2000) return '';
+      return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function prettyStrategy(name) {
+      const map = { grid: 'Grid', grid_guarded: 'Guarded grid', dca: 'DCA + take-profit', momentum: 'Momentum' };
+      return map[name] || String(name || 'Strategy');
+    }
+
+    function watchStatusInfo(status) {
+      const map = {
+        watching: { label: 'Watching', cls: 'neutral' },
+        ready: { label: 'Ready for review', cls: 'ok' },
+        started: { label: 'Bot started', cls: 'ok' },
+        expired: { label: 'Expired', cls: 'warn' },
+        cancelled: { label: 'Cancelled', cls: 'neutral' },
+        blocked: { label: 'Blocked', cls: 'crit' },
+      };
+      return map[status] || { label: String(status || 'Unknown'), cls: 'neutral' };
+    }
+
+    function approvalLabel(mode) {
+      const map = { agent_review: 'Assistant review', notify: 'Notify only', auto: 'Auto-start' };
+      return map[mode] || String(mode || '');
+    }
+
+    function renderWatchItem(plan) {
+      const li = document.createElement('li');
+      li.className = 'watch-item';
+      li.dataset.planId = plan.id || '';
+
+      const head = document.createElement('div');
+      head.className = 'watch-item-head';
+      const title = document.createElement('span');
+      title.className = 'watch-title';
+      title.textContent = (plan.symbol || '') + ' · ' + prettyStrategy(plan.strategy);
+      head.appendChild(title);
+      const info = watchStatusInfo(plan.status);
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + info.cls;
+      badge.textContent = info.label;
+      head.appendChild(badge);
+      const idEl = document.createElement('span');
+      idEl.className = 'watch-id';
+      idEl.textContent = plan.id || '';
+      head.appendChild(idEl);
+      li.appendChild(head);
+
+      if (plan.progress) {
+        const progress = document.createElement('p');
+        progress.className = 'watch-progress';
+        progress.textContent = 'Watcher: ' + plan.progress;
+        li.appendChild(progress);
+      }
+      if (plan.error) {
+        const err = document.createElement('p');
+        err.className = 'watch-reason';
+        err.style.color = '#fca5a5';
+        err.textContent = 'Error: ' + plan.error;
+        li.appendChild(err);
+      }
+      const reasonText = plan.reason ? 'Waiting for: ' + plan.reason : '';
+      if (reasonText) {
+        const reason = document.createElement('p');
+        reason.className = 'watch-reason';
+        reason.textContent = reasonText;
+        li.appendChild(reason);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'watch-meta';
+      const addMeta = (text) => {
+        if (!text) return;
+        const span = document.createElement('span');
+        span.textContent = text;
+        meta.appendChild(span);
+      };
+      const budgetParts = [];
+      if (Number(plan.budgetQuote) > 0) budgetParts.push(Number(plan.budgetQuote).toFixed(2) + ' USDT');
+      if (Number(plan.budgetBase) > 0) budgetParts.push(Number(plan.budgetBase).toFixed(4) + ' base');
+      addMeta(budgetParts.length ? 'Budget: ' + budgetParts.join(' + ') : '');
+      addMeta('Decision: ' + approvalLabel(plan.approvalMode));
+      addMeta(plan.expiresAt ? 'Expires: ' + fmtLocal(plan.expiresAt) : '');
+      addMeta(plan.lastCheckedAt ? 'Last checked: ' + fmtLocal(plan.lastCheckedAt) : '');
+      if (meta.childNodes.length) li.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'watch-actions';
+      if (plan.status === 'started' && plan.botId) {
+        const link = document.createElement('a');
+        link.className = 'btn-link';
+        link.href = '/ui/bots/' + encodeURIComponent(plan.botId);
+        link.textContent = 'Open bot ' + plan.botId;
+        actions.appendChild(link);
+      } else if (['watching', 'ready', 'blocked'].includes(plan.status)) {
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'small js-start-watch';
+        startBtn.dataset.plan = plan.id || '';
+        startBtn.textContent = 'Start now';
+        actions.appendChild(startBtn);
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'small danger js-cancel-watch';
+        cancelBtn.dataset.plan = plan.id || '';
+        cancelBtn.textContent = 'Cancel';
+        actions.appendChild(cancelBtn);
+      }
+      if (actions.childNodes.length) li.appendChild(actions);
+      return li;
+    }
+
+    function renderReviewStatus(review) {
+      const nextEl = $('review-next');
+      const statusEl = $('review-status');
+      const btn = $('review-now');
+      if (!review) {
+        if (nextEl) nextEl.textContent = 'Next assistant review: —';
+        if (statusEl) statusEl.textContent = '';
+        if (btn) btn.disabled = false;
+        return;
+      }
+      const settings = review.settings || {};
+      const running = !!review.running;
+      if (btn) btn.disabled = running;
+      if (nextEl) {
+        if (running) nextEl.textContent = 'Assistant review running…';
+        else if (settings.enabled === false) nextEl.textContent = 'Scheduled assistant reviews are paused';
+        else nextEl.textContent = 'Next assistant review: ' + (fmtLocal(review.nextReviewAt) || '—');
+      }
+      if (!statusEl) return;
+      if (running) {
+        statusEl.textContent = 'The assistant is reviewing the market and watch plans…';
+        return;
+      }
+      const parts = [];
+      if (review.lastFinishedAt) {
+        parts.push('Last review: ' + fmtLocal(review.lastFinishedAt) + (review.lastStatus ? ' (' + review.lastStatus + ')' : ''));
+      }
+      if (review.lastError) parts.push('Error: ' + review.lastError);
+      else if (review.lastResponse) parts.push(review.lastResponse.slice(0, 220));
+      const maxPerDay = review.maxPerDay || settings.maxPerDay || '—';
+      parts.push('Reviews today: ' + (Number(review.countToday) || 0) + '/' + maxPerDay);
+      statusEl.textContent = parts.join(' · ');
+      statusEl.title = review.lastResponse || review.lastError || '';
+    }
+
+    async function loadOpportunities() {
+      const list = $('watch-list');
+      if (!list) return;
+      try {
+        const [plansRes, reviewRes] = await Promise.all([
+          api('/watch-plans'),
+          api('/agent/review').catch(() => null),
+        ]);
+        const planData = plansRes && plansRes.ok ? await plansRes.json() : { plans: [] };
+        const plans = Array.isArray(planData.plans) ? planData.plans : [];
+        if (reviewRes && reviewRes.ok) renderReviewStatus(await reviewRes.json());
+        else renderReviewStatus(null);
+        list.innerHTML = '';
+        if (!plans.length) {
+          const empty = document.createElement('li');
+          empty.className = 'watch-empty';
+          empty.textContent = 'Nothing on watch right now. When the assistant decides to wait for better market conditions, its watch plan appears here.';
+          list.appendChild(empty);
+          return;
+        }
+        plans.slice().sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          .forEach((plan) => list.appendChild(renderWatchItem(plan)));
+      } catch (_) {}
+    }
 
     function refreshAll() {
       if (window.htmx) window.htmx.trigger(document.body, 'refresh');
       updateResults();
       loadActivity();
       loadChartData();
+      loadOpportunities();
     }
 
     // ---- Results ----
@@ -843,7 +1076,9 @@
     loadSymbols().then(loadChartData);
     updateResults();
     loadActivity();
+    loadOpportunities();
     setInterval(loadActivity, 10000);
+    setInterval(loadOpportunities, 5000);
     setInterval(updateResults, 5000);
     setInterval(() => { if (!document.hidden) loadChartData(); }, 15000);
   }

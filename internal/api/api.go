@@ -24,6 +24,7 @@ import (
 	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/templates"
+	"greeschenko/projectGullveig/internal/watch"
 )
 
 var errNoKlines = errors.New("klines source not configured")
@@ -127,6 +128,8 @@ type Server struct {
 	analyticsFn       func(ctx context.Context, period string, from, to time.Time) (analytics.Report, error)
 	templatesList     []templates.Template
 	templatesSaver    func([]templates.Template) error
+	watchEngine       *watch.Engine
+	reviewSched       *watch.Scheduler
 }
 
 // AccountBalance is a full account asset balance view for /balances.
@@ -205,6 +208,12 @@ func (s *Server) SetAutomation(eng *automation.Engine) { s.automation = eng }
 
 // SetAutomationRulesSaver persists automation rules.
 func (s *Server) SetAutomationRulesSaver(f func([]automation.Rule) error) { s.rulesSaver = f }
+
+// SetWatchEngine attaches the persisted watch-plan engine.
+func (s *Server) SetWatchEngine(eng *watch.Engine) { s.watchEngine = eng }
+
+// SetReviewScheduler attaches the periodic agent review scheduler.
+func (s *Server) SetReviewScheduler(sched *watch.Scheduler) { s.reviewSched = sched }
 
 // SetAnalytics attaches the portfolio analytics source.
 func (s *Server) SetAnalytics(f func(ctx context.Context, period string, from, to time.Time) (analytics.Report, error)) {
@@ -301,6 +310,15 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /automation/rules", s.handlePutAutomationRules)
 	mux.HandleFunc("POST /automation/evaluate", s.handleEvaluateAutomation)
 	mux.HandleFunc("GET /automation/results", s.handleAutomationResults)
+	mux.HandleFunc("GET /watch-plans", s.handleListWatchPlans)
+	mux.HandleFunc("POST /watch-plans", s.handleCreateWatchPlan)
+	mux.HandleFunc("GET /watch-plans/{id}", s.handleGetWatchPlan)
+	mux.HandleFunc("PATCH /watch-plans/{id}", s.handleUpdateWatchPlan)
+	mux.HandleFunc("DELETE /watch-plans/{id}", s.handleCancelWatchPlan)
+	mux.HandleFunc("POST /watch-plans/{id}/start", s.handleStartWatchPlan)
+	mux.HandleFunc("GET /agent/review", s.handleAgentReviewStatus)
+	mux.HandleFunc("PUT /agent/review/settings", s.handlePutAgentReviewSettings)
+	mux.HandleFunc("POST /agent/review/run", s.handleRunAgentReview)
 	mux.HandleFunc("GET /alerts", s.handleAlerts)
 	mux.HandleFunc("POST /alerts/{id}/ack", s.handleAckAlert)
 	mux.HandleFunc("POST /alerts/{id}/ignore", s.handleIgnoreAlert)

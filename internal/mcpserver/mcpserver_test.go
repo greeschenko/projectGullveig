@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
+	"greeschenko/projectGullveig/internal/watch"
 )
 
 type noopBroker struct{}
@@ -52,7 +54,7 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 		},
 		func(string, strategy.Broker) (strategy.Strategy, error) { return testStrategy{}, nil },
 	)
-	srv := api.New(mgr, nil)
+	srv := api.New(mgr, func(context.Context, string) (float64, error) { return 2000, nil })
 	srv.SetBus(events.NewBus(10))
 	srv.SetSymbols([]string{"ETHUSDT"})
 	srv.SetKlines(func(context.Context, string, string, int) ([]exchange.Kline, error) {
@@ -93,6 +95,26 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 		}
 		return out, nil
 	})
+	watchEng := watch.NewEngine(func(_ context.Context, symbol string) (watch.Snapshot, error) {
+		return watch.Snapshot{Symbol: symbol, Price: 2000, ATR: 20, Volatility: 0.004, TrendPct: 0.5, RangePct: 2, Regime: "range"}, nil
+	})
+	watchEng.SetStartFunc(func(ctx context.Context, p watch.Plan, price float64) (string, string, error) {
+		id, err := mgr.Start(ctx, manager.StartRequest{
+			Symbol: p.Symbol, Strategy: p.Strategy, Params: p.Params,
+			BudgetQuote: p.BudgetQuote, BudgetBase: p.BudgetBase, Interval: time.Hour, StartPrice: price,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		rec, _ := mgr.Get(id)
+		return id, rec.RunID, nil
+	})
+	reviewSched := watch.NewScheduler(func(context.Context, string) (string, error) {
+		return "Decision: wait (test)", nil
+	}, func() []string { return watchEng.Summary() })
+	srv.SetWatchEngine(watchEng)
+	srv.SetReviewScheduler(reviewSched)
+
 	testActions = actions
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -137,6 +159,8 @@ func TestMCPToolsListed(t *testing.T) {
 		"get_market_forecast", "get_news_sentiment",
 		"get_status", "get_reconcile", "get_audit", "get_trades", "get_equity", "get_decisions",
 		"get_agent_actions", "list_strategies",
+		"list_watch_plans", "create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan",
+		"get_agent_review_status", "set_agent_review_settings", "run_agent_review",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -263,4 +287,96 @@ func contentText(cs []mcp.Content) string {
 		}
 	}
 	return b.String()
+}
+
+func TestWatchAndReviewMCPTools(t *testing.T) {
+	cl := newDaemon(t)
+	ic := newClient(t, cl)
+	ctx := context.Background()
+
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: name, Arguments: args}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return contentText(r.Content)
+	}
+	decode := func(txt string) map[string]any {
+		t.Helper()
+		var out map[string]any
+		if err := json.Unmarshal([]byte(txt), &out); err != nil {
+			t.Fatalf("decode %q: %v", txt, err)
+		}
+		return out
+	}
+
+	created := decode(call("create_watch_plan", map[string]any{
+		"symbol": "ETHUSDT", "strategy": "grid", "budgetQuote": 100.0,
+		"regime": "range,low_vol", "minAtr": 5.0, "confirmChecks": 2, "expiresInHours": 2.0,
+		"priceRange": 60.0, "gridSize": 12.0, "reason": "waiting for calm range",
+	}))
+	plan := created["plan"].(map[string]any)
+	id, _ := plan["id"].(string)
+	if id == "" || plan["status"] != "watching" || plan["approvalMode"] != "agent_review" {
+		t.Fatalf("created plan = %v", plan)
+	}
+	cond := plan["conditions"].(map[string]any)
+	if len(cond["regime"].([]any)) != 2 || cond["minAtr"].(float64) != 5 || cond["confirmChecks"].(float64) != 2 {
+		t.Fatalf("conditions = %v", cond)
+	}
+	if params := plan["params"].(map[string]any); params["priceRange"].(float64) != 60 || params["gridSize"].(float64) != 12 {
+		t.Fatalf("params = %v", params)
+	}
+
+	listed := call("list_watch_plans", nil)
+	if !strings.Contains(listed, id) {
+		t.Fatalf("list_watch_plans missing %s: %s", id, listed)
+	}
+
+	updated := decode(call("update_watch_plan", map[string]any{
+		"id": id, "budgetQuote": 120.0, "reason": "updated", "regime": "range", "confirmChecks": 1,
+	}))
+	up := updated["plan"].(map[string]any)
+	if up["budgetQuote"].(float64) != 120 || up["reason"] != "updated" {
+		t.Fatalf("updated plan = %v", up)
+	}
+
+	started := decode(call("start_watch_plan", map[string]any{"id": id}))
+	sp := started["plan"].(map[string]any)
+	if sp["status"] != "started" || sp["botId"] == "" {
+		t.Fatalf("started plan = %v", sp)
+	}
+
+	created2 := decode(call("create_watch_plan", map[string]any{"symbol": "BTCUSDT", "strategy": "dca"}))
+	id2 := created2["plan"].(map[string]any)["id"].(string)
+	cancelled := decode(call("cancel_watch_plan", map[string]any{"id": id2, "reason": "no longer needed"}))
+	if cancelled["plan"].(map[string]any)["status"] != "cancelled" {
+		t.Fatalf("cancelled plan = %v", cancelled)
+	}
+
+	st := decode(call("get_agent_review_status", nil))
+	if st["settings"].(map[string]any)["intervalSeconds"].(float64) != 900 {
+		t.Fatalf("review status = %v", st)
+	}
+	set := decode(call("set_agent_review_settings", map[string]any{"intervalSeconds": 600.0, "maxPerDay": 20.0}))
+	settings := set["settings"].(map[string]any)
+	if settings["intervalSeconds"].(float64) != 600 || settings["maxPerDay"].(float64) != 20 {
+		t.Fatalf("updated review settings = %v", settings)
+	}
+	run := decode(call("run_agent_review", nil))
+	if run["status"] != "started" {
+		t.Fatalf("run_agent_review = %v", run)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st = decode(call("get_agent_review_status", nil))
+		if st["lastStatus"] == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st["lastStatus"] != "done" || st["lastTrigger"] != "manual" {
+		t.Fatalf("manual review did not finish: %v", st)
+	}
 }

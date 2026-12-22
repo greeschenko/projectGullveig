@@ -19,6 +19,7 @@ import (
 	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/templates"
+	"greeschenko/projectGullveig/internal/watch"
 )
 
 type recenterStrat struct {
@@ -250,4 +251,133 @@ func TestAnalyticsAlertsAutomationEndpoints(t *testing.T) {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
+	mgr := testMgr()
+	eng := watch.NewEngine(func(context.Context, string) (watch.Snapshot, error) {
+		return watch.Snapshot{Symbol: "ETHUSDT", Price: 2000, ATR: 15, Volatility: 0.004, Regime: "range"}, nil
+	})
+	eng.SetStartFunc(func(ctx context.Context, p watch.Plan, price float64) (string, string, error) {
+		id, err := mgr.Start(ctx, manager.StartRequest{
+			Symbol: p.Symbol, Strategy: p.Strategy, Params: p.Params,
+			BudgetQuote: p.BudgetQuote, BudgetBase: p.BudgetBase,
+			Interval: time.Hour, StartPrice: price,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		rec, _ := mgr.Get(id)
+		return id, rec.RunID, nil
+	})
+	sched := watch.NewScheduler(func(context.Context, string) (string, error) {
+		return "Decision: wait; watch plan updated", nil
+	}, func() []string { return eng.Summary() })
+	sched.SetNow(time.Now)
+	srv := New(mgr, nil)
+	srv.SetWatchEngine(eng)
+	srv.SetReviewScheduler(sched)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, out := doJSON(t, http.MethodPost, ts.URL+"/watch-plans", map[string]any{
+		"symbol": "ethusdt", "strategy": "test", "budgetQuote": 100.0,
+		"conditions": map[string]any{"regime": []string{"range"}, "confirmChecks": 1},
+		"reason":     "waiting for range",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create plan = %d %v", resp.StatusCode, out)
+	}
+	plan, _ := out["plan"].(map[string]any)
+	id, _ := plan["id"].(string)
+	if id == "" || plan["status"] != "watching" {
+		t.Fatalf("plan = %v", plan)
+	}
+
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/watch-plans", nil)
+	if resp.StatusCode != http.StatusOK || len(out["plans"].([]any)) != 1 {
+		t.Fatalf("list plans = %d %v", resp.StatusCode, out)
+	}
+	resp, out = doJSON(t, http.MethodPatch, ts.URL+"/watch-plans/"+id, map[string]any{
+		"budgetQuote": 150.0, "reason": "slightly larger budget",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch plan = %d %v", resp.StatusCode, out)
+	}
+	if p := out["plan"].(map[string]any); p["budgetQuote"] != 150.0 || p["reason"] != "slightly larger budget" {
+		t.Fatalf("patched plan = %v", p)
+	}
+
+	eng.Evaluate(context.Background())
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/watch-plans/"+id, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get plan = %d %v", resp.StatusCode, out)
+	}
+	if p := out["plan"].(map[string]any); p["status"] != "ready" {
+		t.Fatalf("expected ready plan, got %v", p)
+	}
+	if results, _ := out["results"].([]any); len(results) == 0 {
+		t.Fatalf("missing plan results: %v", out)
+	}
+
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/watch-plans/"+id+"/start", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start plan = %d %v", resp.StatusCode, out)
+	}
+	if p := out["plan"].(map[string]any); p["status"] != "started" || p["botId"] == "" {
+		t.Fatalf("started plan = %v", p)
+	}
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/watch-plans/"+id, map[string]any{})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("cancel started plan status = %d", resp.StatusCode)
+	}
+
+	// A second plan can be cancelled; unknown ids are 404.
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/watch-plans", map[string]any{"symbol": "BTCUSDT", "strategy": "test"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create second plan = %d %v", resp.StatusCode, out)
+	}
+	id2 := out["plan"].(map[string]any)["id"].(string)
+	resp, out = doJSON(t, http.MethodDelete, ts.URL+"/watch-plans/"+id2, map[string]any{"reason": "changed mind"})
+	if resp.StatusCode != http.StatusOK || out["plan"].(map[string]any)["status"] != "cancelled" {
+		t.Fatalf("cancel plan = %d %v", resp.StatusCode, out)
+	}
+	if resp, _ = doJSON(t, http.MethodGet, ts.URL+"/watch-plans/missing", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing plan status = %d", resp.StatusCode)
+	}
+	if resp, _ = doJSON(t, http.MethodPost, ts.URL+"/watch-plans/missing/start", map[string]any{}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing start status = %d", resp.StatusCode)
+	}
+	if resp, _ = doJSON(t, http.MethodPost, ts.URL+"/watch-plans", map[string]any{"symbol": "ETHUSDT"}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid plan status = %d", resp.StatusCode)
+	}
+
+	// Agent review status/settings/run.
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/agent/review", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("review status = %d %v", resp.StatusCode, out)
+	}
+	if settings := out["settings"].(map[string]any); settings["intervalSeconds"].(float64) != 900 {
+		t.Fatalf("default review settings = %v", settings)
+	}
+	resp, out = doJSON(t, http.MethodPut, ts.URL+"/agent/review/settings", map[string]any{
+		"enabled": true, "intervalSeconds": 300.0, "maxPerDay": 5.0,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put review settings = %d %v", resp.StatusCode, out)
+	}
+	if s := out["settings"].(map[string]any); s["intervalSeconds"].(float64) != 300 || s["maxPerDay"].(float64) != 5 {
+		t.Fatalf("updated review settings = %v", s)
+	}
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/agent/review/run?wait=1", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("run review = %d %v", resp.StatusCode, out)
+	}
+	if rec := out["record"].(map[string]any); rec["status"] != "done" || rec["trigger"] != "manual" {
+		t.Fatalf("review record = %v", rec)
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/agent/review", nil)
+	if resp.StatusCode != http.StatusOK || out["lastStatus"] != "done" || len(out["history"].([]any)) != 1 {
+		t.Fatalf("review status after run = %d %v", resp.StatusCode, out)
+	}
 }

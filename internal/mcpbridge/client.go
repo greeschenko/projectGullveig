@@ -208,6 +208,108 @@ func (c *Client) AutomationResults(ctx context.Context) (map[string]any, error) 
 	return c.getJSON(ctx, "/automation/results")
 }
 
+// WatchPlans lists persisted watch plans and recent evaluation results.
+func (c *Client) WatchPlans(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/watch-plans")
+}
+
+// CreateWatchPlan creates a persisted watch plan.
+func (c *Client) CreateWatchPlan(ctx context.Context, body map[string]any) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/watch-plans", body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusCreated {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// UpdateWatchPlan partially updates a watch plan.
+func (c *Client) UpdateWatchPlan(ctx context.Context, id string, patch map[string]any) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPatch, "/watch-plans/"+url.PathEscape(id), patch)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// CancelWatchPlan cancels a watch plan.
+func (c *Client) CancelWatchPlan(ctx context.Context, id, reason string) (map[string]any, error) {
+	body := map[string]any{}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	status, data, err := c.do(ctx, http.MethodDelete, "/watch-plans/"+url.PathEscape(id), body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// StartWatchPlan starts a bot from a watch plan.
+func (c *Client) StartWatchPlan(ctx context.Context, id string, price float64) (map[string]any, error) {
+	body := map[string]any{}
+	if price > 0 {
+		body["price"] = price
+	}
+	status, data, err := c.do(ctx, http.MethodPost, "/watch-plans/"+url.PathEscape(id)+"/start", body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// AgentReviewStatus returns the periodic review scheduler status.
+func (c *Client) AgentReviewStatus(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/agent/review")
+}
+
+// SetAgentReviewSettings updates periodic review settings.
+func (c *Client) SetAgentReviewSettings(ctx context.Context, settings map[string]any) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPut, "/agent/review/settings", settings)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// RunAgentReview requests an immediate manual review.
+func (c *Client) RunAgentReviewNow(ctx context.Context) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/agent/review/run", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusAccepted && status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
 // AllocateBase market-buys base with quote from the free quote budget.
 func (c *Client) AllocateBase(ctx context.Context, symbol string, quoteAmount float64) (map[string]any, error) {
 	status, data, err := c.do(ctx, http.MethodPost, "/base/allocate", map[string]any{"symbol": symbol, "quoteAmount": quoteAmount})

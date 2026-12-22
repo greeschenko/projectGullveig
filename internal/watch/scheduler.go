@@ -1,0 +1,647 @@
+package watch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Review scheduler defaults. Reviews are intentionally rare: triggering the
+// LLM every few seconds would be expensive and noisy. The deterministic watcher
+// handles the market in between; the scheduler only asks the agent to decide
+// periodically or when a watch plan becomes ready.
+const (
+	DefaultReviewInterval = 15 * time.Minute
+	MinReviewInterval     = 5 * time.Minute
+	MaxReviewInterval     = 6 * time.Hour
+	DefaultReviewMaxDay   = 96
+	DefaultEventMinGap    = 60 * time.Second
+	DefaultRetryCooldown  = 5 * time.Minute
+	maxReviewHistory      = 20
+)
+
+// ErrReviewBusy is returned when a review is already running.
+var ErrReviewBusy = errors.New("an agent review is already running")
+
+// ReviewSettings configures the periodic agent review scheduler.
+type ReviewSettings struct {
+	Enabled         bool `json:"enabled"`
+	IntervalSeconds int  `json:"intervalSeconds"`
+	MaxPerDay       int  `json:"maxPerDay"`
+}
+
+func defaultReviewSettings() ReviewSettings {
+	return ReviewSettings{Enabled: true, IntervalSeconds: int(DefaultReviewInterval / time.Second), MaxPerDay: DefaultReviewMaxDay}
+}
+
+func normalizeReviewSettings(in ReviewSettings) ReviewSettings {
+	out := in
+	if out.IntervalSeconds <= 0 {
+		out.IntervalSeconds = int(DefaultReviewInterval / time.Second)
+	}
+	minSec := int(MinReviewInterval / time.Second)
+	maxSec := int(MaxReviewInterval / time.Second)
+	if out.IntervalSeconds < minSec {
+		out.IntervalSeconds = minSec
+	}
+	if out.IntervalSeconds > maxSec {
+		out.IntervalSeconds = maxSec
+	}
+	if out.MaxPerDay <= 0 {
+		out.MaxPerDay = DefaultReviewMaxDay
+	}
+	if out.MaxPerDay > 10000 {
+		out.MaxPerDay = 10000
+	}
+	return out
+}
+
+func (s ReviewSettings) interval() time.Duration {
+	return time.Duration(s.IntervalSeconds) * time.Second
+}
+
+// ReviewState is the persisted scheduler state.
+type ReviewState struct {
+	NextReviewAt   time.Time `json:"nextReviewAt,omitempty"`
+	LastReviewAt   time.Time `json:"lastReviewAt,omitempty"`
+	LastFinishedAt time.Time `json:"lastFinishedAt,omitempty"`
+	LastTrigger    string    `json:"lastTrigger,omitempty"`
+	LastStatus     string    `json:"lastStatus,omitempty"`
+	LastError      string    `json:"lastError,omitempty"`
+	LastResponse   string    `json:"lastResponse,omitempty"`
+	Day            string    `json:"day,omitempty"`
+	CountToday     int       `json:"countToday"`
+	PendingReady   []string  `json:"pendingReady,omitempty"`
+}
+
+// ReviewRecord is one agent review attempt (scheduled, event-triggered or manual).
+type ReviewRecord struct {
+	ID         string    `json:"id"`
+	Trigger    string    `json:"trigger"`
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt,omitempty"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	Response   string    `json:"response,omitempty"`
+	DurationMS int64     `json:"durationMs,omitempty"`
+}
+
+// ReviewSnapshot is the persisted scheduler payload (stored in SQLite settings).
+type ReviewSnapshot struct {
+	Settings ReviewSettings `json:"settings"`
+	State    ReviewState    `json:"state"`
+	History  []ReviewRecord `json:"history,omitempty"`
+}
+
+// ReviewStatus is the API/UI view of the scheduler.
+type ReviewStatus struct {
+	Running         bool           `json:"running"`
+	Settings        ReviewSettings `json:"settings"`
+	IntervalSeconds int            `json:"intervalSeconds"`
+	MaxPerDay       int            `json:"maxPerDay"`
+	NextReviewAt    time.Time      `json:"nextReviewAt,omitempty"`
+	LastReviewAt    time.Time      `json:"lastReviewAt,omitempty"`
+	LastFinishedAt  time.Time      `json:"lastFinishedAt,omitempty"`
+	LastTrigger     string         `json:"lastTrigger,omitempty"`
+	LastStatus      string         `json:"lastStatus,omitempty"`
+	LastError       string         `json:"lastError,omitempty"`
+	LastResponse    string         `json:"lastResponse,omitempty"`
+	CountToday      int            `json:"countToday"`
+	PendingReady    []string       `json:"pendingReady,omitempty"`
+	History         []ReviewRecord `json:"history"`
+	Plans           []string       `json:"plans,omitempty"`
+	Context         string         `json:"context,omitempty"`
+}
+
+// ReviewPromptFunc sends a prompt to the agent and returns its text response.
+type ReviewPromptFunc func(ctx context.Context, prompt string) (string, error)
+
+// SummaryFunc returns compact watch-plan lines for review prompts/status.
+type SummaryFunc func() []string
+
+// ContextFunc returns extra runtime context (mode, halt state, budgets, bots).
+type ContextFunc func() string
+
+// Scheduler wakes the agent periodically and when a watch plan becomes ready.
+// It never runs more than one review at a time and never blocks the watcher.
+type Scheduler struct {
+	prompt  ReviewPromptFunc
+	summary SummaryFunc
+	extra   ContextFunc
+
+	mu            sync.Mutex
+	settings      ReviewSettings
+	state         ReviewState
+	history       []ReviewRecord
+	running       bool
+	pendingReady  map[string]bool
+	pendingManual bool
+	seq           int
+	now           func() time.Time
+	retryAfter    time.Time
+	retryCooldown time.Duration
+	eventMinGap   time.Duration
+	save          func(ReviewSnapshot) error
+	audit         func(actor, action, detail string, ts time.Time)
+	events        func(eventType string, data map[string]any)
+	alert         func(severity, alertType, message string)
+	wake          chan struct{}
+}
+
+// NewScheduler creates a review scheduler with default settings (enabled,
+// every 15 minutes, max 96 reviews/day).
+func NewScheduler(prompt ReviewPromptFunc, summary SummaryFunc) *Scheduler {
+	return &Scheduler{
+		prompt:        prompt,
+		summary:       summary,
+		settings:      defaultReviewSettings(),
+		pendingReady:  map[string]bool{},
+		now:           time.Now,
+		retryCooldown: DefaultRetryCooldown,
+		eventMinGap:   DefaultEventMinGap,
+		wake:          make(chan struct{}, 1),
+	}
+}
+
+// SetSinks attaches audit/event/alert sinks.
+func (s *Scheduler) SetSinks(audit func(string, string, string, time.Time), events func(string, map[string]any), alert func(string, string, string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audit, s.events, s.alert = audit, events, alert
+}
+
+// SetSaver persists scheduler settings/state/history. The callback is invoked
+// without the scheduler lock; failures are logged via events only.
+func (s *Scheduler) SetSaver(save func(ReviewSnapshot) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.save = save
+}
+
+// SetContext attaches extra runtime context included in review prompts.
+func (s *Scheduler) SetContext(fn ContextFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extra = fn
+}
+
+// SetNow overrides the clock (tests).
+func (s *Scheduler) SetNow(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now != nil {
+		s.now = now
+	}
+}
+
+// SetRetryCooldown overrides the delay after a failed/busy review (tests).
+func (s *Scheduler) SetRetryCooldown(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d > 0 {
+		s.retryCooldown = d
+	}
+}
+
+// SetEventMinGap overrides the minimum gap between event-triggered reviews (tests).
+func (s *Scheduler) SetEventMinGap(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d >= 0 {
+		s.eventMinGap = d
+	}
+}
+
+// Settings returns the normalized scheduler settings.
+func (s *Scheduler) Settings() ReviewSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings
+}
+
+// SetSettings validates, stores and persists scheduler settings.
+func (s *Scheduler) SetSettings(in ReviewSettings) ReviewSettings {
+	normalized := normalizeReviewSettings(in)
+	s.mu.Lock()
+	s.settings = normalized
+	s.retryAfter = time.Time{}
+	now := s.now().UTC()
+	s.state.NextReviewAt = now.Add(normalized.interval())
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+	s.persist(snap)
+	return normalized
+}
+
+func (s *Scheduler) snapshotLocked() ReviewSnapshot {
+	hist := append([]ReviewRecord(nil), s.history...)
+	state := s.state
+	state.PendingReady = s.pendingListLocked()
+	return ReviewSnapshot{Settings: s.settings, State: state, History: hist}
+}
+
+// Snapshot returns a copy of the persisted scheduler payload.
+func (s *Scheduler) Snapshot() ReviewSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotLocked()
+}
+
+func (s *Scheduler) persist(snap ReviewSnapshot) {
+	s.mu.Lock()
+	save := s.save
+	s.mu.Unlock()
+	if save == nil {
+		return
+	}
+	if err := save(snap); err != nil {
+		s.mu.Lock()
+		events := s.events
+		s.mu.Unlock()
+		if events != nil {
+			events("agent.review.persist_error", map[string]any{"error": err.Error()})
+		}
+	}
+}
+
+// LoadJSON restores persisted scheduler state. Missing fields keep defaults.
+func (s *Scheduler) LoadJSON(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	snap := ReviewSnapshot{Settings: defaultReviewSettings()}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return err
+	}
+	snap.Settings = normalizeReviewSettings(snap.Settings)
+	if len(snap.History) > maxReviewHistory {
+		snap.History = snap.History[len(snap.History)-maxReviewHistory:]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings = snap.Settings
+	s.state = snap.State
+	s.history = append([]ReviewRecord(nil), snap.History...)
+	s.pendingReady = map[string]bool{}
+	for _, id := range snap.State.PendingReady {
+		if id != "" {
+			s.pendingReady[id] = true
+		}
+	}
+	if s.settings.Enabled && s.state.NextReviewAt.IsZero() {
+		s.state.NextReviewAt = s.now().UTC().Add(s.settings.interval())
+	}
+	return nil
+}
+
+func (s *Scheduler) pendingListLocked() []string {
+	if len(s.pendingReady) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.pendingReady))
+	for id := range s.pendingReady {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Scheduler) ensureNextLocked(now time.Time) {
+	if s.state.NextReviewAt.IsZero() {
+		s.state.NextReviewAt = now.Add(s.settings.interval())
+	}
+}
+
+// NotifyReady records that a watch plan became ready and wakes the scheduler.
+// It never runs the agent inline, so the watcher stays cheap and non-blocking.
+func (s *Scheduler) NotifyReady(p Plan) {
+	if p.ID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.pendingReady == nil {
+		s.pendingReady = map[string]bool{}
+	}
+	s.pendingReady[p.ID] = true
+	s.state.PendingReady = s.pendingListLocked()
+	events := s.events
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+	s.persist(snap)
+	if events != nil {
+		events("watch.ready_notified", map[string]any{"id": p.ID, "symbol": p.Symbol})
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// RequestManual asks the running scheduler loop to perform a manual review on
+// its next wake-up.
+func (s *Scheduler) RequestManual() {
+	s.mu.Lock()
+	s.pendingManual = true
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func truncateText(v string, max int) string {
+	if len(v) <= max {
+		return v
+	}
+	return v[:max] + "…"
+}
+
+// Status returns a snapshot for the API/UI.
+func (s *Scheduler) Status(ctx context.Context) ReviewStatus {
+	s.mu.Lock()
+	now := s.now().UTC()
+	s.ensureNextLocked(now)
+	st := s.state
+	if st.Day != now.Format("2006-01-02") {
+		st.CountToday = 0
+	}
+	settings := s.settings
+	running := s.running
+	history := make([]ReviewRecord, 0, len(s.history))
+	for i := len(s.history) - 1; i >= 0; i-- {
+		history = append(history, s.history[i])
+	}
+	summaryFn, extraFn := s.summary, s.extra
+	s.mu.Unlock()
+
+	var plans []string
+	if summaryFn != nil {
+		plans = summaryFn()
+	}
+	extra := ""
+	if extraFn != nil {
+		extra = extraFn()
+	}
+	return ReviewStatus{
+		Running:         running,
+		Settings:        settings,
+		IntervalSeconds: settings.IntervalSeconds,
+		MaxPerDay:       settings.MaxPerDay,
+		NextReviewAt:    st.NextReviewAt,
+		LastReviewAt:    st.LastReviewAt,
+		LastFinishedAt:  st.LastFinishedAt,
+		LastTrigger:     st.LastTrigger,
+		LastStatus:      st.LastStatus,
+		LastError:       st.LastError,
+		LastResponse:    st.LastResponse,
+		CountToday:      st.CountToday,
+		PendingReady:    append([]string(nil), st.PendingReady...),
+		History:         history,
+		Plans:           plans,
+		Context:         extra,
+	}
+}
+
+// BuildReviewPrompt creates the autonomous review prompt. It always requires an
+// explicit report_decision (including action="wait") and a concrete watch plan
+// when the agent decides to keep waiting.
+func (s *Scheduler) BuildReviewPrompt(now time.Time, trigger string, pendingIDs []string) string {
+	s.mu.Lock()
+	settings := s.settings
+	nextAt := s.state.NextReviewAt
+	if nextAt.IsZero() {
+		nextAt = now.Add(settings.interval())
+	}
+	count := s.state.CountToday
+	summaryFn, extraFn := s.summary, s.extra
+	s.mu.Unlock()
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[SCHEDULED AGENT REVIEW — autonomous check-in, trigger=%s, time=%s]\n\n", trigger, now.UTC().Format(time.RFC3339))
+	sb.WriteString("You are the Gullveig trading assistant. This is a periodic autonomous review, not a user chat message.\n")
+	sb.WriteString("Review the market, your running bots and any watch plans, then decide whether to act or keep waiting.\n\n")
+
+	sb.WriteString("Context:\n")
+	fmt.Fprintf(&sb, "- Trigger: %s\n", trigger)
+	if len(pendingIDs) > 0 {
+		fmt.Fprintf(&sb, "- Ready watch plans: %s\n", strings.Join(pendingIDs, ", "))
+	} else {
+		sb.WriteString("- Ready watch plans: none\n")
+	}
+	fmt.Fprintf(&sb, "- Review count today: %d/%d; next periodic review about %s\n", count, settings.MaxPerDay, nextAt.UTC().Format(time.RFC3339))
+	if extraFn != nil {
+		if extra := strings.TrimSpace(extraFn()); extra != "" {
+			fmt.Fprintf(&sb, "- Runtime: %s\n", extra)
+		}
+	}
+
+	sb.WriteString("\nWatch plans:\n")
+	var plans []string
+	if summaryFn != nil {
+		plans = summaryFn()
+	}
+	if len(plans) == 0 {
+		sb.WriteString("- (none)\n")
+	} else {
+		for _, line := range plans {
+			fmt.Fprintf(&sb, "- %s\n", line)
+		}
+	}
+
+	sb.WriteString("\nRequired procedure:\n")
+	sb.WriteString("1. Inspect current state with your tools (get_status, list_bots, list_watch_plans, get_market_forecast, get_market_stats, get_risk_limits; get_budget when planning a start).\n")
+	sb.WriteString("2. Waiting is a valid outcome; never force a trade. If conditions are not favorable, keep waiting and make the wait explicit by creating or updating a concrete watch plan (create_watch_plan / update_watch_plan) with symbol, strategy, params, budget, conditions, approval mode, reason and expiry.\n")
+	sb.WriteString("3. For each ready watch plan decide explicitly: start it (start_watch_plan, or start_bot if parameters changed), or update/cancel it with a reason. Respect the kill switch/halted state, risk limits, symbol whitelist, and live-mode restrictions; do not start a bot while trading is halted.\n")
+	sb.WriteString("4. You MUST end by calling report_decision with an explicit summary, rationale and action. Use action=\"wait\" when you decide not to start anything; otherwise use the action you took (e.g. start_bot / start_watch_plan / update_watch_plan).\n")
+	sb.WriteString("5. Finish with a short plain-text message: the decision, the reason, and what is being watched until the next review.\n")
+	return sb.String()
+}
+
+// Start runs the scheduler loop until ctx is cancelled. It checks frequently
+// but only invokes the agent when the interval elapsed or a watch plan became
+// ready; reviews are single-flight.
+func (s *Scheduler) Start(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	s.mu.Lock()
+	s.ensureNextLocked(s.now().UTC())
+	s.mu.Unlock()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.Step(ctx)
+		case <-s.wake:
+			s.Step(ctx)
+		}
+	}
+}
+
+// dueTriggerLocked decides whether a review should run now.
+func (s *Scheduler) dueTriggerLocked(now time.Time) (trigger string, bypass bool) {
+	if s.running {
+		return "", false
+	}
+	if s.pendingManual {
+		return "manual", true
+	}
+	if !s.settings.Enabled {
+		return "", false
+	}
+	if !now.Before(s.retryAfter) {
+		s.ensureNextLocked(now)
+		switch {
+		case len(s.pendingReady) > 0 && now.Sub(s.state.LastFinishedAt) >= s.eventMinGap:
+			return "watch_ready", false
+		case !now.Before(s.state.NextReviewAt):
+			return "schedule", false
+		}
+	}
+	return "", false
+}
+
+// Step evaluates whether a review is due and runs at most one. It returns the
+// record and true when a review was attempted. Errors are recorded in the
+// ReviewRecord (status="error") and never block the watcher.
+func (s *Scheduler) Step(ctx context.Context) (ReviewRecord, bool) {
+	s.mu.Lock()
+	now := s.now().UTC()
+	trigger, bypass := s.dueTriggerLocked(now)
+	if trigger == "" {
+		s.mu.Unlock()
+		return ReviewRecord{}, false
+	}
+	pending := s.pendingListLocked()
+	if trigger == "manual" {
+		s.pendingManual = false
+	}
+	s.mu.Unlock()
+	rec, ran, _ := s.run(ctx, trigger, pending, bypass)
+	return rec, ran
+}
+
+// RunNow runs a manual review immediately (single-flight). It bypasses the
+// enabled flag, interval and daily cap because it is an explicit user action.
+func (s *Scheduler) RunNow(ctx context.Context) (ReviewRecord, error) {
+	s.mu.Lock()
+	s.pendingManual = false
+	pending := s.pendingListLocked()
+	s.mu.Unlock()
+	rec, ran, err := s.run(ctx, "manual", pending, true)
+	if !ran {
+		if err != nil {
+			return rec, err
+		}
+		return rec, ErrReviewBusy
+	}
+	return rec, err
+}
+
+func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string, bypass bool) (ReviewRecord, bool, error) {
+	s.mu.Lock()
+	now := s.now().UTC()
+	if s.running {
+		s.mu.Unlock()
+		return ReviewRecord{}, false, ErrReviewBusy
+	}
+	day := now.Format("2006-01-02")
+	if s.state.Day != day {
+		s.state.Day = day
+		s.state.CountToday = 0
+	}
+	if !bypass && s.state.CountToday >= s.settings.MaxPerDay {
+		s.state.NextReviewAt = now.Add(s.settings.interval())
+		snap := s.snapshotLocked()
+		s.mu.Unlock()
+		s.persist(snap)
+		return ReviewRecord{}, false, nil
+	}
+	s.running = true
+	s.seq++
+	id := fmt.Sprintf("rv-%d-%d", now.UnixNano(), s.seq)
+	s.state.LastReviewAt = now
+	s.state.LastTrigger = trigger
+	s.state.CountToday++
+	s.state.LastStatus = "running"
+	s.state.LastError = ""
+	promptFn := s.prompt
+	events, alert := s.events, s.alert
+	s.mu.Unlock()
+
+	if events != nil {
+		events("agent.review_started", map[string]any{"id": id, "trigger": trigger, "pendingReady": pendingIDs})
+	}
+
+	prompt := s.BuildReviewPrompt(now, trigger, pendingIDs)
+	start := s.now()
+	var response string
+	var err error
+	if promptFn == nil {
+		err = fmt.Errorf("agent prompt is not configured")
+	} else {
+		response, err = promptFn(ctx, prompt)
+	}
+	finished := s.now().UTC()
+	rec := ReviewRecord{
+		ID: id, Trigger: trigger, StartedAt: now, FinishedAt: finished,
+		DurationMS: finished.Sub(start).Milliseconds(),
+	}
+	if err != nil {
+		rec.Status = "error"
+		rec.Error = err.Error()
+	} else {
+		rec.Status = "done"
+		rec.Response = truncateText(response, 4000)
+	}
+
+	s.mu.Lock()
+	s.running = false
+	s.state.LastFinishedAt = finished
+	s.state.LastStatus = rec.Status
+	s.state.LastError = rec.Error
+	if rec.Status == "done" {
+		s.state.LastResponse = truncateText(response, 800)
+		for _, pid := range pendingIDs {
+			delete(s.pendingReady, pid)
+		}
+		s.state.PendingReady = s.pendingListLocked()
+		s.retryAfter = time.Time{}
+		s.state.NextReviewAt = finished.Add(s.settings.interval())
+	} else {
+		s.retryAfter = finished.Add(s.retryCooldown)
+		s.state.NextReviewAt = finished.Add(s.retryCooldown)
+	}
+	s.history = append(s.history, rec)
+	if len(s.history) > maxReviewHistory {
+		s.history = s.history[len(s.history)-maxReviewHistory:]
+	}
+	snap := s.snapshotLocked()
+	audit := s.audit
+	s.mu.Unlock()
+	s.persist(snap)
+
+	detail := fmt.Sprintf("%s trigger=%s status=%s", id, trigger, rec.Status)
+	if rec.Error != "" {
+		detail += " error=" + truncateText(rec.Error, 200)
+	}
+	if audit != nil {
+		audit("scheduler", "agent.review", detail, finished)
+	}
+	if events != nil {
+		eventType := "agent.review_done"
+		if rec.Status != "done" {
+			eventType = "agent.review_error"
+		}
+		events(eventType, map[string]any{"id": id, "trigger": trigger, "status": rec.Status, "error": rec.Error})
+	}
+	if alert != nil && rec.Status != "done" {
+		alert("warning", "agent.review_failed", detail)
+	}
+	return rec, true, err
+}

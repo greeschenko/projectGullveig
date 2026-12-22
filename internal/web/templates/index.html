@@ -17,6 +17,22 @@
     {{template "overview_live" .}}
   </div>
 
+  <section class="panel" id="opportunities">
+    <div class="section-head">
+      <div>
+        <h2>Waiting for opportunity</h2>
+        <p class="muted">When the market is not ready yet, watch plans let the system keep watching for you and ask the assistant to review only when needed.</p>
+      </div>
+      <div class="review-controls">
+        <span id="review-next" class="muted small-note">Next assistant review: —</span>
+        <button type="button" id="review-now" class="small">Review now</button>
+      </div>
+    </div>
+    <ul id="watch-list" class="watch-list"><li class="watch-empty">Loading watch plans…</li></ul>
+    <p id="review-status" class="review-status"></p>
+    <p class="muted small-note">Market conditions are checked every 30 seconds without calling the AI. The assistant is asked to review periodically (default every 15 minutes) or when a plan is ready; waiting is always a valid decision.</p>
+  </section>
+
   <section class="panel" id="market">
     <div class="section-head">
       <div><h2>Live market</h2><p class="muted">Prices for your chosen pairs, with bot trades and open orders marked.</p></div>

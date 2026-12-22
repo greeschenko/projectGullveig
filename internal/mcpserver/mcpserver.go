@@ -42,7 +42,8 @@ func agentInfoFromContext(ctx context.Context) agentInfo {
 
 func isMutatingTool(name string) bool {
 	switch name {
-	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits", "resume_trading", "clear_halt", "flatten_bot", "close_positions", "emergency_flatten", "allocate_base", "set_automation_rules", "set_strategy_templates", "apply_template", "delete_template":
+	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits", "resume_trading", "clear_halt", "flatten_bot", "close_positions", "emergency_flatten", "allocate_base", "set_automation_rules", "set_strategy_templates", "apply_template", "delete_template",
+		"create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan", "set_agent_review_settings", "run_agent_review":
 		return true
 	}
 	return false
@@ -110,6 +111,73 @@ func strategyParamsFromRequest(req mcp.CallToolRequest) map[string]any {
 		}
 	}
 	return params
+}
+
+func watchParamsFromRequest(req mcp.CallToolRequest) (map[string]any, error) {
+	params := strategyParamsFromRequest(req)
+	if raw, ok := req.GetArguments()["params_json"].(string); ok && strings.TrimSpace(raw) != "" {
+		var extra map[string]any
+		if err := json.Unmarshal([]byte(raw), &extra); err != nil {
+			return nil, fmt.Errorf("params_json must be a JSON object: %w", err)
+		}
+		if extra == nil {
+			return nil, fmt.Errorf("params_json must be a JSON object")
+		}
+		for k, v := range extra {
+			params[k] = v
+		}
+	}
+	return params, nil
+}
+
+func watchConditionsFromRequest(req mcp.CallToolRequest) (map[string]any, bool, error) {
+	args := req.GetArguments()
+	cond := map[string]any{}
+	if raw, ok := args["conditions_json"].(string); ok && strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &cond); err != nil {
+			return nil, false, fmt.Errorf("conditions_json must be a JSON object: %w", err)
+		}
+		if cond == nil {
+			return nil, false, fmt.Errorf("conditions_json must be a JSON object")
+		}
+	}
+	present := len(cond) > 0
+	if raw, ok := args["regime"]; ok && raw != nil {
+		var parts []string
+		switch v := raw.(type) {
+		case string:
+			for _, p := range strings.Split(v, ",") {
+				if p = strings.TrimSpace(p); p != "" {
+					parts = append(parts, p)
+				}
+			}
+		case []any:
+			for _, x := range v {
+				if s, ok := x.(string); ok {
+					if s = strings.TrimSpace(s); s != "" {
+						parts = append(parts, s)
+					}
+				}
+			}
+		}
+		if len(parts) > 0 {
+			cond["regime"] = parts
+			present = true
+		}
+	}
+	for _, name := range []string{
+		"minAtr", "maxAtr", "minAbsTrendPct", "maxAbsTrendPct",
+		"minVolatility", "maxVolatility", "minVolPercentile", "maxVolPercentile",
+		"minRangePct", "maxRangePct", "confirmChecks",
+	} {
+		if _, ok := args[name]; ok {
+			if v, ok := argFloat(args[name]); ok {
+				cond[name] = v
+				present = true
+			}
+		}
+	}
+	return cond, present, nil
 }
 
 func toInt64(v any) int64 {
@@ -556,6 +624,281 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		mcp.WithDescription("Get recent automation rule evaluation/action results."),
 	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := client.AutomationResults(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("list_watch_plans",
+		mcp.WithDescription("List persisted watch plans (what we are waiting for before starting a bot) and recent watcher evaluation results."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.WatchPlans(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("create_watch_plan",
+		mcp.WithDescription("Create a persisted watch plan describing market conditions to wait for before a bot could start. Conditions are evaluated cheaply by the daemon; use approvalMode=agent_review (default) to wake the agent for a final decision, notify to only alert, or auto to start deterministically (paper/testnet only, refused in live mode)."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair, e.g. ETHUSDT")),
+		mcp.WithString("strategy", mcp.Required(), mcp.Description("Strategy to start when conditions are met, e.g. grid, grid_guarded, dca, momentum")),
+		mcp.WithString("params_json", mcp.Description("Optional JSON object of strategy params (merged with individual strategy params)")),
+		mcp.WithNumber("budgetQuote", mcp.Description("Quote budget for the bot when started")),
+		mcp.WithNumber("budgetBase", mcp.Description("Base budget for the bot when started")),
+		mcp.WithBoolean("autoBuyBase", mcp.Description("Buy missing base with free quote before starting (grid sell side)")),
+		mcp.WithString("approvalMode", mcp.Description("agent_review (default), notify or auto (auto refused in live mode)")),
+		mcp.WithString("reason", mcp.Description("Why we are waiting / what we expect")),
+		mcp.WithString("regime", mcp.Description("Comma-separated regimes that satisfy the plan, e.g. range or range,low_vol; trend matches trend_up/trend_down")),
+		mcp.WithString("conditions_json", mcp.Description("Optional JSON object of watch conditions, merged with individual condition fields")),
+		mcp.WithNumber("minAtr", mcp.Description("Minimum ATR")),
+		mcp.WithNumber("maxAtr", mcp.Description("Maximum ATR")),
+		mcp.WithNumber("minAbsTrendPct", mcp.Description("Minimum absolute trend %")),
+		mcp.WithNumber("maxAbsTrendPct", mcp.Description("Maximum absolute trend %")),
+		mcp.WithNumber("minVolatility", mcp.Description("Minimum realized volatility")),
+		mcp.WithNumber("maxVolatility", mcp.Description("Maximum realized volatility")),
+		mcp.WithNumber("minVolPercentile", mcp.Description("Minimum volatility percentile (0..1)")),
+		mcp.WithNumber("maxVolPercentile", mcp.Description("Maximum volatility percentile (0..1)")),
+		mcp.WithNumber("minRangePct", mcp.Description("Minimum range %")),
+		mcp.WithNumber("maxRangePct", mcp.Description("Maximum range %")),
+		mcp.WithNumber("confirmChecks", mcp.Description("Consecutive matching checks required before ready (default 3)")),
+		mcp.WithNumber("expiresInHours", mcp.Description("Plan expiry in hours (default 24)")),
+		mcp.WithNumber("priceRange", mcp.Description("Grid width (grid strategy)")),
+		mcp.WithNumber("gridSize", mcp.Description("Number of grid steps (grid strategy)")),
+		mcp.WithNumber("tradeAmount", mcp.Description("Base qty per order (grid strategy)")),
+		mcp.WithNumber("maxLoss", mcp.Description("Grid protection: shift on drawdown above this USDT amount (used when maxLossPct is 0)")),
+		mcp.WithNumber("maxLossPct", mcp.Description("Grid protection: shift on drawdown above this % of starting value (0 disables)")),
+		mcp.WithNumber("maxShifts", mcp.Description("Grid protection: max shifts before pausing (0 = unlimited)")),
+		mcp.WithNumber("pauseDuration", mcp.Description("Grid protection: pause duration in seconds")),
+		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection: relative move from pause price to resume")),
+		mcp.WithNumber("shiftThresholdMultiplier", mcp.Description("Grid protection: recenter multiplier of priceRange")),
+		mcp.WithNumber("minShiftInterval", mcp.Description("Grid protection: min seconds between loss-driven shifts")),
+		mcp.WithNumber("fastTicks", mcp.Description("Momentum: fast SMA window in ticks")),
+		mcp.WithNumber("slowTicks", mcp.Description("Momentum: slow SMA window in ticks")),
+		mcp.WithNumber("tradeQuote", mcp.Description("Momentum: quote amount per entry")),
+		mcp.WithNumber("thresholdPct", mcp.Description("Momentum: crossover buffer %")),
+		mcp.WithNumber("buyQuote", mcp.Description("DCA: quote spent per buy")),
+		mcp.WithNumber("dropStepPct", mcp.Description("DCA: drop % from last fill before next buy")),
+		mcp.WithNumber("takeProfitPct", mcp.Description("DCA: take-profit % above average entry")),
+		mcp.WithBoolean("buyOnInit", mcp.Description("DCA: place first buy immediately")),
+		mcp.WithNumber("lookback", mcp.Description("Guarded grid: ticks used for trend/volatility guard")),
+		mcp.WithNumber("maxTrendPct", mcp.Description("Guarded grid: pause above trend % over lookback")),
+		mcp.WithNumber("maxVolPct", mcp.Description("Guarded grid: pause above per-tick volatility %")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		symbol, err := req.RequireString("symbol")
+		if err != nil {
+			return mcp.NewToolResultError("symbol is required"), nil
+		}
+		strategyName, err := req.RequireString("strategy")
+		if err != nil {
+			return mcp.NewToolResultError("strategy is required"), nil
+		}
+		params, err := watchParamsFromRequest(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		cond, _, err := watchConditionsFromRequest(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		args := req.GetArguments()
+		approval := req.GetString("approvalMode", "agent_review")
+		body := map[string]any{
+			"symbol": symbol, "strategy": strategyName, "params": params,
+			"budgetQuote": req.GetFloat("budgetQuote", 0), "budgetBase": req.GetFloat("budgetBase", 0),
+			"approvalMode": approval, "reason": req.GetString("reason", ""), "conditions": cond,
+		}
+		if v, ok := argBool(args["autoBuyBase"]); ok {
+			body["autoBuyBase"] = v
+		}
+		if hours := req.GetFloat("expiresInHours", 0); hours > 0 {
+			body["expiresAt"] = time.Now().UTC().Add(time.Duration(hours * float64(time.Hour))).Format(time.RFC3339)
+		}
+		res, err := client.CreateWatchPlan(ctx, body)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("update_watch_plan",
+		mcp.WithDescription("Update a watching/ready watch plan (budgets, params, conditions, reason, expiry, approval mode). Provided params replace saved params; provided conditions replace the rule set."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Watch plan id (wp-...)")),
+		mcp.WithString("params_json", mcp.Description("JSON object of strategy params")),
+		mcp.WithNumber("budgetQuote", mcp.Description("New quote budget")),
+		mcp.WithNumber("budgetBase", mcp.Description("New base budget")),
+		mcp.WithBoolean("autoBuyBase", mcp.Description("Buy missing base with free quote before starting")),
+		mcp.WithString("approvalMode", mcp.Description("agent_review, notify or auto")),
+		mcp.WithString("reason", mcp.Description("Updated reason")),
+		mcp.WithString("regime", mcp.Description("Comma-separated satisfying regimes")),
+		mcp.WithString("conditions_json", mcp.Description("JSON object of replacement watch conditions")),
+		mcp.WithNumber("minAtr", mcp.Description("Minimum ATR")),
+		mcp.WithNumber("maxAtr", mcp.Description("Maximum ATR")),
+		mcp.WithNumber("minAbsTrendPct", mcp.Description("Minimum absolute trend %")),
+		mcp.WithNumber("maxAbsTrendPct", mcp.Description("Maximum absolute trend %")),
+		mcp.WithNumber("minVolatility", mcp.Description("Minimum realized volatility")),
+		mcp.WithNumber("maxVolatility", mcp.Description("Maximum realized volatility")),
+		mcp.WithNumber("minVolPercentile", mcp.Description("Minimum volatility percentile (0..1)")),
+		mcp.WithNumber("maxVolPercentile", mcp.Description("Maximum volatility percentile (0..1)")),
+		mcp.WithNumber("minRangePct", mcp.Description("Minimum range %")),
+		mcp.WithNumber("maxRangePct", mcp.Description("Maximum range %")),
+		mcp.WithNumber("confirmChecks", mcp.Description("Consecutive matching checks required")),
+		mcp.WithNumber("expiresInHours", mcp.Description("New expiry in hours from now")),
+		mcp.WithNumber("priceRange", mcp.Description("Grid width")),
+		mcp.WithNumber("gridSize", mcp.Description("Grid steps")),
+		mcp.WithNumber("tradeAmount", mcp.Description("Base qty per grid order")),
+		mcp.WithNumber("maxLoss", mcp.Description("Grid protection max loss (USDT)")),
+		mcp.WithNumber("maxLossPct", mcp.Description("Grid protection max loss %")),
+		mcp.WithNumber("maxShifts", mcp.Description("Grid protection max shifts")),
+		mcp.WithNumber("pauseDuration", mcp.Description("Grid protection pause duration (s)")),
+		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection resume move")),
+		mcp.WithNumber("shiftThresholdMultiplier", mcp.Description("Grid recenter multiplier")),
+		mcp.WithNumber("minShiftInterval", mcp.Description("Grid min seconds between shifts")),
+		mcp.WithNumber("fastTicks", mcp.Description("Momentum fast ticks")),
+		mcp.WithNumber("slowTicks", mcp.Description("Momentum slow ticks")),
+		mcp.WithNumber("tradeQuote", mcp.Description("Momentum quote per entry")),
+		mcp.WithNumber("thresholdPct", mcp.Description("Momentum crossover buffer %")),
+		mcp.WithNumber("buyQuote", mcp.Description("DCA quote per buy")),
+		mcp.WithNumber("dropStepPct", mcp.Description("DCA drop step %")),
+		mcp.WithNumber("takeProfitPct", mcp.Description("DCA take profit %")),
+		mcp.WithBoolean("buyOnInit", mcp.Description("DCA buy on start")),
+		mcp.WithNumber("lookback", mcp.Description("Guarded grid lookback ticks")),
+		mcp.WithNumber("maxTrendPct", mcp.Description("Guarded grid max trend %")),
+		mcp.WithNumber("maxVolPct", mcp.Description("Guarded grid max vol %")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		args := req.GetArguments()
+		patch := map[string]any{}
+		params, err := watchParamsFromRequest(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if len(params) > 0 {
+			patch["params"] = params
+		}
+		if _, ok := args["budgetQuote"]; ok {
+			if v, ok := argFloat(args["budgetQuote"]); ok {
+				patch["budgetQuote"] = v
+			}
+		}
+		if _, ok := args["budgetBase"]; ok {
+			if v, ok := argFloat(args["budgetBase"]); ok {
+				patch["budgetBase"] = v
+			}
+		}
+		if v, ok := argBool(args["autoBuyBase"]); ok {
+			patch["autoBuyBase"] = v
+		}
+		if _, ok := args["approvalMode"]; ok {
+			patch["approvalMode"] = req.GetString("approvalMode", "")
+		}
+		if _, ok := args["reason"]; ok {
+			patch["reason"] = req.GetString("reason", "")
+		}
+		cond, present, err := watchConditionsFromRequest(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if present {
+			patch["conditions"] = cond
+		}
+		if hours := req.GetFloat("expiresInHours", 0); hours > 0 {
+			patch["expiresAt"] = time.Now().UTC().Add(time.Duration(hours * float64(time.Hour))).Format(time.RFC3339)
+		}
+		res, err := client.UpdateWatchPlan(ctx, id, patch)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("cancel_watch_plan",
+		mcp.WithDescription("Cancel a watch plan so it no longer waits for conditions."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Watch plan id")),
+		mcp.WithString("reason", mcp.Description("Why the plan is cancelled")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		res, err := client.CancelWatchPlan(ctx, id, req.GetString("reason", ""))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("start_watch_plan",
+		mcp.WithDescription("Start a bot now from a watch plan (usually after it is ready and reviewed). Uses the plan's strategy/params/budgets and current or given price."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Watch plan id")),
+		mcp.WithNumber("price", mcp.Description("Optional start/grid center price (default: latest snapshot or market price)")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		res, err := client.StartWatchPlan(ctx, id, req.GetFloat("price", 0))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("get_agent_review_status",
+		mcp.WithDescription("Get periodic agent review scheduler status: interval, next/last review, review count today, pending ready plans and recent review history."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.AgentReviewStatus(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("set_agent_review_settings",
+		mcp.WithDescription("Update periodic agent review settings. Reviews are rare by default: interval 900s (15m), minimum 300s (5m); maxPerDay defaults to 96."),
+		mcp.WithBoolean("enabled", mcp.Description("Enable or disable scheduled/event reviews (manual Review now still works)")),
+		mcp.WithNumber("intervalSeconds", mcp.Description("Minimum seconds between reviews (300..21600, default 900)")),
+		mcp.WithNumber("maxPerDay", mcp.Description("Maximum scheduled/event reviews per UTC day")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		settings := map[string]any{"enabled": true, "intervalSeconds": 900.0, "maxPerDay": 96.0}
+		if st, err := client.AgentReviewStatus(ctx); err == nil {
+			if cur, ok := st["settings"].(map[string]any); ok {
+				for k, v := range cur {
+					settings[k] = v
+				}
+			}
+		}
+		args := req.GetArguments()
+		if v, ok := argBool(args["enabled"]); ok {
+			settings["enabled"] = v
+		}
+		if _, ok := args["intervalSeconds"]; ok {
+			settings["intervalSeconds"] = req.GetInt("intervalSeconds", 900)
+		}
+		if _, ok := args["maxPerDay"]; ok {
+			settings["maxPerDay"] = req.GetInt("maxPerDay", 96)
+		}
+		res, err := client.SetAgentReviewSettings(ctx, settings)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("run_agent_review",
+		mcp.WithDescription("Request an immediate manual agent review (the 'Review now' action). Runs asynchronously and respects single-flight; use sparingly."),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.RunAgentReviewNow(ctx)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

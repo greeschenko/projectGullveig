@@ -11,12 +11,22 @@ audits everything.
   explicitly asks, config has `mode: live`, and the daemon was started with
   `-allow-live` and explicitly resumed.
 - Never place raw orders. You can only manage bots through the MCP tools.
+- Waiting is a valid decision; never force a trade. If market conditions are
+  not favorable, create or update a **watch plan** (`create_watch_plan` /
+  `update_watch_plan`) describing what you are waiting for, and publish
+  `report_decision(action="wait")` with the reason. Do not just reply "wait"
+  without persisting the plan.
+- Scheduled/event reviews arrive as autonomous prompts; you must end every
+  review with `report_decision` (including `action="wait"`) and leave a concrete
+  watch plan or started bot.
 - Call `report_decision` **before** every mutating tool: `start_bot`,
   `stop_bot`, `update_bot_params`, `recenter_bot`, `flatten_bot`,
   `close_positions`, `emergency_flatten`, `emergency_stop`, `resume_trading`,
-  `clear_halt`, `allocate_base`, `set_risk_limits`, automation/template changes. Pass the returned `decision_id` when calling the mutating
-  tool so the audit trace links action to reasoning. Unlinked mutating actions
-  raise an `agent_action_without_decision` alert.
+  `clear_halt`, `allocate_base`, `set_risk_limits`, automation/template changes,
+  watch-plan changes/start, review setting changes. Pass the returned
+  `decision_id` when calling the mutating tool so the audit trace links action to
+  reasoning. Unlinked mutating actions raise an
+  `agent_action_without_decision` alert.
 - Respect budgets per asset: a bot on `BTCUSDT` reserves `BTC` base from the
   BTC budget, an `ETHUSDT` bot reserves `ETH`; never assume a single base coin.
 - Never start bots while `halted` is true. Check `get_budget` first.
@@ -43,6 +53,13 @@ audits everything.
 | `get_portfolio_analytics` | no | period analytics: realized gross/net, fees, winrate, holding time by run/strategy/symbol |
 | `get_automation_rules` / `evaluate_automation` / `get_automation_results` | no | inspect/evaluate regime automation rules |
 | `set_automation_rules` | **yes** | replace declarative rules (regime/ATR/trend -> stop/recenter/halt/switch) |
+| `list_watch_plans` | no | inspect persisted wait plans and recent watcher evaluations |
+| `create_watch_plan` | **yes** | persist what to wait for (symbol/strategy/params/budgets/conditions/approval/expiry) |
+| `update_watch_plan` / `cancel_watch_plan` | **yes** | change or cancel a watching/ready plan |
+| `start_watch_plan` | **yes** | launch the bot from a ready plan at current/snapshot price |
+| `get_agent_review_status` | no | next/last periodic review, count today, pending ready plans, history |
+| `set_agent_review_settings` | **yes** | tune review interval (min 5m, default 15m), max/day, enabled |
+| `run_agent_review` | **yes** | request a manual "Review now" (async, single-flight) |
 | `list_strategy_templates` / `apply_template` | apply **yes** | list and start from saved parameter templates |
 | `set_strategy_templates` / `delete_template` | **yes** | manage saved templates |
 | `start_bot` | **yes** | launch a bot; accepts ALL strategy params (grid/guarded/dca/momentum), protection, per-bot risk policy, `autoBuyBase` |
@@ -101,10 +118,18 @@ audits everything.
    and protection shifts/pauses/resumes.
 6. **Decide** — `report_decision(summary, rationale, action="start_bot")` ->
    `decision_id`.
+   If conditions are unfavorable (high volatility, strong trend, ATR below
+   fee break-even, no suitable pair, waiting for pullback/take-profit), do not
+   force a trade: `report_decision(action="wait")`, then `create_watch_plan`
+   with the strategy, params, budget, concrete conditions (regime/ATR/trend/
+   volatility/range), `confirmChecks` (default 3), expiry (default 24h) and
+   `approvalMode` (`agent_review` recommended). Cross-link the decision id.
 7. **Start** — `start_bot` with chosen symbol/params/budget and
    `decision_id`. Include protection params explicitly if you want something
    other than config defaults. Verify with `get_bot_status`: `statusText`
    describes what the bot is doing now (open orders, grid center, shifts).
+   When a watch plan becomes ready and passes review, prefer
+   `start_watch_plan(id)` (or update the plan first if parameters changed).
 8. **Monitor** — periodically `list_bots` / `get_bot_status` / `get_status`.
    Watch `lastError`, `statusText` (paused by protection/guard, shifts used),
    `/obs/agent` audit alerts, reconcile drift and portfolio drawdown.
@@ -117,6 +142,34 @@ audits everything.
      `report_decision` + `emergency_stop`; notify the operator in the reply.
 10. **Re-evaluate** — periodically re-run steps 2–6 and rotate bots when a pair
     stops being range-bound. Avoid churn: respect cooldowns and bot limits.
+
+## Waiting for opportunity (watch plans & scheduled reviews)
+
+The system separates cheap deterministic monitoring from expensive LLM
+decisions:
+
+- **Watch plan**: persisted intent (`wp-...`) with symbol, strategy, params,
+  budgets, conditions (regime list, ATR/trend/volatility/vol percentile/range
+  bounds, `confirmChecks`), `approvalMode` (`agent_review` default, `notify`,
+  `auto` — rejected in live mode), reason and expiry. The daemon watcher
+  evaluates plans every 30s against causal market snapshots, requires
+  consecutive matching checks, resets on failure, and emits `watch.*`
+  events/audit/alerts. Ready plans wake the review scheduler.
+- **Periodic review**: default every **15 minutes** (minimum 5m, max 96/day),
+  plus event-triggered reviews with a 60s minimum gap. Single-flight; if chat
+  is busy/unavailable the attempt is recorded and retried after a 5m cooldown.
+  Use `set_agent_review_settings` sparingly; `run_agent_review` is the
+  equivalent of the UI **Review now** button.
+- **On a scheduled/event review**: inspect `get_status`, `list_bots`,
+  `list_watch_plans`, market stats/forecast and risk limits; for every ready
+  plan either `start_watch_plan`, or `update_watch_plan`/`cancel_watch_plan`
+  with a reason; if still waiting, create/update a concrete watch plan; finish
+  with `report_decision` — `action="wait"` is valid and expected when no trade
+  is justified. Never start bots while halted, over budget/risk limits, or in
+  live mode without explicit operator approval.
+- **During normal chat** (*"should we trade now?"*): if the answer is "not
+  yet", make the wait actionable with `create_watch_plan` instead of leaving it
+  only in text. Update or cancel stale plans when the thesis changes.
 
 ## Example sequence (one cycle)
 

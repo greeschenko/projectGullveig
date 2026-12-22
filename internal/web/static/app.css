@@ -362,3 +362,22 @@ button.small { padding: 3px 8px; font-size: 11px; }
 .chat-permission-msg { font-size: 11px; color: #cbd5e1; margin-bottom: 3px; }
 .chat-permission-resources { font-size: 10px; margin-bottom: 4px; word-break: break-all; }
 .chat-permission-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ---- Waiting for opportunity (watch plans + periodic assistant review) ---- */
+#opportunities .review-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+#opportunities .watch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+#opportunities .watch-item { background: #11151b; border: 1px solid #252b34; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+#opportunities .watch-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#opportunities .watch-title { font-weight: 700; font-size: 14px; }
+#opportunities .watch-id { color: #8b93a1; font-size: 11px; }
+#opportunities .watch-progress { margin: 0; font-size: 12px; color: #cbd5e1; background: #151b24; border-radius: 7px; padding: 7px 9px; overflow-wrap: anywhere; }
+#opportunities .watch-reason { margin: 0; font-size: 12px; color: #9aa3b2; }
+#opportunities .watch-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: #8b93a1; }
+#opportunities .watch-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#opportunities .watch-empty { color: #9aa3b2; font-size: 13px; }
+#opportunities .review-status { font-size: 11px; color: #8b93a1; margin: 10px 0 0; overflow-wrap: anywhere; }
+#opportunities .review-status:empty { display: none; }
+@media (max-width: 800px) {
+  #opportunities .section-head { flex-direction: column; }
+  #opportunities .review-controls { justify-content: flex-start; }
+}

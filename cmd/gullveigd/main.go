@@ -41,6 +41,7 @@ import (
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/templates"
 	"greeschenko/projectGullveig/internal/utils"
+	"greeschenko/projectGullveig/internal/watch"
 	"greeschenko/projectGullveig/internal/web"
 )
 
@@ -438,6 +439,109 @@ func main() {
 		return st.SetSetting("automation_rules", string(b))
 	})
 	go autoEngine.Start(ctx, 30*time.Second)
+
+	// Waiting/opportunity system: persisted watch plans evaluated cheaply by
+	// the deterministic watcher, plus a rare periodic agent review scheduler.
+	watchAlert := func(severity, alertType, message string) {
+		sev := observability.SeverityInfo
+		switch severity {
+		case "warning":
+			sev = observability.SeverityWarning
+		case "critical":
+			sev = observability.SeverityCritical
+		}
+		tracker.Raise(observability.Alert{Severity: sev, Type: alertType, Message: message})
+	}
+	watchSnap := func(ctx context.Context, symbol string) (watch.Snapshot, error) {
+		ks, err := client.GetKlines(ctx, symbol, "1h", 200)
+		if err != nil {
+			return watch.Snapshot{}, err
+		}
+		stats := market.Summarize(symbol, ks)
+		fc := forecast.Analyze(symbol, "1h", ks, forecast.Params{FeeRate: cfg.FeeRate(), GridSize: 20})
+		return watch.Snapshot{
+			Symbol: symbol, Price: stats.LastPrice, ATR: fc.ATR, Volatility: stats.Volatility,
+			TrendPct: fc.TrendPct, RangePct: stats.RangePct, VolPercentile: fc.VolPercentile, Regime: fc.Regime,
+		}, nil
+	}
+	watchEngine := watch.NewEngine(watchSnap)
+	watchEngine.SetSinks(automationSink, busSink, watchAlert)
+	watchEngine.SetLiveMode(cfg.Mode == "live")
+	watchEngine.SetStartFunc(func(ctx context.Context, plan watch.Plan, price float64) (string, string, error) {
+		if plan.AutoBuyBase && plan.BudgetBase > 0 {
+			baseAsset, _ := utils.ParsePair(plan.Symbol)
+			if avail := mgr.AvailableBaseAsset(baseAsset); avail < plan.BudgetBase {
+				missing := plan.BudgetBase - avail
+				if _, err := mgr.AllocateBase(ctx, plan.Symbol, missing*price*1.003); err != nil {
+					return "", "", fmt.Errorf("autoBuyBase failed: %w", err)
+				}
+			}
+		}
+		id, err := mgr.Start(ctx, manager.StartRequest{
+			Symbol: plan.Symbol, Strategy: plan.Strategy, Params: plan.Params,
+			BudgetQuote: plan.BudgetQuote, BudgetBase: plan.BudgetBase,
+			Interval: cfg.Tick(), StartPrice: price,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		runID := ""
+		if rec, ok := mgr.Get(id); ok {
+			runID = rec.RunID
+		}
+		return id, runID, nil
+	})
+
+	reviewPrompt := func(ctx context.Context, prompt string) (string, error) {
+		var sb strings.Builder
+		err := chatSvc.Prompt(ctx, prompt, func(ev chat.Event) {
+			if ev.Type == "delta" || ev.Type == "text" {
+				sb.WriteString(ev.Text)
+			}
+		})
+		return sb.String(), err
+	}
+	reviewSched := watch.NewScheduler(reviewPrompt, func() []string { return watchEngine.Summary() })
+	reviewSched.SetContext(func() string {
+		return fmt.Sprintf("mode=%s halted=%t bots=%d availableQuote=%.2f reservedQuote=%.2f",
+			cfg.Mode, mgr.Halted(), len(mgr.List()), mgr.AvailableQuote(), mgr.ReservedQuote())
+	})
+	reviewSched.SetSinks(automationSink, busSink, watchAlert)
+	if st != nil {
+		if raw, ok, _ := st.GetSetting("watch_plans"); ok && raw != "" {
+			var plans []watch.Plan
+			if err := json.Unmarshal([]byte(raw), &plans); err == nil {
+				watchEngine.SetPlans(plans)
+				log.Info("Loaded watch plans from DB", "count", len(plans))
+			} else {
+				log.Warn("Could not load watch plans", "error", err)
+			}
+		}
+		watchEngine.SetSaver(func(plans []watch.Plan) error {
+			b, err := json.Marshal(plans)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("watch_plans", string(b))
+		})
+		if raw, ok, _ := st.GetSetting("agent_review"); ok && raw != "" {
+			if err := reviewSched.LoadJSON(raw); err != nil {
+				log.Warn("Could not load agent review settings", "error", err)
+			}
+		}
+		reviewSched.SetSaver(func(snap watch.ReviewSnapshot) error {
+			b, err := json.Marshal(snap)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("agent_review", string(b))
+		})
+	}
+	watchEngine.SetOnReady(func(p watch.Plan) { reviewSched.NotifyReady(p) })
+	apiServer.SetWatchEngine(watchEngine)
+	apiServer.SetReviewScheduler(reviewSched)
+	go watchEngine.Start(ctx, 30*time.Second)
+	go reviewSched.Start(ctx)
 
 	// Reconciliation: expected (virtual) balances vs the real account.
 	reconcileFn := func(ctx context.Context) (api.Reconcile, error) {
