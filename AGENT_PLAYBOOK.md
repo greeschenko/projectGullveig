@@ -12,8 +12,9 @@ audits everything.
   `-allow-live` and explicitly resumed.
 - Never place raw orders. You can only manage bots through the MCP tools.
 - Call `report_decision` **before** every mutating tool: `start_bot`,
-  `stop_bot`, `update_bot_params`, `recenter_bot`, `emergency_stop`,
-  `set_risk_limits`. Pass the returned `decision_id` when calling the mutating
+  `stop_bot`, `update_bot_params`, `recenter_bot`, `flatten_bot`,
+  `close_positions`, `emergency_flatten`, `emergency_stop`, `resume_trading`,
+  `clear_halt`, `allocate_base`, `set_risk_limits`, automation/template changes. Pass the returned `decision_id` when calling the mutating
   tool so the audit trace links action to reasoning. Unlinked mutating actions
   raise an `agent_action_without_decision` alert.
 - Respect budgets per asset: a bot on `BTCUSDT` reserves `BTC` base from the
@@ -38,10 +39,23 @@ audits everything.
 | `get_klines` | no | raw OHLCV candles |
 | `suggest_grid` | no | fee-aware grid step and priceRange from ATR/fees |
 | `backtest_grid` | no | protected grid simulation over recent candles |
-| `start_bot` | **yes** | launch a bot; accepts strategy + grid protection params |
+| `backtest_strategy` | no | isolated full-strategy backtest (grid/guarded/dca/momentum) with capital, fees, synthetic regime |
+| `get_portfolio_analytics` | no | period analytics: realized gross/net, fees, winrate, holding time by run/strategy/symbol |
+| `get_automation_rules` / `evaluate_automation` / `get_automation_results` | no | inspect/evaluate regime automation rules |
+| `set_automation_rules` | **yes** | replace declarative rules (regime/ATR/trend -> stop/recenter/halt/switch) |
+| `list_strategy_templates` / `apply_template` | apply **yes** | list and start from saved parameter templates |
+| `set_strategy_templates` / `delete_template` | **yes** | manage saved templates |
+| `start_bot` | **yes** | launch a bot; accepts ALL strategy params (grid/guarded/dca/momentum), protection, per-bot risk policy, `autoBuyBase` |
 | `stop_bot` | **yes** | stop a bot and cancel its orders (archived) |
 | `recenter_bot` | **yes** | cancel orders, clear protection pause/guard, reset shifts, fresh grid at current price |
-| `update_bot_params` | **yes** | stop + restart bot with new params (same budget/symbol) |
+| `flatten_bot` | **yes** | cancel orders, market-sell the bot's base position, settle PnL/fees, stop+archive |
+| `close_positions` | **yes** | flatten all bots without engaging halt |
+| `emergency_flatten` | **yes** | halt + flatten all positions (kill switch) |
+| `resume_trading` / `clear_halt` | **yes** | clear the halt/kill switch; inspect `get_status` for halt reason/values first |
+| `allocate_base` | **yes** | market-buy base asset with free quote (e.g. fund grid sell side) |
+| `update_bot_params` | **yes** | hot-update params in place when supported (preserves ledger/ticks), fallback restart |
+| `get_balances` | no | all account assets: free/locked/total, role (quote/base/untracked), reserved/available |
+| `get_bot_ticks` | no | recent tick debug records with strategy telemetry (SMAs/guard/DCA) |
 | `list_bots` / `get_bot_status` | no | status, statusText (what it does now), openOrders, ticks, errors |
 | `get_portfolio` | no | net worth, initial worth, total/realized/unrealized PnL, fees |
 | `get_status` | no | risk/halt, reconcile summary, alerts, forward runs |
@@ -69,11 +83,18 @@ audits everything.
      (step must exceed fee drag) and matching `priceRange`.
    - Set `tradeAmount` small enough that the quote budget covers the buy side
      with margin, and make sure the base budget covers the sell side.
-   - Protection defaults come from config; override per bot when needed:
+   - Momentum: `fastTicks`, `slowTicks`, `tradeQuote`, `thresholdPct`.
+   - DCA: `buyQuote`, `dropStepPct`, `takeProfitPct`, `buyOnInit`.
+   - Guarded grid extra: `lookback`, `maxTrendPct`, `maxVolPct`.
+   - Grid protection defaults come from config; override per bot when needed:
      `maxLossPct` (default 10% of starting value), `maxLoss` (fallback USDT
      when `maxLossPct=0`), `maxShifts`, `minShiftInterval`,
      `pauseDuration`, `priceChangeThreshold`, `shiftThresholdMultiplier`.
      Use `0` to explicitly disable a rule for that bot.
+   - Generic per-bot risk policy (any strategy): `riskStopLossPct`,
+     `riskTakeProfitPct`, `maxLosingRoundtrips`, `maxExposureQuote`.
+   - If base is missing for grid sells, use `allocate_base` or
+     `start_bot(autoBuyBase=true)` (testnet/paper preferred).
 5. **Validate** — `backtest_grid(symbol, priceRange, gridSize, tradeAmount,
    fee=0.001, interval="1h", limit=200, maxLossPct=..., maxShifts=..., ...)`.
    Compare candidates on win rate, realized/net PnL, fee drag, max drawdown
@@ -125,6 +146,10 @@ list_bots                          -> bot-1 running; statusText shows grid cente
   resets the shift count and re-centers.
 - `recenter_bot` is a mutating action: report a decision first. Use it when
   the operator wants an immediate restart, not on every pause.
+- To close a position (e.g. momentum holding base after stop/kill switch),
+  use `flatten_bot(id)`; for all bots `close_positions`; for emergency
+  `emergency_flatten` (halts + flattens). Check `get_status().risk.halt` for
+  reason/message/values before clearing with `resume_trading`/`clear_halt`.
 
 ## When to stop
 

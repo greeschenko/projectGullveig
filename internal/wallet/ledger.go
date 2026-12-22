@@ -26,6 +26,9 @@ type Ledger struct {
 	initialWorth float64 // starting net worth at creation mark price
 	realized     float64
 	fees         float64
+	// allowOverdraft is only used by isolated backtest simulations so a fee
+	// can be charged even when all quote is locked by resting orders.
+	allowOverdraft bool
 }
 
 // New creates a ledger funded with the given free quote and base balances.
@@ -72,6 +75,13 @@ func (l *Ledger) Realized() float64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.realized
+}
+
+// SetFeeOverdraft allows a buy fee to overdraw free quote (simulation only).
+func (l *Ledger) SetFeeOverdraft(allow bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.allowOverdraft = allow
 }
 
 // InitialWorth returns the starting net worth at creation mark price.
@@ -155,10 +165,10 @@ func (l *Ledger) FillBuy(price, qty, fee float64) error {
 	if lockedCost > l.quoteLocked {
 		lockedCost = l.quoteLocked
 	}
-	if l.quoteFree+eps < fee {
+	if l.quoteFree+eps < fee && !l.allowOverdraft {
 		return fmt.Errorf("insufficient free quote for fee: need %v, have %v", fee, l.quoteFree)
 	}
-	if fee > l.quoteFree {
+	if fee > l.quoteFree && !l.allowOverdraft {
 		fee = l.quoteFree
 	}
 
@@ -226,27 +236,33 @@ func (l *Ledger) Unrealized(price float64) float64 {
 
 // Snapshot is a point-in-time view of the ledger.
 type Snapshot struct {
-	QuoteFree   float64
-	QuoteLocked float64
-	BaseFree    float64
-	BaseLocked  float64
-	NetWorth    float64
-	Realized    float64
-	Unrealized  float64
-	Fees        float64
+	QuoteFree     float64
+	QuoteLocked   float64
+	BaseFree      float64
+	BaseLocked    float64
+	CostBasis     float64
+	NetWorth      float64
+	Realized      float64 // gross realized PnL (before fees)
+	RealizedGross float64
+	RealizedNet   float64
+	Unrealized    float64
+	Fees          float64
 }
 
 func (l *Ledger) Snapshot(price float64) Snapshot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return Snapshot{
-		QuoteFree:   l.quoteFree,
-		QuoteLocked: l.quoteLocked,
-		BaseFree:    l.baseFree,
-		BaseLocked:  l.baseLocked,
-		NetWorth:    l.quoteFree + l.quoteLocked + (l.baseFree+l.baseLocked)*price,
-		Realized:    l.realized,
-		Unrealized:  (l.baseFree+l.baseLocked)*price - l.costBasis,
-		Fees:        l.fees,
+		QuoteFree:     l.quoteFree,
+		QuoteLocked:   l.quoteLocked,
+		BaseFree:      l.baseFree,
+		BaseLocked:    l.baseLocked,
+		CostBasis:     l.costBasis,
+		NetWorth:      l.quoteFree + l.quoteLocked + (l.baseFree+l.baseLocked)*price,
+		Realized:      l.realized,
+		RealizedGross: l.realized,
+		RealizedNet:   l.realized - l.fees,
+		Unrealized:    (l.baseFree+l.baseLocked)*price - l.costBasis,
+		Fees:          l.fees,
 	}
 }

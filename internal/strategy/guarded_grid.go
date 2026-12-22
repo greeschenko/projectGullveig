@@ -29,14 +29,16 @@ type GuardedGrid struct {
 	params            GuardedGridParams
 	defaultProtection GridProtection
 
-	mu      sync.Mutex
-	grid    *Grid
-	prices  []float64
-	paused  bool
-	stopped bool
-	resumes int
-	pauses  int
-	events  []ProtectionEvent
+	mu           sync.Mutex
+	grid         *Grid
+	prices       []float64
+	paused       bool
+	stopped      bool
+	resumes      int
+	pauses       int
+	events       []ProtectionEvent
+	lastTrendPct float64
+	lastVolPct   float64
 }
 
 func NewGuardedGrid(broker Broker) *GuardedGrid {
@@ -126,6 +128,7 @@ func (g *GuardedGrid) OnTick(ctx context.Context, m Market) error {
 		trendPct = (last - start) / start * 100
 	}
 	vol := tickVolPct(window)
+	g.lastTrendPct, g.lastVolPct = trendPct, vol
 	ok := math.Abs(trendPct) <= g.params.MaxTrendPct && vol <= g.params.MaxVolPct
 	switch {
 	case !ok && !g.paused:
@@ -284,6 +287,51 @@ func (g *GuardedGrid) State() any {
 		"grid": gridState, "paused": g.paused || gridPaused, "guardPaused": g.paused,
 		"pauses": g.pauses, "resumes": g.resumes, "stopped": g.stopped, "prices": len(g.prices),
 	}
+}
+
+// Reconfigure updates guard and grid params in place.
+func (g *GuardedGrid) Reconfigure(ctx context.Context, params map[string]any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return fmt.Errorf("grid is stopped")
+	}
+	merged := map[string]any{}
+	for k, v := range g.gridParams {
+		merged[k] = v
+	}
+	for k, v := range params {
+		merged[k] = v
+	}
+	p, err := parseGuardedGridParamsWithDefaults(merged, g.defaultProtection)
+	if err != nil {
+		return err
+	}
+	g.params = p
+	g.gridParams = gridParamsMap(p.GridParams)
+	if g.grid != nil {
+		return g.grid.Reconfigure(ctx, g.gridParams)
+	}
+	return nil
+}
+
+// Telemetry returns guard metrics merged with the inner grid metrics.
+func (g *GuardedGrid) Telemetry() map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]any{
+		"lookback": g.params.Lookback, "maxTrendPct": g.params.MaxTrendPct, "maxVolPct": g.params.MaxVolPct,
+		"guardPaused": g.paused, "pauses": g.pauses, "resumes": g.resumes,
+		"pricesCount": len(g.prices), "lastTrendPct": g.lastTrendPct, "lastVolPct": g.lastVolPct,
+	}
+	if g.grid != nil {
+		for k, v := range g.grid.Telemetry() {
+			if _, exists := out[k]; !exists {
+				out[k] = v
+			}
+		}
+	}
+	return out
 }
 
 // Describe returns a plain-language summary including the guard state.

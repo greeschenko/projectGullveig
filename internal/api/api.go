@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"greeschenko/projectGullveig/internal/analytics"
+	"greeschenko/projectGullveig/internal/automation"
 	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/events"
@@ -21,6 +23,7 @@ import (
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/templates"
 )
 
 var errNoKlines = errors.New("klines source not configured")
@@ -61,7 +64,23 @@ type (
 	AgentActionsFunc func(decisionID int64, limit int) (any, error)
 	AgentActionSaver func(AgentActionInput) (int64, error)
 	StrategiesFunc   func() any
+	// TradesQueryFunc supports filtered/paginated trade history.
+	TradesQueryFunc       func(ctx context.Context, q TradeQuery) (any, error)
+	EquityTotalsQueryFunc func(ctx context.Context, from, to string, limit, points int) (any, error)
+	BotEquityQueryFunc    func(ctx context.Context, botID string, from, to string, limit int) (any, error)
 )
+
+// TradeQuery is a filter for trade history endpoints.
+type TradeQuery struct {
+	RunID  string `json:"runId,omitempty"`
+	BotID  string `json:"botId,omitempty"`
+	Symbol string `json:"symbol,omitempty"`
+	Side   string `json:"side,omitempty"`
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
 
 // AgentActionInput is a traced MCP/agent tool invocation sent by mcpserver.
 type AgentActionInput struct {
@@ -85,21 +104,50 @@ type Server struct {
 	symbols []string
 	equity  EquityFunc
 
-	settingsSaver func(manager.RiskLimits) error
-	reconcile     ReconcileFunc
-	news          NewsFunc
-	tracker       *observability.Tracker
-	forward       *observability.ForwardRegistry
-	audit         AuditFunc
-	trades        TradesFunc
-	equityTotals  EquityTotalsFunc
-	decisions     DecisionsFunc
-	decisionSaver DecisionSaver
-	agentActions  AgentActionsFunc
-	actionSaver   AgentActionSaver
-	chatSvc       *chat.Service
-	strategies    StrategiesFunc
+	settingsSaver     func(manager.RiskLimits) error
+	reconcile         ReconcileFunc
+	news              NewsFunc
+	tracker           *observability.Tracker
+	forward           *observability.ForwardRegistry
+	audit             AuditFunc
+	trades            TradesFunc
+	equityTotals      EquityTotalsFunc
+	decisions         DecisionsFunc
+	decisionSaver     DecisionSaver
+	agentActions      AgentActionsFunc
+	actionSaver       AgentActionSaver
+	chatSvc           *chat.Service
+	strategies        StrategiesFunc
+	balances          BalancesFunc
+	tradesQuery       TradesQueryFunc
+	equityTotalsQuery EquityTotalsQueryFunc
+	botEquityQuery    BotEquityQueryFunc
+	automation        *automation.Engine
+	rulesSaver        func([]automation.Rule) error
+	analyticsFn       func(ctx context.Context, period string, from, to time.Time) (analytics.Report, error)
+	templatesList     []templates.Template
+	templatesSaver    func([]templates.Template) error
 }
+
+// AccountBalance is a full account asset balance view for /balances.
+type AccountBalance struct {
+	Asset      string  `json:"asset"`
+	Free       float64 `json:"free"`
+	Locked     float64 `json:"locked"`
+	Total      float64 `json:"total"`
+	Role       string  `json:"role,omitempty"`
+	Configured bool    `json:"configured,omitempty"`
+	Tracked    bool    `json:"tracked,omitempty"`
+	Reserved   float64 `json:"reserved,omitempty"`
+	Available  float64 `json:"available,omitempty"`
+	Note       string  `json:"note,omitempty"`
+}
+
+// BalancesFunc computes all non-zero account balances with bot reservations.
+type BalancesFunc func(ctx context.Context) ([]AccountBalance, error)
+
+// SetBalances attaches an account-balances source.
+func (s *Server) SetBalances(f BalancesFunc) { s.balances = f }
 
 func New(mgr *manager.Manager, price PriceFunc) *Server {
 	return &Server{mgr: mgr, price: price}
@@ -111,8 +159,13 @@ func (s *Server) SetBus(bus *events.Bus) { s.bus = bus }
 // SetKlines attaches a candle source for analytics/backtests.
 func (s *Server) SetKlines(f KlinesFunc) { s.klines = f }
 
-// SetSymbols sets the tradable symbol whitelist.
-func (s *Server) SetSymbols(syms []string) { s.symbols = syms }
+// SetSymbols sets the tradable symbol whitelist everywhere (API + manager).
+func (s *Server) SetSymbols(syms []string) {
+	s.symbols = syms
+	if s.mgr != nil {
+		s.mgr.SetSymbols(syms)
+	}
+}
 
 // SetEquity attaches an equity-history source.
 func (s *Server) SetEquity(f EquityFunc) { s.equity = f }
@@ -137,6 +190,32 @@ func (s *Server) SetAudit(f AuditFunc) { s.audit = f }
 
 // SetTrades attaches a trades source.
 func (s *Server) SetTrades(f TradesFunc) { s.trades = f }
+
+// SetTradesQuery attaches a filtered/paginated trades source.
+func (s *Server) SetTradesQuery(f TradesQueryFunc) { s.tradesQuery = f }
+
+// SetEquityTotalsQuery attaches a range/downsampling equity-totals source.
+func (s *Server) SetEquityTotalsQuery(f EquityTotalsQueryFunc) { s.equityTotalsQuery = f }
+
+// SetBotEquityQuery attaches a filtered bot-equity source.
+func (s *Server) SetBotEquityQuery(f BotEquityQueryFunc) { s.botEquityQuery = f }
+
+// SetAutomation attaches the automation rule engine.
+func (s *Server) SetAutomation(eng *automation.Engine) { s.automation = eng }
+
+// SetAutomationRulesSaver persists automation rules.
+func (s *Server) SetAutomationRulesSaver(f func([]automation.Rule) error) { s.rulesSaver = f }
+
+// SetAnalytics attaches the portfolio analytics source.
+func (s *Server) SetAnalytics(f func(ctx context.Context, period string, from, to time.Time) (analytics.Report, error)) {
+	s.analyticsFn = f
+}
+
+// SetTemplates loads strategy templates and optional persistence hook.
+func (s *Server) SetTemplates(list []templates.Template, saver func([]templates.Template) error) {
+	s.templatesList = append([]templates.Template(nil), list...)
+	s.templatesSaver = saver
+}
 
 // SetEquityTotals attaches an aggregated equity-history source.
 func (s *Server) SetEquityTotals(f EquityTotalsFunc) { s.equityTotals = f }
@@ -181,11 +260,17 @@ func (s *Server) Mount(root *http.ServeMux, prefix string) {
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /budget", s.handleBudget)
+	mux.HandleFunc("GET /balances", s.handleBalances)
+	mux.HandleFunc("POST /base/allocate", s.handleAllocateBase)
 	mux.HandleFunc("GET /bots", s.handleListBots)
 	mux.HandleFunc("POST /bots", s.handleStartBot)
 	mux.HandleFunc("GET /bots/{id}", s.handleGetBot)
+	mux.HandleFunc("GET /bots/{id}/ticks", s.handleBotTicks)
 	mux.HandleFunc("DELETE /bots/{id}", s.handleStopBot)
 	mux.HandleFunc("POST /bots/{id}/recenter", s.handleRecenterBot)
+	mux.HandleFunc("POST /bots/{id}/flatten", s.handleFlattenBot)
+	mux.HandleFunc("POST /emergency-flatten", s.handleEmergencyFlatten)
+	mux.HandleFunc("POST /close-positions", s.handleClosePositions)
 	mux.HandleFunc("POST /emergency-stop", s.handleEmergencyStop)
 	mux.HandleFunc("POST /resume", s.handleResume)
 	mux.HandleFunc("POST /agent/decision", s.handleAgentDecision)
@@ -198,6 +283,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /klines", s.handleKlines)
 	mux.HandleFunc("GET /news/sentiment", s.handleNewsSentiment)
 	mux.HandleFunc("POST /backtest", s.handleBacktest)
+	mux.HandleFunc("POST /backtest/portfolio", s.handleBacktestPortfolio)
 	mux.HandleFunc("PATCH /bots/{id}", s.handleUpdateBot)
 	mux.HandleFunc("GET /portfolio", s.handlePortfolio)
 	mux.HandleFunc("GET /pnl", s.handlePnL)
@@ -206,6 +292,18 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /bots/{id}/equity", s.handleBotEquity)
 	mux.HandleFunc("GET /reconcile", s.handleReconcile)
 	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("GET /templates", s.handleListTemplates)
+	mux.HandleFunc("PUT /templates", s.handlePutTemplates)
+	mux.HandleFunc("POST /templates/{name}/apply", s.handleApplyTemplate)
+	mux.HandleFunc("DELETE /templates/{name}", s.handleDeleteTemplate)
+	mux.HandleFunc("GET /analytics/portfolio", s.handlePortfolioAnalytics)
+	mux.HandleFunc("GET /automation/rules", s.handleGetAutomationRules)
+	mux.HandleFunc("PUT /automation/rules", s.handlePutAutomationRules)
+	mux.HandleFunc("POST /automation/evaluate", s.handleEvaluateAutomation)
+	mux.HandleFunc("GET /automation/results", s.handleAutomationResults)
+	mux.HandleFunc("GET /alerts", s.handleAlerts)
+	mux.HandleFunc("POST /alerts/{id}/ack", s.handleAckAlert)
+	mux.HandleFunc("POST /alerts/{id}/ignore", s.handleIgnoreAlert)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /audit", s.handleAudit)
 	mux.HandleFunc("GET /trades", s.handleTrades)
@@ -230,6 +328,22 @@ func (s *Server) Register(mux *http.ServeMux) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
+	if s.balances == nil {
+		writeError(w, http.StatusNotImplemented, "balances source not configured")
+		return
+	}
+	rows, err := s.balances(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if rows == nil {
+		rows = []AccountBalance{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"balances": rows})
 }
 
 func (s *Server) handleBudget(w http.ResponseWriter, _ *http.Request) {
@@ -262,6 +376,74 @@ func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toView(rec))
 }
 
+func (s *Server) handleBacktestPortfolio(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Allocations []backtest.PortfolioAllocation `json:"allocations"`
+		Interval    string                         `json:"interval"`
+		Limit       int                            `json:"limit"`
+		Fee         float64                        `json:"fee"`
+		Regime      string                         `json:"regime"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if len(req.Allocations) == 0 {
+		writeError(w, http.StatusBadRequest, "allocations are required")
+		return
+	}
+	interval := req.Interval
+	if interval == "" {
+		interval = "1h"
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	candles := map[string][]exchange.Kline{}
+	for _, a := range req.Allocations {
+		if _, ok := candles[a.Symbol]; ok {
+			continue
+		}
+		if req.Regime != "" {
+			candles[a.Symbol] = backtest.SyntheticKlines(req.Regime, limit, 100, intervalFromString(interval))
+			continue
+		}
+		ks, err := s.fetchKlines(r.Context(), a.Symbol, interval, limit)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		candles[a.Symbol] = ks
+	}
+	res, err := backtest.RunPortfolio(backtest.PortfolioBacktestConfig{
+		Allocations: req.Allocations, FeeRate: req.Fee, Candles: candles,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleBotTicks(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.mgr.Get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "bot not found")
+		return
+	}
+	limit := queryInt(r, "limit", 50)
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": rec.ID, "runId": rec.RunID, "ticks": rec.Bot.TickLog(limit),
+	})
+}
+
 type startRequest struct {
 	Symbol          string         `json:"symbol"`
 	Strategy        string         `json:"strategy"`
@@ -270,6 +452,7 @@ type startRequest struct {
 	BudgetBase      float64        `json:"budgetBase"`
 	IntervalSeconds float64        `json:"intervalSeconds"`
 	StartPrice      float64        `json:"startPrice"`
+	AutoBuyBase     bool           `json:"autoBuyBase,omitempty"`
 }
 
 func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
@@ -302,6 +485,18 @@ func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
 		interval = 15 * time.Second
 	}
 
+	if req.AutoBuyBase && req.BudgetBase > 0 {
+		baseAsset, _ := parseBaseAsset(req.Symbol)
+		avail := s.mgr.AvailableBaseAsset(baseAsset)
+		if avail < req.BudgetBase {
+			missing := req.BudgetBase - avail
+			quoteNeed := missing * price * 1.003 // include fee cushion
+			if _, err := s.mgr.AllocateBase(r.Context(), req.Symbol, quoteNeed); err != nil {
+				writeError(w, http.StatusBadRequest, "autoBuyBase failed: "+err.Error())
+				return
+			}
+		}
+	}
 	id, err := s.mgr.Start(r.Context(), manager.StartRequest{
 		Symbol:      req.Symbol,
 		Strategy:    req.Strategy,
@@ -343,6 +538,43 @@ func (s *Server) handleRecenterBot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "recentered"})
 }
 
+func (s *Server) handleFlattenBot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	res, err := s.mgr.FlattenBot(ctx, id)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "result": res})
+		return
+	}
+	s.publish("bot.flattened", withDecisionID(map[string]any{"id": id, "result": res}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleClosePositions(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	results, err := s.mgr.FlattenAll(ctx)
+	s.publish("positions.closed", withDecisionID(map[string]any{"results": results}, decisionIDFromRequest(r)))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "results": results})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "closed", "results": results})
+}
+
+func (s *Server) handleEmergencyFlatten(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	results, err := s.mgr.EmergencyFlatten(ctx)
+	s.publish("risk.emergency_flatten", withDecisionID(map[string]any{"results": results}, decisionIDFromRequest(r)))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "results": results, "halted": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "flattened", "halted": true, "results": results})
+}
+
 func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 	// Shutdown cancels exchange orders and may take a while; do not tie it to
 	// the HTTP request context, which is cancelled when the client times out.
@@ -357,10 +589,52 @@ func (s *Server) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleResume disengages the kill switch so new bots may start.
+func parseBaseAsset(symbol string) (string, string) {
+	// keep API independent of utils parsing details via small wrapper
+	for _, q := range []string{"USDT", "USDC", "BUSD", "FDUSD", "BTC", "ETH", "BNB"} {
+		if len(symbol) > len(q) && symbol[len(symbol)-len(q):] == q {
+			return symbol[:len(symbol)-len(q)], q
+		}
+	}
+	return symbol, ""
+}
+
+func (s *Server) handleAllocateBase(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Symbol      string  `json:"symbol"`
+		QuoteAmount float64 `json:"quoteAmount"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	res, err := s.mgr.AllocateBase(r.Context(), in.Symbol, in.QuoteAmount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.publish("base.allocated", withDecisionID(map[string]any{"symbol": res.Symbol, "qty": res.Qty, "quoteSpent": res.QuoteSpent}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
-	s.mgr.Resume()
-	s.publish("risk.resume", withDecisionID(map[string]any{}, decisionIDFromRequest(r)))
-	writeJSON(w, http.StatusOK, map[string]any{"status": "resumed"})
+	var in struct {
+		Reason string `json:"reason"`
+		Actor  string `json:"actor"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	if in.Actor == "" {
+		in.Actor = r.Header.Get("X-Actor")
+	}
+	if in.Actor == "" {
+		in.Actor = "api"
+	}
+	prev := s.mgr.HaltStatus()
+	s.mgr.ResumeWithReason(in.Actor, in.Reason)
+	s.publish("risk.resume", withDecisionID(map[string]any{
+		"previousReason": prev.Reason, "reason": in.Reason, "actor": in.Actor,
+	}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, map[string]any{"status": "resumed", "previousHalt": prev})
 }
 
 type decisionRequest struct {
@@ -476,8 +750,14 @@ func (s *Server) handlePnL(w http.ResponseWriter, _ *http.Request) {
 	p := s.mgr.Portfolio()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"realized":      p.Realized,
+		"realizedGross": p.RealizedGross,
+		"realizedNet":   p.RealizedNet,
 		"unrealized":    p.Unrealized,
+		"fees":          p.Fees,
 		"totalNetWorth": p.TotalNetWorth,
+		"initialWorth":  p.InitialWorth,
+		"totalPnL":      p.TotalPnL,
+		"returnPct":     p.ReturnPct,
 	})
 }
 
@@ -486,6 +766,15 @@ func (s *Server) handleGetRisk(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleBotEquity(w http.ResponseWriter, r *http.Request) {
+	if s.botEquityQuery != nil {
+		data, err := s.botEquityQuery(r.Context(), r.PathValue("id"), r.URL.Query().Get("from"), r.URL.Query().Get("to"), queryInt(r, "limit", 1000))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"equity": data})
+		return
+	}
 	if s.equity == nil {
 		writeError(w, http.StatusNotImplemented, "equity source not configured")
 		return
@@ -523,7 +812,11 @@ func (s *Server) handlePutRisk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	s.mgr.SetLimits(l)
+	actor := r.Header.Get("X-Actor")
+	if actor == "" {
+		actor = "api"
+	}
+	s.mgr.UpdateLimits(actor, l)
 	if s.settingsSaver != nil {
 		_ = s.settingsSaver(l)
 	}
@@ -535,6 +828,7 @@ type updateBotRequest struct {
 	Params          map[string]any `json:"params"`
 	StartPrice      float64        `json:"startPrice"`
 	IntervalSeconds float64        `json:"intervalSeconds"`
+	Hot             *bool          `json:"hot,omitempty"`
 }
 
 func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
@@ -566,12 +860,22 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
-	if err := s.mgr.Update(r.Context(), id, req.Params, price, interval); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	hot := true
+	if req.Hot != nil {
+		hot = *req.Hot
+	}
+	var updateErr error
+	if hot {
+		updateErr = s.mgr.UpdateHot(r.Context(), id, req.Params, price, interval, true)
+	} else {
+		updateErr = s.mgr.Update(r.Context(), id, req.Params, price, interval)
+	}
+	if updateErr != nil {
+		writeError(w, http.StatusBadRequest, updateErr.Error())
 		return
 	}
-	s.publish("bot.updated", withDecisionID(map[string]any{"id": id}, decisionIDFromRequest(r)))
-	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+	s.publish("bot.updated", withDecisionID(map[string]any{"id": id, "hot": hot}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "hot": hot})
 }
 
 func (s *Server) handleMarketStats(w http.ResponseWriter, r *http.Request) {
@@ -644,20 +948,25 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 }
 
 type backtestRequest struct {
-	Symbol                   string  `json:"symbol"`
-	Interval                 string  `json:"interval"`
-	Limit                    int     `json:"limit"`
-	PriceRange               float64 `json:"priceRange"`
-	GridSize                 int     `json:"gridSize"`
-	TradeAmount              float64 `json:"tradeAmount"`
-	Fee                      float64 `json:"fee"`
-	MaxLoss                  float64 `json:"maxLoss"`
-	MaxLossPct               float64 `json:"maxLossPct"`
-	MaxShifts                int     `json:"maxShifts"`
-	PauseDuration            float64 `json:"pauseDuration"`
-	PriceChangeThreshold     float64 `json:"priceChangeThreshold"`
-	ShiftThresholdMultiplier float64 `json:"shiftThresholdMultiplier"`
-	MinShiftInterval         float64 `json:"minShiftInterval"`
+	Symbol                   string         `json:"symbol"`
+	Strategy                 string         `json:"strategy"`
+	Params                   map[string]any `json:"params"`
+	Interval                 string         `json:"interval"`
+	Limit                    int            `json:"limit"`
+	Regime                   string         `json:"regime"`
+	BudgetQuote              float64        `json:"budgetQuote"`
+	BudgetBase               float64        `json:"budgetBase"`
+	PriceRange               float64        `json:"priceRange"`
+	GridSize                 int            `json:"gridSize"`
+	TradeAmount              float64        `json:"tradeAmount"`
+	Fee                      float64        `json:"fee"`
+	MaxLoss                  float64        `json:"maxLoss"`
+	MaxLossPct               float64        `json:"maxLossPct"`
+	MaxShifts                int            `json:"maxShifts"`
+	PauseDuration            float64        `json:"pauseDuration"`
+	PriceChangeThreshold     float64        `json:"priceChangeThreshold"`
+	ShiftThresholdMultiplier float64        `json:"shiftThresholdMultiplier"`
+	MinShiftInterval         float64        `json:"minShiftInterval"`
 }
 
 func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
@@ -678,31 +987,56 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 200
 	}
-	ks, err := s.fetchKlines(r.Context(), req.Symbol, interval, limit)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+	strategyName := req.Strategy
+	if strategyName == "" {
+		strategyName = "grid"
 	}
-	res, err := backtest.RunGridResult(ks, backtest.SimConfig{
-		PriceRange:  req.PriceRange,
-		GridSize:    req.GridSize,
-		TradeAmount: req.TradeAmount,
-		FeeRate:     req.Fee,
-		BudgetQuote: 10000, BudgetBase: 1,
-		Protection: strategy.GridProtection{
-			MaxLoss:                  req.MaxLoss,
-			MaxLossPct:               req.MaxLossPct,
-			MaxShifts:                req.MaxShifts,
-			PauseDuration:            time.Duration(req.PauseDuration * float64(time.Second)),
-			PriceChangeThreshold:     req.PriceChangeThreshold,
-			ShiftThresholdMultiplier: req.ShiftThresholdMultiplier,
-			MinShiftInterval:         time.Duration(req.MinShiftInterval * float64(time.Second)),
-		},
+	params := map[string]any{}
+	for k, v := range req.Params {
+		params[k] = v
+	}
+	setNum := func(k string, v float64) {
+		if v != 0 {
+			params[k] = v
+		}
+	}
+	setNum("priceRange", req.PriceRange)
+	setNum("gridSize", float64(req.GridSize))
+	setNum("tradeAmount", req.TradeAmount)
+	if _, ok := params["maxLoss"]; !ok && req.MaxLoss != 0 {
+		params["maxLoss"] = req.MaxLoss
+	}
+	if _, ok := params["maxLossPct"]; !ok && req.MaxLossPct != 0 {
+		params["maxLossPct"] = req.MaxLossPct
+	}
+	if _, ok := params["maxShifts"]; !ok && req.MaxShifts != 0 {
+		params["maxShifts"] = float64(req.MaxShifts)
+	}
+	setNum("pauseDuration", req.PauseDuration)
+	setNum("priceChangeThreshold", req.PriceChangeThreshold)
+	setNum("shiftThresholdMultiplier", req.ShiftThresholdMultiplier)
+	setNum("minShiftInterval", req.MinShiftInterval)
+
+	var ks []exchange.Kline
+	var err error
+	if req.Regime != "" {
+		ks = backtest.SyntheticKlines(req.Regime, limit, 100, intervalFromString(interval))
+	} else {
+		ks, err = s.fetchKlines(r.Context(), req.Symbol, interval, limit)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	res, err := backtest.RunStrategy(ks, backtest.StrategySimConfig{
+		Strategy: strategyName, Symbol: req.Symbol, Params: params,
+		BudgetQuote: req.BudgetQuote, BudgetBase: req.BudgetBase, FeeRate: req.Fee,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	res.BarInterval = interval
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -711,6 +1045,27 @@ func (s *Server) fetchKlines(ctx context.Context, symbol, interval string, limit
 		return nil, errNoKlines
 	}
 	return s.klines(ctx, symbol, interval, limit)
+}
+
+func intervalFromString(interval string) time.Duration {
+	switch interval {
+	case "1m":
+		return time.Minute
+	case "3m":
+		return 3 * time.Minute
+	case "5m":
+		return 5 * time.Minute
+	case "15m":
+		return 15 * time.Minute
+	case "30m":
+		return 30 * time.Minute
+	case "4h":
+		return 4 * time.Hour
+	case "1d":
+		return 24 * time.Hour
+	default:
+		return time.Hour
+	}
 }
 
 func queryDefault(r *http.Request, key, def string) string {
@@ -745,22 +1100,54 @@ func queryInt(r *http.Request, key string, def int) int {
 }
 
 type botView struct {
-	ID          string  `json:"id"`
-	Symbol      string  `json:"symbol"`
-	Strategy    string  `json:"strategy"`
-	BudgetQuote float64 `json:"budgetQuote"`
-	BudgetBase  float64 `json:"budgetBase"`
-	Running     bool    `json:"running"`
-	Ticks       int64   `json:"ticks"`
-	LastError   string  `json:"lastError,omitempty"`
-	StatusText  string  `json:"statusText,omitempty"`
-	OpenOrders  int     `json:"openOrders"`
+	ID          string         `json:"id"`
+	RunID       string         `json:"runId"`
+	Symbol      string         `json:"symbol"`
+	Strategy    string         `json:"strategy"`
+	BudgetQuote float64        `json:"budgetQuote"`
+	BudgetBase  float64        `json:"budgetBase"`
+	Running     bool           `json:"running"`
+	Ticks       int64          `json:"ticks"`
+	LastError   string         `json:"lastError,omitempty"`
+	StatusText  string         `json:"statusText,omitempty"`
+	OpenOrders  int            `json:"openOrders"`
+	StartedAt   *time.Time     `json:"startedAt,omitempty"`
+	LastTickAt  *time.Time     `json:"lastTickAt,omitempty"`
+	Telemetry   map[string]any `json:"telemetry,omitempty"`
 }
 
 func toView(rec manager.Record) botView {
 	st := rec.Bot.Status()
-	return botView{
+	price := rec.Bot.MarketPrice()
+	snap := rec.Ledger.Snapshot(price)
+	orders := strategy.OpenOrders(rec.Bot.State())
+	position := snap.BaseFree + snap.BaseLocked
+	avgEntry := 0.0
+	if position > 1e-12 {
+		avgEntry = snap.CostBasis / position
+	}
+	telemetry := rec.Bot.Telemetry()
+	telemetry["position"] = position
+	telemetry["avgEntry"] = avgEntry
+	telemetry["costBasis"] = snap.CostBasis
+	telemetry["realizedGross"] = snap.RealizedGross
+	telemetry["realizedNet"] = snap.RealizedNet
+	telemetry["unrealized"] = snap.Unrealized
+	telemetry["fees"] = snap.Fees
+	telemetry["netWorth"] = snap.NetWorth
+	telemetry["initialWorth"] = rec.Ledger.InitialWorth()
+	telemetry["totalPnL"] = snap.NetWorth - rec.Ledger.InitialWorth()
+	telemetry["quoteFree"] = snap.QuoteFree
+	telemetry["quoteLocked"] = snap.QuoteLocked
+	telemetry["baseFree"] = snap.BaseFree
+	telemetry["baseLocked"] = snap.BaseLocked
+	telemetry["openOrders"] = orders
+	telemetry["lastError"] = st.LastError
+	telemetry["intervalSeconds"] = rec.Interval.Seconds()
+	telemetry["statusText"] = rec.Bot.Describe()
+	v := botView{
 		ID:          rec.ID,
+		RunID:       rec.RunID,
 		Symbol:      rec.Symbol,
 		Strategy:    rec.Strategy,
 		BudgetQuote: rec.BudgetQuote,
@@ -769,8 +1156,18 @@ func toView(rec manager.Record) botView {
 		Ticks:       st.Ticks,
 		LastError:   st.LastError,
 		StatusText:  rec.Bot.Describe(),
-		OpenOrders:  len(strategy.OpenOrders(rec.Bot.State())),
+		OpenOrders:  len(orders),
+		Telemetry:   telemetry,
 	}
+	if !st.StartedAt.IsZero() {
+		t := st.StartedAt
+		v.StartedAt = &t
+	}
+	if !st.LastTickAt.IsZero() {
+		t := st.LastTickAt
+		v.LastTickAt = &t
+	}
+	return v
 }
 
 type statusResponse struct {
@@ -798,6 +1195,313 @@ func (s *Server) buildStatus() statusResponse {
 
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildStatus())
+}
+
+func parseAnalyticsPeriod(r *http.Request) (period string, from, to time.Time) {
+	period = r.URL.Query().Get("period")
+	if period == "" {
+		period = "day"
+	}
+	to = time.Now().UTC()
+	if v := r.URL.Query().Get("to"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			to = t
+		}
+	}
+	if v := r.URL.Query().Get("from"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			from = t
+		}
+	}
+	if from.IsZero() {
+		switch period {
+		case "day":
+			from = time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC)
+		case "week":
+			from = to.Add(-7 * 24 * time.Hour)
+		case "month":
+			from = to.Add(-30 * 24 * time.Hour)
+		case "all":
+		}
+	}
+	return period, from, to
+}
+
+func (s *Server) handleListTemplates(w http.ResponseWriter, _ *http.Request) {
+	list := s.templatesList
+	if list == nil {
+		list = []templates.Template{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": list})
+}
+
+func (s *Server) handlePutTemplates(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Templates []templates.Template `json:"templates"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if err := templates.ValidateAll(in.Templates); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := time.Now().UTC()
+	for i := range in.Templates {
+		if in.Templates[i].CreatedAt.IsZero() {
+			in.Templates[i].CreatedAt = now
+		}
+		if in.Templates[i].Params == nil {
+			in.Templates[i].Params = map[string]any{}
+		}
+	}
+	s.templatesList = in.Templates
+	if s.templatesSaver != nil {
+		if err := s.templatesSaver(in.Templates); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": s.templatesList})
+}
+
+func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	out := s.templatesList[:0]
+	found := false
+	for _, t := range s.templatesList {
+		if t.Name == name {
+			found = true
+			continue
+		}
+		out = append(out, t)
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "template not found")
+		return
+	}
+	s.templatesList = out
+	if s.templatesSaver != nil {
+		_ = s.templatesSaver(s.templatesList)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+}
+
+func (s *Server) handleApplyTemplate(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var tpl *templates.Template
+	for i := range s.templatesList {
+		if s.templatesList[i].Name == name {
+			tpl = &s.templatesList[i]
+			break
+		}
+	}
+	if tpl == nil {
+		writeError(w, http.StatusNotFound, "template not found")
+		return
+	}
+	var in struct {
+		Symbol      string  `json:"symbol"`
+		BudgetQuote float64 `json:"budgetQuote"`
+		BudgetBase  float64 `json:"budgetBase"`
+		StartPrice  float64 `json:"startPrice"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	symbol := in.Symbol
+	if symbol == "" {
+		symbol = tpl.Symbol
+	}
+	if symbol == "" {
+		writeError(w, http.StatusBadRequest, "symbol is required (template has none)")
+		return
+	}
+	bq := in.BudgetQuote
+	if bq <= 0 {
+		bq = tpl.BudgetQuote
+	}
+	if bq <= 0 {
+		writeError(w, http.StatusBadRequest, "budgetQuote is required")
+		return
+	}
+	bb := in.BudgetBase
+	if bb <= 0 {
+		bb = tpl.BudgetBase
+	}
+	price := in.StartPrice
+	if price <= 0 {
+		if s.price == nil {
+			writeError(w, http.StatusBadRequest, "startPrice required")
+			return
+		}
+		p, err := s.price(r.Context(), symbol)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "price lookup failed: "+err.Error())
+			return
+		}
+		price = p
+	}
+	params := map[string]any{}
+	for k, v := range tpl.Params {
+		params[k] = v
+	}
+	id, err := s.mgr.Start(r.Context(), manager.StartRequest{
+		Symbol: symbol, Strategy: tpl.Strategy, Params: params,
+		BudgetQuote: bq, BudgetBase: bb, Interval: 15 * time.Second, StartPrice: price,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.publish("bot.started", withDecisionID(map[string]any{"id": id, "symbol": symbol, "strategy": tpl.Strategy, "template": name}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "template": name})
+}
+
+func (s *Server) handlePortfolioAnalytics(w http.ResponseWriter, r *http.Request) {
+	if s.analyticsFn == nil {
+		writeError(w, http.StatusNotImplemented, "analytics source not configured")
+		return
+	}
+	period, from, to := parseAnalyticsPeriod(r)
+	rep, err := s.analyticsFn(r.Context(), period, from, to)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleGetAutomationRules(w http.ResponseWriter, _ *http.Request) {
+	if s.automation == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"rules": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": s.automation.Rules()})
+}
+
+func (s *Server) handlePutAutomationRules(w http.ResponseWriter, r *http.Request) {
+	if s.automation == nil {
+		writeError(w, http.StatusNotImplemented, "automation engine not configured")
+		return
+	}
+	var in struct {
+		Rules []automation.Rule `json:"rules"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	seen := map[string]bool{}
+	for i, rule := range in.Rules {
+		if strings.TrimSpace(rule.ID) == "" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("rule[%d] id is required", i))
+			return
+		}
+		if seen[rule.ID] {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("duplicate rule id %q", rule.ID))
+			return
+		}
+		seen[rule.ID] = true
+		switch rule.Action {
+		case "stop_bots", "pause_bots", "recenter_grid", "halt", "switch_strategy":
+		default:
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("rule %q invalid action %q", rule.ID, rule.Action))
+			return
+		}
+		if rule.Action == "switch_strategy" && rule.TargetStrategy == "" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("rule %q switch_strategy requires targetStrategy", rule.ID))
+			return
+		}
+	}
+	s.automation.SetRules(in.Rules)
+	if s.rulesSaver != nil {
+		if err := s.rulesSaver(in.Rules); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	s.publish("automation.rules", withDecisionID(map[string]any{"count": len(in.Rules)}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, map[string]any{"rules": in.Rules})
+}
+
+func (s *Server) handleEvaluateAutomation(w http.ResponseWriter, r *http.Request) {
+	if s.automation == nil {
+		writeError(w, http.StatusNotImplemented, "automation engine not configured")
+		return
+	}
+	res := s.automation.Evaluate(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"results": res})
+}
+
+func (s *Server) handleAutomationResults(w http.ResponseWriter, _ *http.Request) {
+	if s.automation == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"results": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": s.automation.Results(100)})
+}
+
+func (s *Server) handleAlerts(w http.ResponseWriter, _ *http.Request) {
+	if s.tracker == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"alerts": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": s.tracker.Alerts(200)})
+}
+
+func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
+	if s.tracker == nil {
+		writeError(w, http.StatusNotImplemented, "tracker not configured")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid alert id")
+		return
+	}
+	var in struct {
+		Actor string `json:"actor"`
+		Note  string `json:"note"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	if in.Actor == "" {
+		in.Actor = "api"
+	}
+	if !s.tracker.Acknowledge(id, in.Actor, in.Note) {
+		writeError(w, http.StatusNotFound, "alert not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "acknowledged", "id": id})
+}
+
+func (s *Server) handleIgnoreAlert(w http.ResponseWriter, r *http.Request) {
+	if s.tracker == nil {
+		writeError(w, http.StatusNotImplemented, "tracker not configured")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid alert id")
+		return
+	}
+	var in struct {
+		Actor string `json:"actor"`
+		Note  string `json:"note"`
+		Until string `json:"until"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	if in.Actor == "" {
+		in.Actor = "api"
+	}
+	var until time.Time
+	if in.Until != "" {
+		until, _ = time.Parse(time.RFC3339, in.Until)
+	}
+	if !s.tracker.Ignore(id, in.Actor, in.Note, until) {
+		writeError(w, http.StatusNotFound, "alert not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ignored", "id": id, "until": until})
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
@@ -885,24 +1589,57 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTrades(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := clampLimit(r, 100, 1000)
+	offset := queryInt(r, "offset", 0)
+	if offset < 0 {
+		offset = 0
+	}
+	if s.tradesQuery != nil {
+		data, err := s.tradesQuery(r.Context(), TradeQuery{
+			RunID: q.Get("run_id"), BotID: q.Get("bot"), Symbol: q.Get("symbol"),
+			Side: q.Get("side"), From: q.Get("from"), To: q.Get("to"), Limit: limit, Offset: offset,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"trades": data, "limit": limit, "offset": offset})
+		return
+	}
 	if s.trades == nil {
 		writeError(w, http.StatusNotImplemented, "trades source not configured")
 		return
 	}
-	data, err := s.trades(r.URL.Query().Get("bot"), clampLimit(r, 100, 1000))
+	bot := q.Get("bot")
+	if bot == "" {
+		bot = q.Get("run_id")
+	}
+	data, err := s.trades(bot, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"trades": data})
+	writeJSON(w, http.StatusOK, map[string]any{"trades": data, "limit": limit, "offset": offset})
 }
 
 func (s *Server) handleEquityTotals(w http.ResponseWriter, r *http.Request) {
+	limit := clampLimit(r, 500, 5000)
+	points := queryInt(r, "points", 0)
+	if s.equityTotalsQuery != nil {
+		data, err := s.equityTotalsQuery(r.Context(), r.URL.Query().Get("from"), r.URL.Query().Get("to"), limit, points)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"equity": data})
+		return
+	}
 	if s.equityTotals == nil {
 		writeError(w, http.StatusNotImplemented, "equity totals source not configured")
 		return
 	}
-	data, err := s.equityTotals(clampLimit(r, 500, 5000))
+	data, err := s.equityTotals(limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -87,6 +87,139 @@ type StartBotParams struct {
 	BudgetBase      float64        `json:"budgetBase"`
 	IntervalSeconds float64        `json:"intervalSeconds,omitempty"`
 	StartPrice      float64        `json:"startPrice,omitempty"`
+	AutoBuyBase     bool           `json:"autoBuyBase,omitempty"`
+}
+
+// ListTemplates returns saved strategy templates.
+func (c *Client) ListTemplates(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/templates")
+}
+
+// PutTemplates replaces saved strategy templates.
+func (c *Client) PutTemplates(ctx context.Context, templatesJSON string) (map[string]any, error) {
+	var body struct {
+		Templates json.RawMessage `json:"templates"`
+	}
+	body.Templates = json.RawMessage(templatesJSON)
+	if !json.Valid(body.Templates) {
+		return nil, fmt.Errorf("templates_json is not valid JSON")
+	}
+	status, data, err := c.do(ctx, http.MethodPut, "/templates", body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// ApplyTemplate starts a bot from a saved template.
+func (c *Client) ApplyTemplate(ctx context.Context, name, symbol string, budgetQuote, budgetBase, startPrice float64) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/templates/"+url.PathEscape(name)+"/apply", map[string]any{
+		"symbol": symbol, "budgetQuote": budgetQuote, "budgetBase": budgetBase, "startPrice": startPrice,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusCreated {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// DeleteTemplate deletes a saved template.
+func (c *Client) DeleteTemplate(ctx context.Context, name string) error {
+	status, data, err := c.do(ctx, http.MethodDelete, "/templates/"+url.PathEscape(name), nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return apiError(status, data)
+	}
+	return nil
+}
+
+// PortfolioAnalytics returns period portfolio analytics.
+func (c *Client) PortfolioAnalytics(ctx context.Context, period, from, to string) (map[string]any, error) {
+	q := url.Values{}
+	if period != "" {
+		q.Set("period", period)
+	}
+	if from != "" {
+		q.Set("from", from)
+	}
+	if to != "" {
+		q.Set("to", to)
+	}
+	path := "/analytics/portfolio"
+	if e := q.Encode(); e != "" {
+		path += "?" + e
+	}
+	return c.getJSON(ctx, path)
+}
+
+// AutomationRules returns configured automation rules.
+func (c *Client) AutomationRules(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/automation/rules")
+}
+
+// SetAutomationRules replaces automation rules with a JSON payload.
+func (c *Client) SetAutomationRules(ctx context.Context, rulesJSON string) (map[string]any, error) {
+	var body struct {
+		Rules json.RawMessage `json:"rules"`
+	}
+	body.Rules = json.RawMessage(rulesJSON)
+	if !json.Valid(body.Rules) {
+		return nil, fmt.Errorf("rules_json is not valid JSON")
+	}
+	status, data, err := c.do(ctx, http.MethodPut, "/automation/rules", body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// EvaluateAutomation runs all automation rules once.
+func (c *Client) EvaluateAutomation(ctx context.Context) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/automation/evaluate", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// AutomationResults returns recent automation rule results.
+func (c *Client) AutomationResults(ctx context.Context) (map[string]any, error) {
+	return c.getJSON(ctx, "/automation/results")
+}
+
+// AllocateBase market-buys base with quote from the free quote budget.
+func (c *Client) AllocateBase(ctx context.Context, symbol string, quoteAmount float64) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/base/allocate", map[string]any{"symbol": symbol, "quoteAmount": quoteAmount})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) (int, []byte, error) {
@@ -158,6 +291,88 @@ func (c *Client) StopBot(ctx context.Context, id string) error {
 	return nil
 }
 
+// FlattenBot closes a bot position via market order and stops the bot.
+func (c *Client) FlattenBot(ctx context.Context, id string) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/bots/"+id+"/flatten", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// ClosePositions flattens all bots (without engaging the halt switch).
+func (c *Client) ClosePositions(ctx context.Context) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/close-positions", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK && status != http.StatusBadRequest {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	if status != http.StatusOK {
+		if e, _ := out["error"].(string); e != "" {
+			return out, fmt.Errorf("%s", e)
+		}
+		return out, apiError(status, data)
+	}
+	return out, nil
+}
+
+// EmergencyFlatten halts trading and closes all positions.
+func (c *Client) EmergencyFlatten(ctx context.Context) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/emergency-flatten", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK && status != http.StatusBadRequest {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	if status != http.StatusOK {
+		if e, _ := out["error"].(string); e != "" {
+			return out, fmt.Errorf("%s", e)
+		}
+		return out, apiError(status, data)
+	}
+	return out, nil
+}
+
+// ResumeTrading disengages the kill switch and returns the previous halt info.
+func (c *Client) ResumeTrading(ctx context.Context, reason string) (any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/resume", map[string]any{"reason": reason, "actor": "agent"})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// Balances returns all non-zero account balances with role/reservation info.
+func (c *Client) Balances(ctx context.Context) (any, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/balances", nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
 // RecenterBot asks a grid bot to cancel orders and restart centered at the
 // current market price.
 func (c *Client) RecenterBot(ctx context.Context, id string) error {
@@ -186,6 +401,13 @@ func (c *Client) ListBots(ctx context.Context) ([]BotView, error) {
 		return nil, err
 	}
 	return out.Bots, nil
+}
+
+func (c *Client) BotTicks(ctx context.Context, id string, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return c.getJSON(ctx, fmt.Sprintf("/bots/%s/ticks?limit=%d", url.PathEscape(id), limit))
 }
 
 func (c *Client) GetBot(ctx context.Context, id string) (BotView, error) {
@@ -305,23 +527,37 @@ type Kline struct {
 }
 
 type BacktestParams struct {
-	Symbol      string  `json:"symbol"`
-	Interval    string  `json:"interval,omitempty"`
-	Limit       int     `json:"limit,omitempty"`
-	PriceRange  float64 `json:"priceRange"`
-	GridSize    int     `json:"gridSize"`
-	TradeAmount float64 `json:"tradeAmount"`
-	Fee         float64 `json:"fee,omitempty"`
+	Symbol      string         `json:"symbol"`
+	Strategy    string         `json:"strategy,omitempty"`
+	Params      map[string]any `json:"params,omitempty"`
+	Interval    string         `json:"interval,omitempty"`
+	Limit       int            `json:"limit,omitempty"`
+	Regime      string         `json:"regime,omitempty"`
+	BudgetQuote float64        `json:"budgetQuote,omitempty"`
+	BudgetBase  float64        `json:"budgetBase,omitempty"`
+	PriceRange  float64        `json:"priceRange,omitempty"`
+	GridSize    int            `json:"gridSize,omitempty"`
+	TradeAmount float64        `json:"tradeAmount,omitempty"`
+	Fee         float64        `json:"fee,omitempty"`
 }
 
 type BacktestResult struct {
-	RoundTrips  int
-	Wins        int
-	WinRate     float64
-	RealizedPnL float64
-	AvgPerTrip  float64
-	MaxDrawdown float64
-	FinalEquity float64
+	Strategy          string `json:"strategy,omitempty"`
+	RoundTrips        int
+	Wins              int
+	WinRate           float64
+	RealizedPnL       float64
+	AvgPerTrip        float64
+	MaxDrawdown       float64
+	MaxDrawdownPct    float64
+	FinalEquity       float64
+	Profit            float64
+	ReturnPct         float64
+	Fees              float64
+	ProtectionShifts  int
+	ProtectionPauses  int
+	ProtectionResumes int
+	Bars              int
 }
 
 func (c *Client) Symbols(ctx context.Context) ([]string, error) {
@@ -461,12 +697,44 @@ func (c *Client) Trades(ctx context.Context, botID string, limit int) (map[strin
 	return c.getJSON(ctx, "/trades?"+q.Encode())
 }
 
+// TradesFiltered queries /trades with arbitrary filter params.
+func (c *Client) TradesFiltered(ctx context.Context, params map[string]string) (map[string]any, error) {
+	q := url.Values{}
+	for k, v := range params {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	path := "/trades"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return c.getJSON(ctx, path)
+}
+
 // EquityTotals returns aggregated account equity history.
 func (c *Client) EquityTotals(ctx context.Context, limit int) (map[string]any, error) {
+	return c.EquityTotalsFiltered(ctx, limit, "", "", 0)
+}
+
+// EquityTotalsFiltered returns equity totals filtered by time range and
+// optionally downsampled to points entries.
+func (c *Client) EquityTotalsFiltered(ctx context.Context, limit int, from, to string, points int) (map[string]any, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	return c.getJSON(ctx, fmt.Sprintf("/equity/totals?limit=%d", limit))
+	q := url.Values{}
+	q.Set("limit", fmt.Sprintf("%d", limit))
+	if from != "" {
+		q.Set("from", from)
+	}
+	if to != "" {
+		q.Set("to", to)
+	}
+	if points > 0 {
+		q.Set("points", fmt.Sprintf("%d", points))
+	}
+	return c.getJSON(ctx, "/equity/totals?"+q.Encode())
 }
 
 // BotEquity returns equity history for a single bot.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -796,5 +797,178 @@ func TestManagerRecenterAuditsAndPublishes(t *testing.T) {
 	}
 	if err := m.Recenter(context.Background(), "missing"); err == nil {
 		t.Fatal("expected error for unknown bot")
+	}
+}
+
+type marketBroker struct {
+	price float64
+	fee   float64
+	mu    sync.Mutex
+}
+
+func (b *marketBroker) PlaceLimit(context.Context, exchange.OrderSide, float64, float64) (string, error) {
+	return "lim-1", nil
+}
+func (b *marketBroker) Cancel(context.Context, string) error { return nil }
+func (b *marketBroker) Filters() exchange.SymbolFilters {
+	return exchange.SymbolFilters{TickSize: 0.01, StepSize: 0.0001, MinNotional: 1}
+}
+func (b *marketBroker) PlaceMarket(_ context.Context, side exchange.OrderSide, qty float64) (strategy.MarketOrder, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fee = b.price * qty * 0.001
+	return strategy.MarketOrder{OrderID: "mkt-1", Price: b.price, Qty: qty, Fee: b.fee}, nil
+}
+
+type reconfStrat struct {
+	testStrategy
+	params map[string]any
+}
+
+func (r *reconfStrat) Reconfigure(_ context.Context, params map[string]any) error {
+	r.params = params
+	return nil
+}
+
+func TestHaltReasonWhitelistAndUpdateHot(t *testing.T) {
+	strat := &reconfStrat{}
+	m := New(1000, 10,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return strat, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	m.SetSymbols([]string{"ETHUSDT"})
+	m.HaltWithReason("global_drawdown", "dd 20% > 15%", "system", map[string]any{"drawdownPct": 20.0})
+	if _, err := m.Start(context.Background(), StartRequest{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, StartPrice: 2000, Interval: time.Hour}); err == nil || !strings.Contains(err.Error(), "global_drawdown") {
+		t.Fatalf("expected halt reason in start error, got %v", err)
+	}
+	h := m.HaltStatus()
+	if !h.Halted || h.Reason != "global_drawdown" || h.Actor != "system" || h.Values["drawdownPct"] != 20.0 {
+		t.Fatalf("halt info = %+v", h)
+	}
+	m.ResumeWithReason("operator", "checked")
+	if m.Halted() || m.HaltStatus().Halted {
+		t.Fatal("resume should clear halt")
+	}
+	if _, err := m.Start(context.Background(), StartRequest{Symbol: "SOLUSDT", Strategy: "test", BudgetQuote: 10, StartPrice: 100, Interval: time.Hour}); err == nil || !strings.Contains(err.Error(), "not tradable") {
+		t.Fatalf("expected whitelist error, got %v", err)
+	}
+	id, err := m.Start(context.Background(), StartRequest{Symbol: "ETHUSDT", Strategy: "test", Params: map[string]any{"a": 1.0}, BudgetQuote: 100, StartPrice: 2000, Interval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := m.Get(id)
+	if rec.RunID == "" || !strings.HasPrefix(rec.RunID, "run-") {
+		t.Fatalf("run id = %q", rec.RunID)
+	}
+	if err := m.UpdateHot(context.Background(), id, map[string]any{"a": 2.0}, 2000, time.Hour, false); err != nil {
+		t.Fatalf("UpdateHot: %v", err)
+	}
+	rec2, _ := m.Get(id)
+	if rec2.Bot != rec.Bot || rec2.RunID != rec.RunID || strat.params["a"] != 2.0 {
+		t.Fatalf("hot update should preserve bot/run and update params: %+v params=%+v", rec2, strat.params)
+	}
+	// Second bot gets a distinct run id; stopping does not reuse it.
+	m.Stop(context.Background(), id)
+	id2, err := m.Start(context.Background(), StartRequest{Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, StartPrice: 2000, Interval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec3, _ := m.Get(id2)
+	if rec3.RunID == rec.RunID || rec3.ID == rec.ID {
+		t.Fatalf("run id reused: %q/%q", rec.RunID, rec3.RunID)
+	}
+	fp.lastAction = ""
+}
+
+func TestFlattenBotAndRiskStopLoss(t *testing.T) {
+	price := 2000.0
+	broker := &marketBroker{price: 2000}
+	m := New(1000, 1,
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: price}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	id, err := m.Start(context.Background(), StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, BudgetBase: 0.1,
+		Interval: time.Hour, StartPrice: 2000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.FlattenBot(context.Background(), id)
+	if err != nil {
+		t.Fatalf("FlattenBot: %v", err)
+	}
+	if !res.Stopped || res.Qty != 0.1 || res.Price != 2000 || res.Fee <= 0 || res.RealizedNet != res.RealizedGross-res.Fee {
+		t.Fatalf("flatten result = %+v", res)
+	}
+	if len(m.List()) != 0 {
+		t.Fatal("flattened bot should be removed/stopped")
+	}
+	if fp.lastAction != "bot.flattened" {
+		t.Fatalf("audit action = %q", fp.lastAction)
+	}
+
+	// Risk policy: stop-loss on an open position.
+	id2, err := m.Start(context.Background(), StartRequest{
+		Symbol: "ETHUSDT", Strategy: "test", BudgetQuote: 100, BudgetBase: 0.1,
+		Interval: time.Hour, StartPrice: 2000,
+		Params: map[string]any{"riskStopLossPct": 5.0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	price = 1850 // -7.5% from avg entry -> breach
+	broker.price = 1850
+	if recRisk, ok := m.Get(id2); ok {
+		_ = recRisk.Bot.TickOnce(context.Background())
+	}
+	m.SyncOnce(context.Background())
+	if len(m.List()) != 0 {
+		t.Fatalf("risk stop-loss should flatten/stop bot %s, still %d", id2, len(m.List()))
+	}
+	if fp.lastAction != "risk.bot_stop_loss" {
+		t.Fatalf("expected risk audit, got %q", fp.lastAction)
+	}
+}
+
+func TestAllocateBase(t *testing.T) {
+	broker := &marketBroker{price: 2000}
+	m := NewWithBaseAssets(1000, map[string]float64{"ETH": 0},
+		func(string) strategy.Broker { return broker },
+		func(string) core.MarketFunc {
+			return func(context.Context) (strategy.Market, error) {
+				return strategy.Market{Symbol: "ETHUSDT", Price: 2000}, nil
+			}
+		},
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	m.SetSymbols([]string{"ETHUSDT"})
+	fp := &fakePersist{}
+	m.SetPersistence(fp)
+	res, err := m.AllocateBase(context.Background(), "ETHUSDT", 200)
+	if err != nil {
+		t.Fatalf("AllocateBase: %v", err)
+	}
+	if res.Qty != 0.1 || res.Price != 2000 || res.Fee <= 0 {
+		t.Fatalf("allocation = %+v", res)
+	}
+	if got := m.AvailableBaseAsset("ETH"); got < 0.0999 || got > 0.1001 {
+		t.Fatalf("available ETH = %v", got)
+	}
+	if got := m.AvailableQuote(); got > 800 || got < 798 {
+		t.Fatalf("available quote = %v", got)
+	}
+	if fp.lastAction != "base.allocated" {
+		t.Fatalf("audit = %q", fp.lastAction)
 	}
 }

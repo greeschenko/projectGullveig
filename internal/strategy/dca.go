@@ -223,6 +223,48 @@ func (d *DCA) State() any {
 
 var _ = math.Abs
 
+// Reconfigure updates DCA params in place without dropping position/history.
+func (d *DCA) Reconfigure(_ context.Context, params map[string]any) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	merged := map[string]any{
+		"buyQuote": d.params.BuyQuote, "dropStepPct": d.params.DropStepPct,
+		"takeProfitPct": d.params.TakeProfitPct, "buyOnInit": d.params.BuyOnInit,
+	}
+	for k, v := range params {
+		merged[k] = v
+	}
+	p, err := parseDCAParams(merged)
+	if err != nil {
+		return err
+	}
+	d.params = p
+	return nil
+}
+
+// Telemetry returns live DCA metrics.
+func (d *DCA) Telemetry() map[string]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	tp := 0.0
+	if d.qty > 1e-12 {
+		tp = d.avgEntry * (1 + d.params.TakeProfitPct/100)
+	}
+	var order any
+	if d.order != nil {
+		order = map[string]any{"id": d.order.ID, "side": string(d.order.Side), "price": d.order.Price, "qty": d.order.Qty}
+	}
+	return map[string]any{
+		"qty": d.qty, "avgEntry": d.avgEntry, "nextBuyPrice": d.nextBuyPrice,
+		"takeProfitTarget": tp, "order": order, "buys": d.buys, "sells": d.sells,
+		"params": map[string]any{
+			"buyQuote": d.params.BuyQuote, "dropStepPct": d.params.DropStepPct,
+			"takeProfitPct": d.params.TakeProfitPct, "buyOnInit": d.params.BuyOnInit,
+		},
+		"stopped": d.stopped,
+	}
+}
+
 // Describe returns a plain-language summary of the DCA strategy state.
 func (d *DCA) Describe() string {
 	d.mu.Lock()

@@ -208,3 +208,56 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestStrategyReconfigureAndTelemetry(t *testing.T) {
+	br := newMockBroker()
+	l := wallet.New(10000, 1, 100)
+	m := NewMomentum(br)
+	params := map[string]any{"fastTicks": 2.0, "slowTicks": 3.0, "tradeQuote": 100.0}
+	if err := m.Init(context.Background(), Market{Price: 100}, params, l); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []float64{101, 102} {
+		_ = m.OnTick(context.Background(), Market{Price: p})
+	}
+	tel := m.Telemetry()
+	if tel["pricesCount"].(int) < 2 || tel["params"] == nil {
+		t.Fatalf("momentum telemetry = %+v", tel)
+	}
+	if err := m.Reconfigure(context.Background(), map[string]any{"fastTicks": 2.0, "slowTicks": 4.0, "tradeQuote": 200.0}); err != nil {
+		t.Fatalf("reconfigure: %v", err)
+	}
+	if m.Telemetry()["params"].(map[string]any)["tradeQuote"].(float64) != 200 {
+		t.Fatal("momentum params not updated")
+	}
+	d := NewDCA(br)
+	l2 := wallet.New(1000, 0, 100)
+	if err := d.Init(context.Background(), Market{Price: 100}, map[string]any{"buyQuote": 100.0}, l2); err != nil {
+		t.Fatal(err)
+	}
+	if d.Telemetry()["nextBuyPrice"] == nil {
+		t.Fatal("dca telemetry missing")
+	}
+	if err := d.Reconfigure(context.Background(), map[string]any{"takeProfitPct": 3.0}); err != nil {
+		t.Fatal(err)
+	}
+	if d.Telemetry()["params"].(map[string]any)["takeProfitPct"].(float64) != 3 {
+		t.Fatal("dca params not updated")
+	}
+	// Grid hot geometry/protection update preserves ledger and re-places orders.
+	g := NewGrid(br)
+	l3 := wallet.New(10000, 1, 2000)
+	if err := g.Init(context.Background(), Market{Price: 2000}, gridParams(200, 4, 0.01), l3); err != nil {
+		t.Fatal(err)
+	}
+	_ = g.OnTick(context.Background(), Market{Price: 2010})
+	if err := g.Reconfigure(context.Background(), map[string]any{"gridSize": 6.0, "maxShifts": 4.0}); err != nil {
+		t.Fatalf("grid reconfigure: %v", err)
+	}
+	if len(gridOrders(g)) != 7 {
+		t.Fatalf("grid re-placed orders = %d, want 7", len(gridOrders(g)))
+	}
+	if g.Telemetry()["maxShifts"].(int) != 4 {
+		t.Fatalf("grid telemetry not updated: %+v", g.Telemetry())
+	}
+}

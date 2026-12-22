@@ -85,6 +85,23 @@ func TestLoadConfig(t *testing.T) {
 	if c.Trading.Pair != "ETHUSDT" || c.Tick() != 10*time.Second {
 		t.Errorf("unexpected trading config: %+v", c.Trading)
 	}
+	mb, mpb, mtp, mpe, gdd := c.RiskSettings()
+	if mb != 10 || mpb != 500 || mtp != 0.9 || mpe != 500 || gdd != 15 {
+		t.Errorf("safe default risk limits = %d/%v/%v/%v/%v", mb, mpb, mtp, mpe, gdd)
+	}
+	// Explicit zeros in YAML must still be able to disable a limit.
+	explicit := filepath.Join(dir, "explicit.yaml")
+	if err := os.WriteFile(explicit, []byte("risk:\n  maxPerBotBudget: 0\n  maxPairExposure: 0\n  globalMaxDrawdownPct: 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ec, err := LoadConfig(explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, epb, _, epe, egdd := ec.RiskSettings()
+	if epb != 0 || epe != 0 || egdd != 0 {
+		t.Errorf("explicit zeros not preserved: %v/%v/%v", epb, epe, egdd)
+	}
 }
 
 func TestRiskSettings(t *testing.T) {

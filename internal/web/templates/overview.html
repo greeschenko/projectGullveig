@@ -4,7 +4,7 @@
   <span class="status-dot"></span>
   <div class="status-text">
     <b>{{if .Halted}}Trading paused{{else if .Bots}}Trading active{{else}}No bots running{{end}}</b>
-    <span>{{if .Halted}}The kill switch is on. Resume trading to allow new bots.{{else if .Bots}}{{.RunningBots}} bot(s) working for you. Results update automatically.{{else}}Start a bot in a few clicks or ask the assistant.{{end}}</span>
+    <span>{{if .Halted}}The kill switch is on{{if .Halt.Reason}} ({{.Halt.Reason}}){{end}}{{if .Halt.Message}}: {{.Halt.Message}}{{end}}. Resume trading to allow new bots.{{else if .Bots}}{{.RunningBots}} bot(s) working for you. Results update automatically.{{else}}Start a bot in a few clicks or ask the assistant.{{end}}</span>
   </div>
   <div class="status-actions">
     {{if .Halted}}<button type="button" class="js-resume">Resume trading</button>{{end}}

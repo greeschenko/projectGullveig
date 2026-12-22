@@ -28,6 +28,7 @@ risk:
   maxTotalBudgetPct: 0.9
   maxPairExposure: 500
   globalMaxDrawdownPct: 15
+  largeFeeUsd: 0            # optional per-fill large-fee alert threshold (0 = off)
 
 trading:
   pair: "ETHUSDT"

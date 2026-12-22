@@ -31,8 +31,8 @@ func newFullServer(t *testing.T) (*httptest.Server, *manager.Manager, *Server) {
 	srv.SetStats(func(_ context.Context, symbol string) (market.Stats, error) {
 		return market.Stats{Symbol: symbol, LastPrice: 100, ATR: 1, Volatility: 0.01}, nil
 	})
-	srv.SetBacktest(func(context.Context, BacktestParams) (backtest.Result, error) {
-		return backtest.Result{RoundTrips: 5, Wins: 5, WinRate: 100, RealizedPnL: 1.5}, nil
+	srv.SetBacktest(func(context.Context, BacktestParams) (backtest.StrategySimResult, error) {
+		return backtest.StrategySimResult{RoundTrips: 5, Wins: 5, WinRate: 100, RealizedPnL: 1.5}, nil
 	})
 	srv.SetEquity(func(string, int) (any, error) {
 		return []map[string]any{{"TS": "2026-01-01T00:00:00Z", "NetWorth": 100.0}}, nil

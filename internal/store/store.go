@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -11,6 +12,7 @@ import (
 // BotRecord is a persisted bot definition/state.
 type BotRecord struct {
 	ID          string
+	RunID       string
 	Symbol      string
 	Strategy    string
 	ParamsJSON  string
@@ -24,6 +26,7 @@ type BotRecord struct {
 // TradeRecord is a persisted fill.
 type TradeRecord struct {
 	ID      int64
+	RunID   string
 	BotID   string
 	Symbol  string
 	Side    string
@@ -45,13 +48,16 @@ type AuditRecord struct {
 
 // EquityRecord is a per-bot equity snapshot over time.
 type EquityRecord struct {
-	ID         int64
-	BotID      string
-	TS         time.Time
-	NetWorth   float64
-	Realized   float64
-	Unrealized float64
-	Drawdown   float64
+	ID          int64
+	RunID       string
+	BotID       string
+	TS          time.Time
+	NetWorth    float64
+	Realized    float64
+	RealizedNet float64
+	Unrealized  float64
+	Fees        float64
+	Drawdown    float64
 }
 
 // DecisionRecord is a persisted agent decision.
@@ -82,11 +88,13 @@ type AgentAction struct {
 
 // EquityTotal is an aggregated account equity snapshot per time bucket.
 type EquityTotal struct {
-	Bucket     string
-	TS         time.Time
-	NetWorth   float64
-	Realized   float64
-	Unrealized float64
+	Bucket      string
+	TS          time.Time
+	NetWorth    float64
+	Realized    float64
+	RealizedNet float64
+	Unrealized  float64
+	Fees        float64
 }
 
 // Store is a SQLite-backed persistence layer.
@@ -97,6 +105,7 @@ type Store struct {
 const schema = `
 CREATE TABLE IF NOT EXISTS bots (
 	id           TEXT PRIMARY KEY,
+	run_id       TEXT NOT NULL DEFAULT '',
 	symbol       TEXT NOT NULL,
 	strategy     TEXT NOT NULL,
 	params_json  TEXT NOT NULL DEFAULT '',
@@ -108,6 +117,7 @@ CREATE TABLE IF NOT EXISTS bots (
 );
 CREATE TABLE IF NOT EXISTS trades (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id   TEXT NOT NULL DEFAULT '',
 	bot_id   TEXT NOT NULL,
 	symbol   TEXT NOT NULL,
 	side     TEXT NOT NULL,
@@ -126,13 +136,16 @@ CREATE TABLE IF NOT EXISTS audit (
 	ts     TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS equity (
-	id         INTEGER PRIMARY KEY AUTOINCREMENT,
-	bot_id     TEXT NOT NULL,
-	ts         TEXT NOT NULL,
-	net_worth  REAL NOT NULL,
-	realized   REAL NOT NULL DEFAULT 0,
-	unrealized REAL NOT NULL DEFAULT 0,
-	drawdown   REAL NOT NULL DEFAULT 0
+	id             INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id         TEXT NOT NULL DEFAULT '',
+	bot_id         TEXT NOT NULL,
+	ts             TEXT NOT NULL,
+	net_worth      REAL NOT NULL,
+	realized       REAL NOT NULL DEFAULT 0,
+	realized_net   REAL NOT NULL DEFAULT 0,
+	unrealized     REAL NOT NULL DEFAULT 0,
+	fees           REAL NOT NULL DEFAULT 0,
+	drawdown       REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_equity_bot ON equity(bot_id);
 CREATE TABLE IF NOT EXISTS settings (
@@ -180,9 +193,25 @@ func Open(path string) (*Store, error) {
 	for _, stmt := range []string{
 		`ALTER TABLE decisions ADD COLUMN agent TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE decisions ADD COLUMN session TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE bots ADD COLUMN run_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE trades ADD COLUMN run_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE equity ADD COLUMN run_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE equity ADD COLUMN realized_net REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE equity ADD COLUMN fees REAL NOT NULL DEFAULT 0`,
 	} {
 		_, _ = db.Exec(stmt)
 	}
+	// Best-effort backfill for legacy rows without run ids.
+	for _, stmt := range []string{
+		`UPDATE bots SET run_id = id WHERE run_id = ''`,
+		`UPDATE trades SET run_id = bot_id WHERE run_id = ''`,
+		`UPDATE equity SET run_id = bot_id WHERE run_id = ''`,
+		`UPDATE equity SET realized_net = realized - fees WHERE realized_net = 0`,
+	} {
+		_, _ = db.Exec(stmt)
+	}
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_trades_run ON trades(run_id)`)
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_equity_run ON equity(run_id)`)
 	return &Store{db: db}, nil
 }
 
@@ -194,14 +223,17 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) SaveBot(b BotRecord) error {
+	if b.RunID == "" {
+		b.RunID = b.ID
+	}
 	_, err := s.db.Exec(`
-INSERT INTO bots (id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO bots (id, run_id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
-	symbol=excluded.symbol, strategy=excluded.strategy, params_json=excluded.params_json,
+	run_id=excluded.run_id, symbol=excluded.symbol, strategy=excluded.strategy, params_json=excluded.params_json,
 	status=excluded.status, mode=excluded.mode, budget_quote=excluded.budget_quote,
 	budget_base=excluded.budget_base, created_at=excluded.created_at`,
-		b.ID, b.Symbol, b.Strategy, b.ParamsJSON, b.Status, b.Mode,
+		b.ID, b.RunID, b.Symbol, b.Strategy, b.ParamsJSON, b.Status, b.Mode,
 		b.BudgetQuote, b.BudgetBase, b.CreatedAt.UTC().Format(time.RFC3339),
 	)
 	return err
@@ -216,10 +248,15 @@ func (s *Store) DeleteBot(id string) error {
 func (s *Store) GetBot(id string) (BotRecord, bool, error) {
 	var b BotRecord
 	var created string
-	err := s.db.QueryRow(`SELECT id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at FROM bots WHERE id = ?`, id).
-		Scan(&b.ID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode, &b.BudgetQuote, &b.BudgetBase, &created)
+	err := s.db.QueryRow(`SELECT id, run_id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at FROM bots WHERE id = ?`, id).
+		Scan(&b.ID, &b.RunID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode, &b.BudgetQuote, &b.BudgetBase, &created)
 	if err == sql.ErrNoRows {
-		return BotRecord{}, false, nil
+		// Also allow lookup by run_id.
+		err = s.db.QueryRow(`SELECT id, run_id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at FROM bots WHERE run_id = ?`, id).
+			Scan(&b.ID, &b.RunID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode, &b.BudgetQuote, &b.BudgetBase, &created)
+		if err == sql.ErrNoRows {
+			return BotRecord{}, false, nil
+		}
 	}
 	if err != nil {
 		return BotRecord{}, false, err
@@ -255,7 +292,7 @@ func (s *Store) FirstLastEquity(botID string) (first, last *EquityRecord, err er
 
 func (s *Store) ListBots() ([]BotRecord, error) {
 	rows, err := s.db.Query(`
-SELECT id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at
+SELECT id, run_id, symbol, strategy, params_json, status, mode, budget_quote, budget_base, created_at
 FROM bots ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -266,7 +303,7 @@ FROM bots ORDER BY created_at ASC`)
 	for rows.Next() {
 		var b BotRecord
 		var created string
-		if err := rows.Scan(&b.ID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode,
+		if err := rows.Scan(&b.ID, &b.RunID, &b.Symbol, &b.Strategy, &b.ParamsJSON, &b.Status, &b.Mode,
 			&b.BudgetQuote, &b.BudgetBase, &created); err != nil {
 			return nil, err
 		}
@@ -277,10 +314,13 @@ FROM bots ORDER BY created_at ASC`)
 }
 
 func (s *Store) SaveTrade(t TradeRecord) error {
+	if t.RunID == "" {
+		t.RunID = t.BotID
+	}
 	_, err := s.db.Exec(`
-INSERT INTO trades (bot_id, symbol, side, price, qty, fee, order_id, ts)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.BotID, t.Symbol, t.Side, t.Price, t.Qty, t.Fee, t.OrderID, t.TS.UTC().Format(time.RFC3339),
+INSERT INTO trades (run_id, bot_id, symbol, side, price, qty, fee, order_id, ts)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.RunID, t.BotID, t.Symbol, t.Side, t.Price, t.Qty, t.Fee, t.OrderID, t.TS.UTC().Format(time.RFC3339),
 	)
 	return err
 }
@@ -322,10 +362,16 @@ func (s *Store) ListAudit(limit int) ([]AuditRecord, error) {
 }
 
 func (s *Store) SaveEquity(e EquityRecord) error {
+	if e.RunID == "" {
+		e.RunID = e.BotID
+	}
+	if e.RealizedNet == 0 && e.Realized != 0 {
+		e.RealizedNet = e.Realized - e.Fees
+	}
 	_, err := s.db.Exec(`
-INSERT INTO equity (bot_id, ts, net_worth, realized, unrealized, drawdown)
-VALUES (?, ?, ?, ?, ?, ?)`,
-		e.BotID, e.TS.UTC().Format(time.RFC3339), e.NetWorth, e.Realized, e.Unrealized, e.Drawdown,
+INSERT INTO equity (run_id, bot_id, ts, net_worth, realized, realized_net, unrealized, fees, drawdown)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.RunID, e.BotID, e.TS.UTC().Format(time.RFC3339), e.NetWorth, e.Realized, e.RealizedNet, e.Unrealized, e.Fees, e.Drawdown,
 	)
 	return err
 }
@@ -333,11 +379,11 @@ VALUES (?, ?, ?, ?, ?, ?)`,
 // ListEquity returns a bot's equity snapshots in chronological order, capped to
 // the most recent limit entries (<=0 means all).
 func (s *Store) ListEquity(botID string, limit int) ([]EquityRecord, error) {
-	q := `SELECT id, bot_id, ts, net_worth, realized, unrealized, drawdown FROM equity`
+	q := `SELECT id, run_id, bot_id, ts, net_worth, realized, realized_net, unrealized, fees, drawdown FROM equity`
 	var args []any
 	if botID != "" {
-		q += ` WHERE bot_id = ?`
-		args = append(args, botID)
+		q += ` WHERE bot_id = ? OR run_id = ?`
+		args = append(args, botID, botID)
 	}
 	q += ` ORDER BY id DESC`
 	if limit > 0 {
@@ -354,7 +400,7 @@ func (s *Store) ListEquity(botID string, limit int) ([]EquityRecord, error) {
 	for rows.Next() {
 		var e EquityRecord
 		var ts string
-		if err := rows.Scan(&e.ID, &e.BotID, &ts, &e.NetWorth, &e.Realized, &e.Unrealized, &e.Drawdown); err != nil {
+		if err := rows.Scan(&e.ID, &e.RunID, &e.BotID, &ts, &e.NetWorth, &e.Realized, &e.RealizedNet, &e.Unrealized, &e.Fees, &e.Drawdown); err != nil {
 			return nil, err
 		}
 		e.TS, _ = time.Parse(time.RFC3339, ts)
@@ -391,29 +437,76 @@ func (s *Store) GetSetting(key string) (string, bool, error) {
 // ListTrades returns trades for a bot (or all bots if botID is empty), most
 // recent first, limited to limit (<=0 means no limit).
 func (s *Store) ListTrades(botID string, limit int) ([]TradeRecord, error) {
-	q := `SELECT id, bot_id, symbol, side, price, qty, fee, order_id, ts FROM trades`
-	var args []any
-	if botID != "" {
-		q += ` WHERE bot_id = ?`
-		args = append(args, botID)
-	}
-	q += ` ORDER BY id DESC`
-	if limit > 0 {
-		q += ` LIMIT ?`
-		args = append(args, limit)
-	}
+	return s.ListTradesFilter(TradeFilter{RunID: botID, BotID: botID, Limit: limit})
+}
 
+// TradeFilter selects trades for history/API queries.
+type TradeFilter struct {
+	RunID  string
+	BotID  string
+	Symbol string
+	Side   string
+	From   time.Time
+	To     time.Time
+	Limit  int
+	Offset int
+}
+
+// ListTradesFilter returns trades matching all provided filters, newest first.
+func (s *Store) ListTradesFilter(f TradeFilter) ([]TradeRecord, error) {
+	q := `SELECT id, run_id, bot_id, symbol, side, price, qty, fee, order_id, ts FROM trades`
+	var where []string
+	var args []any
+	if f.RunID != "" {
+		where = append(where, "(run_id = ? OR bot_id = ?)")
+		args = append(args, f.RunID, f.RunID)
+	}
+	if f.BotID != "" {
+		where = append(where, "bot_id = ?")
+		args = append(args, f.BotID)
+	}
+	if f.Symbol != "" {
+		where = append(where, "symbol = ?")
+		args = append(args, f.Symbol)
+	}
+	if f.Side != "" {
+		where = append(where, "UPPER(side) = ?")
+		args = append(args, strings.ToUpper(f.Side))
+	}
+	if !f.From.IsZero() {
+		where = append(where, "ts >= ?")
+		args = append(args, f.From.UTC().Format(time.RFC3339))
+	}
+	if !f.To.IsZero() {
+		where = append(where, "ts <= ?")
+		args = append(args, f.To.UTC().Format(time.RFC3339))
+	}
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY id DESC"
+	if f.Limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, f.Limit)
+		if f.Offset > 0 {
+			q += " OFFSET ?"
+			args = append(args, f.Offset)
+		}
+	} else if f.Offset > 0 {
+		q += " LIMIT -1 OFFSET ?"
+		args = append(args, f.Offset)
+	}
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []TradeRecord
+	out := []TradeRecord{}
 	for rows.Next() {
 		var t TradeRecord
 		var ts string
-		if err := rows.Scan(&t.ID, &t.BotID, &t.Symbol, &t.Side, &t.Price, &t.Qty, &t.Fee, &t.OrderID, &ts); err != nil {
+		if err := rows.Scan(&t.ID, &t.RunID, &t.BotID, &t.Symbol, &t.Side, &t.Price, &t.Qty, &t.Fee, &t.OrderID, &ts); err != nil {
 			return nil, err
 		}
 		t.TS, _ = time.Parse(time.RFC3339, ts)
@@ -481,8 +574,16 @@ func (s *Store) ListDecisions(limit int) ([]DecisionRecord, error) {
 // ListEquityTotals returns aggregated equity per minute bucket, chronological
 // order, capped to the most recent limit buckets (<=0 means all).
 func (s *Store) ListEquityTotals(limit int) ([]EquityTotal, error) {
-	q := `SELECT substr(ts,1,16) AS bucket, SUM(net_worth), SUM(realized), SUM(unrealized)
-FROM equity GROUP BY bucket ORDER BY bucket DESC`
+	// Take only the latest snapshot per (minute bucket, run) so multiple
+	// 5-second sync snapshots inside one minute are not summed repeatedly.
+	q := `SELECT bucket, SUM(net_worth), SUM(realized), SUM(realized_net), SUM(unrealized), SUM(fees)
+FROM (
+	SELECT substr(ts,1,16) AS bucket, net_worth, realized, realized_net, unrealized, fees,
+	       ROW_NUMBER() OVER (PARTITION BY substr(ts,1,16), COALESCE(NULLIF(run_id,''), bot_id) ORDER BY id DESC) AS rn
+	FROM equity
+)
+WHERE rn = 1
+GROUP BY bucket ORDER BY bucket DESC`
 	var args []any
 	if limit > 0 {
 		q += ` LIMIT ?`
@@ -496,12 +597,116 @@ FROM equity GROUP BY bucket ORDER BY bucket DESC`
 	var out []EquityTotal
 	for rows.Next() {
 		var e EquityTotal
-		if err := rows.Scan(&e.Bucket, &e.NetWorth, &e.Realized, &e.Unrealized); err != nil {
+		if err := rows.Scan(&e.Bucket, &e.NetWorth, &e.Realized, &e.RealizedNet, &e.Unrealized, &e.Fees); err != nil {
 			return nil, err
 		}
 		if t, err := time.Parse("2006-01-02T15:04", e.Bucket); err == nil {
 			e.TS = t.UTC()
 		}
+		out = append(out, e)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// ListEquityTotalsFilter returns equity totals in [from,to], downsampled to at
+// most points entries (0/negative = no downsampling).
+func (s *Store) ListEquityTotalsFilter(from, to time.Time, limit, points int) ([]EquityTotal, error) {
+	where := ""
+	var args []any
+	if !from.IsZero() {
+		where += " AND ts >= ?"
+		args = append(args, from.UTC().Format(time.RFC3339))
+	}
+	if !to.IsZero() {
+		where += " AND ts <= ?"
+		args = append(args, to.UTC().Format(time.RFC3339))
+	}
+	q := `SELECT bucket, SUM(net_worth), SUM(realized), SUM(realized_net), SUM(unrealized), SUM(fees)
+FROM (
+	SELECT substr(ts,1,16) AS bucket, ts, net_worth, realized, realized_net, unrealized, fees,
+	       ROW_NUMBER() OVER (PARTITION BY substr(ts,1,16), COALESCE(NULLIF(run_id,''), bot_id) ORDER BY id DESC) AS rn
+	FROM equity WHERE 1=1` + where + `
+)
+WHERE rn = 1
+GROUP BY bucket ORDER BY bucket DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EquityTotal
+	for rows.Next() {
+		var e EquityTotal
+		if err := rows.Scan(&e.Bucket, &e.NetWorth, &e.Realized, &e.RealizedNet, &e.Unrealized, &e.Fees); err != nil {
+			return nil, err
+		}
+		if t, err := time.Parse("2006-01-02T15:04", e.Bucket); err == nil {
+			e.TS = t.UTC()
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	if points > 0 && len(out) > points {
+		sampled := make([]EquityTotal, 0, points)
+		last := len(out) - 1
+		for i := 0; i < points; i++ {
+			idx := i * last / (points - 1)
+			if points == 1 {
+				idx = last
+			}
+			sampled = append(sampled, out[idx])
+		}
+		out = sampled
+	}
+	return out, nil
+}
+
+// ListEquityRange returns a bot/run equity series filtered by time range.
+func (s *Store) ListEquityRange(botID string, from, to time.Time, limit int) ([]EquityRecord, error) {
+	q := `SELECT id, run_id, bot_id, ts, net_worth, realized, realized_net, unrealized, fees, drawdown FROM equity WHERE 1=1`
+	var args []any
+	if botID != "" {
+		q += ` AND (bot_id = ? OR run_id = ?)`
+		args = append(args, botID, botID)
+	}
+	if !from.IsZero() {
+		q += ` AND ts >= ?`
+		args = append(args, from.UTC().Format(time.RFC3339))
+	}
+	if !to.IsZero() {
+		q += ` AND ts <= ?`
+		args = append(args, to.UTC().Format(time.RFC3339))
+	}
+	q += ` ORDER BY id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EquityRecord
+	for rows.Next() {
+		var e EquityRecord
+		var ts string
+		if err := rows.Scan(&e.ID, &e.RunID, &e.BotID, &ts, &e.NetWorth, &e.Realized, &e.RealizedNet, &e.Unrealized, &e.Fees, &e.Drawdown); err != nil {
+			return nil, err
+		}
+		e.TS, _ = time.Parse(time.RFC3339, ts)
 		out = append(out, e)
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {

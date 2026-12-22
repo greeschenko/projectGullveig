@@ -130,9 +130,9 @@ func TestMCPToolsListed(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	want := []string{
-		"start_bot", "stop_bot", "recenter_bot", "list_bots", "get_bot_status", "get_budget",
+		"start_bot", "stop_bot", "recenter_bot", "resume_trading", "clear_halt", "get_balances", "flatten_bot", "close_positions", "emergency_flatten", "allocate_base", "get_automation_rules", "set_automation_rules", "evaluate_automation", "get_automation_results", "get_portfolio_analytics", "list_strategy_templates", "set_strategy_templates", "apply_template", "delete_template", "list_bots", "get_bot_status", "get_bot_ticks", "get_budget",
 		"emergency_stop", "report_decision", "list_symbols", "get_market_stats",
-		"get_klines", "backtest_grid", "update_bot_params", "get_portfolio",
+		"get_klines", "backtest_grid", "backtest_strategy", "update_bot_params", "get_portfolio",
 		"get_risk_limits", "set_risk_limits", "suggest_grid",
 		"get_market_forecast", "get_news_sentiment",
 		"get_status", "get_reconcile", "get_audit", "get_trades", "get_equity", "get_decisions",

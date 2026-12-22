@@ -252,3 +252,71 @@ func TestGetBotAndFirstLastEquity(t *testing.T) {
 		t.Fatalf("FirstLastEquity = %+v %+v err=%v", first, last, err)
 	}
 }
+
+func TestEquityTotalsUsesLatestSnapshotPerRunPerBucket(t *testing.T) {
+	s := newStore(t)
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	// Same run/bucket written twice (5s sync): only the latest must count.
+	_ = s.SaveEquity(EquityRecord{RunID: "run-1", BotID: "bot-1", TS: t0, NetWorth: 100, Fees: 1})
+	_ = s.SaveEquity(EquityRecord{RunID: "run-1", BotID: "bot-1", TS: t0.Add(5 * time.Second), NetWorth: 130, Fees: 1})
+	_ = s.SaveEquity(EquityRecord{RunID: "run-2", BotID: "bot-2", TS: t0.Add(10 * time.Second), NetWorth: 50, Fees: 0.5})
+	tot, err := s.ListEquityTotals(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tot) != 1 || !approx(tot[0].NetWorth, 180) || !approx(tot[0].Fees, 1.5) {
+		t.Fatalf("totals = %+v (want net 180, not 280 from summing duplicate snapshots)", tot)
+	}
+	// Filtered range + downsampling.
+	for i := 1; i <= 5; i++ {
+		_ = s.SaveEquity(EquityRecord{RunID: "run-1", BotID: "bot-1", TS: t0.Add(time.Duration(i) * time.Minute), NetWorth: 100 + float64(i)})
+	}
+	all, err := s.ListEquityTotalsFilter(t0.Add(time.Minute), t0.Add(5*time.Minute), 100, 0)
+	if err != nil || len(all) != 5 {
+		t.Fatalf("range totals len=%d err=%v", len(all), err)
+	}
+	ds, err := s.ListEquityTotalsFilter(t0.Add(time.Minute), t0.Add(5*time.Minute), 100, 3)
+	if err != nil || len(ds) != 3 || !approx(ds[0].NetWorth, 101) || !approx(ds[2].NetWorth, 105) {
+		t.Fatalf("downsampled = %+v err=%v", ds, err)
+	}
+}
+
+func TestTradesFilterAndRunIsolation(t *testing.T) {
+	s := newStore(t)
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	rows := []TradeRecord{
+		{RunID: "run-1", BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 2000, Qty: 0.1, Fee: 0.2, TS: t0},
+		{RunID: "run-1", BotID: "bot-1", Symbol: "ETHUSDT", Side: "SELL", Price: 2010, Qty: 0.1, Fee: 0.2, TS: t0.Add(time.Minute)},
+		{RunID: "run-2", BotID: "bot-1", Symbol: "ETHUSDT", Side: "BUY", Price: 3000, Qty: 0.05, Fee: 0.15, TS: t0.Add(2 * time.Minute)},
+		{RunID: "run-2", BotID: "bot-2", Symbol: "BTCUSDT", Side: "SELL", Price: 40000, Qty: 0.001, Fee: 0.04, TS: t0.Add(3 * time.Minute)},
+	}
+	for _, r := range rows {
+		if err := s.SaveTrade(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r1, err := s.ListTradesFilter(TradeFilter{RunID: "run-1"})
+	if err != nil || len(r1) != 2 {
+		t.Fatalf("run-1 trades = %+v err=%v", r1, err)
+	}
+	sells, err := s.ListTradesFilter(TradeFilter{Symbol: "ETHUSDT", Side: "sell"})
+	if err != nil || len(sells) != 1 || sells[0].RunID != "run-1" {
+		t.Fatalf("filtered sells = %+v err=%v", sells, err)
+	}
+	page, err := s.ListTradesFilter(TradeFilter{Limit: 1, Offset: 1})
+	if err != nil || len(page) != 1 || page[0].RunID != "run-2" || page[0].Side != "BUY" {
+		t.Fatalf("paged = %+v err=%v", page, err)
+	}
+	from, to := t0.Add(2*time.Minute), t0.Add(3*time.Minute)
+	rng, err := s.ListTradesFilter(TradeFilter{From: from, To: to})
+	if err != nil || len(rng) != 2 {
+		t.Fatalf("range trades = %+v err=%v", rng, err)
+	}
+}
+
+func approx(a, b float64) bool {
+	if a-b > 1e-9 || b-a > 1e-9 {
+		return false
+	}
+	return true
+}

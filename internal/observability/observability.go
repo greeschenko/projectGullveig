@@ -12,11 +12,13 @@ import (
 
 // AssetReconcile compares expected/actual balances for one base asset.
 type AssetReconcile struct {
-	Asset    string  `json:"asset"`
-	Expected float64 `json:"expected"`
-	Actual   float64 `json:"actual"`
-	Drift    float64 `json:"drift"`
-	OK       bool    `json:"ok"`
+	Asset     string  `json:"asset"`
+	Expected  float64 `json:"expected"`
+	Actual    float64 `json:"actual"`
+	Drift     float64 `json:"drift"`
+	OK        bool    `json:"ok"`
+	Untracked bool    `json:"untracked,omitempty"`
+	Note      string  `json:"note,omitempty"`
 }
 
 // ReconcileStatus is the latest account reconciliation snapshot. BaseExpected/
@@ -35,12 +37,21 @@ type ReconcileStatus struct {
 	Error         string           `json:"error,omitempty"`
 }
 
-// Alert is an operational notification.
+// Alert is an operational notification with diagnostic and lifecycle fields.
 type Alert struct {
-	Time     time.Time `json:"time"`
-	Severity string    `json:"severity"`
-	Type     string    `json:"type"`
-	Message  string    `json:"message"`
+	ID           int64          `json:"id"`
+	Time         time.Time      `json:"time"`
+	FirstSeen    time.Time      `json:"firstSeen"`
+	LastSeen     time.Time      `json:"lastSeen"`
+	Count        int            `json:"count"`
+	Severity     string         `json:"severity"`
+	Type         string         `json:"type"`
+	Message      string         `json:"message"`
+	Details      map[string]any `json:"details,omitempty"`
+	Acknowledged bool           `json:"acknowledged"`
+	AckBy        string         `json:"ackBy,omitempty"`
+	Note         string         `json:"note,omitempty"`
+	IgnoredUntil time.Time      `json:"ignoredUntil,omitempty"`
 }
 
 // Alert severity constants.
@@ -57,6 +68,7 @@ type Tracker struct {
 	reconcile ReconcileStatus
 	alerts    []Alert
 	lastAlert map[string]time.Time
+	alertSeq  int64
 	cooldown  time.Duration
 	notifier  *Notifier
 	now       func() time.Time
@@ -135,6 +147,15 @@ func (t *Tracker) Raise(a Alert) bool {
 	if a.Time.IsZero() {
 		a.Time = now
 	}
+	if a.FirstSeen.IsZero() {
+		a.FirstSeen = a.Time
+	}
+	if a.LastSeen.IsZero() {
+		a.LastSeen = a.Time
+	}
+	if a.Count <= 0 {
+		a.Count = 1
+	}
 	if a.Severity == "" {
 		a.Severity = SeverityWarning
 	}
@@ -142,11 +163,21 @@ func (t *Tracker) Raise(a Alert) bool {
 	key := a.Type
 	if t.cooldown > 0 {
 		if last, ok := t.lastAlert[key]; ok && now.Sub(last) < t.cooldown {
+			// Update the last matching alert's occurrence metadata.
+			for i := len(t.alerts) - 1; i >= 0; i-- {
+				if t.alerts[i].Type == key {
+					t.alerts[i].Count++
+					t.alerts[i].LastSeen = now
+					break
+				}
+			}
 			t.mu.Unlock()
 			return false
 		}
 	}
 	t.lastAlert[key] = now
+	t.alertSeq++
+	a.ID = t.alertSeq
 	t.alerts = append(t.alerts, a)
 	if len(t.alerts) > 200 {
 		t.alerts = t.alerts[len(t.alerts)-200:]
@@ -176,6 +207,52 @@ func (t *Tracker) Alerts(limit int) []Alert {
 		out = append(out, t.alerts[i])
 	}
 	return out
+}
+
+// Acknowledge marks an alert as known/resolved.
+func (t *Tracker) Acknowledge(id int64, actor, note string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range t.alerts {
+		if t.alerts[i].ID == id {
+			t.alerts[i].Acknowledged = true
+			t.alerts[i].AckBy = actor
+			if note != "" {
+				t.alerts[i].Note = note
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// Ignore suppresses an alert until the given time (zero = indefinitely).
+func (t *Tracker) Ignore(id int64, actor, note string, until time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range t.alerts {
+		if t.alerts[i].ID == id {
+			t.alerts[i].AckBy = actor
+			t.alerts[i].IgnoredUntil = until
+			if note != "" {
+				t.alerts[i].Note = note
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// Alert returns one alert by id.
+func (t *Tracker) Alert(id int64) (Alert, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, a := range t.alerts {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return Alert{}, false
 }
 
 // ForwardRun is a forward-test summary pushed by an external runner.

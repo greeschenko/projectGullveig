@@ -48,6 +48,21 @@ activity.*
 
 - **Strategies**: `grid`, `grid_guarded` (trend/volatility guard), `dca`
   (spot DCA + take-profit), `momentum` (spot long/flat SMA).
+- **Agent/control completeness**: strategy params for all strategies in MCP
+  (`momentum`, `dca`, `grid_guarded`), halt reason + `resume_trading` /
+  `clear_halt`, whitelist validation, full account `get_balances`, flatten /
+  close-positions / emergency-flatten, hot parameter updates without restart,
+  per-bot risk policy (stop-loss/take-profit/max losing roundtrips/max
+  exposure), tick debug log.
+- **Isolated strategy backtests** for all 4 strategies with configurable
+  capital, fees and synthetic market regimes; portfolio backtest across
+  strategies with correlations.
+- **Accounting & history**: immutable `run_id`s (no history mixing across
+  restarts/reused ids), per-run/filtered/paginated trades, fixed equity
+  aggregation (latest snapshot per run per minute), explicit realized
+  gross/net/fees definitions and invariants, alert diagnostics with
+  acknowledge/ignore, strategy templates, automation rules, portfolio analytics
+  by period.
 - **Grid protection** (legacy mechanisms restored): recenter on price move,
   drawdown shift (`maxLossPct` / `maxLoss`), cooldown (`minShiftInterval`),
   `maxShifts` pause, resume on `priceChangeThreshold` or `pauseDuration`, and
@@ -195,7 +210,8 @@ risk:                           # global guardrails
   maxPerBotBudget: 500
   maxTotalBudgetPct: 0.9
   maxPairExposure: 500
-  globalMaxDrawdownPct: 15
+  globalMaxDrawdownPct: 15      # safe defaults apply when omitted; explicit 0 disables
+  largeFeeUsd: 0                # optional per-fill large-fee alert threshold (0 = off)
 
 trading:
   pair: "ETHUSDT"               # default/primary pair (quote asset, legacy CLI)
@@ -382,6 +398,14 @@ The API is served both at the root and under `/api/`.
 | `GET /bots`, `POST /bots` | List / start a bot (`symbol`, `strategy`, `params`, budgets, interval, optional `startPrice`) |
 | `GET /bots/{id}`, `PATCH /bots/{id}`, `DELETE /bots/{id}` | Get / update params (stop+restart) / stop+archive |
 | `POST /bots/{id}/recenter` | Cancel orders, clear protection pause, reset shifts, re-center at market price |
+| `POST /bots/{id}/flatten`, `POST /close-positions`, `POST /emergency-flatten` | Market-sell positions and stop/halt bots |
+| `POST /base/allocate` | Market-buy base asset from quote budget (or use `autoBuyBase` in start) |
+| `GET /balances` | All account assets (free/locked/total, quote/base/untracked, reserved/available) |
+| `GET /bots/{id}/ticks?limit=` | Recent tick debug telemetry |
+| `GET /trades?run_id=&bot=&symbol=&side=&from=&to=&limit=&offset=` | Filtered/paginated trade history |
+| `GET /equity/totals?from=&to=&points=` | Equity totals in range, downsampled to N points |
+| `GET /bots/{id}/equity?from=&to=&limit=` | Filtered bot equity series |
+| `PATCH /bots/{id}` | Update params (hot in-place when supported; `"hot": false` forces restart) |
 | `POST /emergency-stop`, `POST /resume` | Kill switch (halt + stop all) / resume |
 | `GET /portfolio`, `GET /pnl`, `GET /bots/{id}/equity` | PnL and equity history |
 | `GET /symbols`, `GET /strategies` | Configured pairs, strategy catalog |
@@ -398,6 +422,11 @@ The API is served both at the root and under `/api/`.
 | `GET /metrics` | Prometheus text metrics |
 | `GET /audit`, `GET /trades`, `GET /decisions`, `GET /equity/totals` | Operational history |
 | `GET /export/trades.csv`, `/export/audit.csv`, `/export/decisions.csv`, `/export/equity.csv` | CSV downloads |
+| `GET /alerts`, `POST /alerts/{id}/ack`, `POST /alerts/{id}/ignore` | Alert diagnostics/lifecycle |
+| `GET /analytics/portfolio?period=day\|week\|month\|all` | Portfolio analytics by period (realized/net/fees/winrate/holding time) |
+| `GET/PUT /templates`, `POST /templates/{name}/apply`, `DELETE /templates/{name}` | Strategy templates CRUD/apply |
+| `GET/PUT /automation/rules`, `POST /automation/evaluate`, `GET /automation/results` | Declarative regime/risk automation rules |
+| `POST /backtest/portfolio` | Multi-strategy portfolio backtest |
 | `GET /forward`, `POST /forward/{name}`, `GET /forward/{name}` | External forward-run summaries |
 | `GET /market/stats`, `/market/forecast`, `/klines`, `/news/sentiment` | Analytics |
 
@@ -422,19 +451,28 @@ make mcp
 Flags: `-agent` (trace identity), `-session` (default generated), `-token`
 (daemon bearer token).
 
-Tools: `start_bot`, `stop_bot`, `recenter_bot`, `list_bots`, `get_bot_status`,
-`get_budget`, `emergency_stop`, `report_decision`, `list_symbols`,
-`list_strategies`, `get_market_stats`, `get_market_forecast`,
-`get_news_sentiment`, `get_klines`, `backtest_grid`, `update_bot_params`,
-`get_portfolio`, `get_status`, `get_reconcile`, `get_audit`, `get_trades`,
-`get_equity`, `get_decisions`, `get_agent_actions`, `get_risk_limits`,
-`set_risk_limits`, `suggest_grid`.
+Tools: `start_bot`, `stop_bot`, `recenter_bot`, `flatten_bot`,
+`close_positions`, `emergency_flatten`, `resume_trading`, `clear_halt`,
+`allocate_base`, `update_bot_params`, `list_bots`, `get_bot_status`,
+`get_bot_ticks`, `get_budget`, `get_balances`, `emergency_stop`,
+`report_decision`, `list_symbols`, `list_strategies`, `get_market_stats`,
+`get_market_forecast`, `get_news_sentiment`, `get_klines`, `backtest_grid`,
+`backtest_strategy`, `get_portfolio`, `get_status`, `get_reconcile`,
+`get_alerts`, `get_audit`, `get_trades`, `get_equity`, `get_decisions`,
+`get_agent_actions`, `get_risk_limits`, `set_risk_limits`, `suggest_grid`,
+`get_automation_rules`, `set_automation_rules`, `evaluate_automation`,
+`get_automation_results`, `list_strategy_templates`, `set_strategy_templates`,
+`apply_template`, `delete_template`, `get_portfolio_analytics`.
 
 `start_bot` accepts `symbol`, `strategy`, `budgetQuote`, `budgetBase`,
-`startPrice`, `intervalSeconds` and strategy params including grid protection
-(`priceRange`, `gridSize`, `tradeAmount`, `maxLoss`, `maxLossPct`, `maxShifts`,
-`pauseDuration`, `priceChangeThreshold`, `shiftThresholdMultiplier`,
-`minShiftInterval`; guarded-grid guard params are also supported).
+`startPrice`, `intervalSeconds`, `autoBuyBase` and **all** strategy params:
+grid (`priceRange`, `gridSize`, `tradeAmount` + protection `maxLoss`,
+`maxLossPct`, `maxShifts`, `pauseDuration`, `priceChangeThreshold`,
+`shiftThresholdMultiplier`, `minShiftInterval`), guarded grid (`lookback`,
+`maxTrendPct`, `maxVolPct`), momentum (`fastTicks`, `slowTicks`, `tradeQuote`,
+`thresholdPct`), DCA (`buyQuote`, `dropStepPct`, `takeProfitPct`, `buyOnInit`).
+Generic per-bot risk params: `riskStopLossPct`, `riskTakeProfitPct`,
+`maxLosingRoundtrips`, `maxExposureQuote`.
 `update_bot_params` accepts the same protection fields; `recenter_bot` takes
 `id` (and optional `decision_id`) and restarts the grid at the current price.
 
@@ -462,14 +500,22 @@ See `AGENT_PLAYBOOK.md` for the safe autonomous agent operating loop.
 
 ## Backtesting & Research
 
-Two backtest paths exist:
+Backtesting is isolated from the live manager/account budgets:
 
-1. **Full strategy simulation** (`backtest.RunGrid` / `RunGridResult`, used by
-   `/ui/backtest` and `POST /backtest`): replays `strategy.Grid` over OHLC
-   candles with fees, ledger, and grid protection (`OnTick` per bar). Reports
-   round trips, wins/win rate, realized PnL, fees, net worth, max drawdown and
-   protection shifts/pauses/resumes. The web form exposes protection fields.
-2. **Static CLI model** (`cmd/backtest`): simplified grid over a price series:
+1. **Full strategy simulation** (`backtest.RunStrategy`, used by
+   `/ui/backtest`, `POST /backtest` and MCP `backtest_strategy`): replays the
+   real `grid`, `grid_guarded`, `dca` or `momentum` strategy over OHLC candles
+   (or a deterministic synthetic regime `range/low_vol/high_vol/trend_up/
+   trend_down`) with a fresh ledger (`budgetQuote`/`budgetBase`), fees and fee
+   overdraft buffer, so tight budgets no longer fail with
+   `insufficient free quote for fee`. Returns bars, fills, winning/losing
+   sells, gross/net realized, unrealized, fees, max drawdown, position,
+   protection shifts/pauses/resumes and equity curve.
+2. **Portfolio simulation** (`POST /backtest/portfolio`): runs multiple
+   strategy allocations with independent budgets over shared time axis and
+   returns combined equity, profit/return, drawdown and pairwise return
+   correlations.
+3. **Static CLI model** (`cmd/backtest`): simplified grid over a price series:
 
 ```bash
 make backtest
@@ -489,6 +535,43 @@ lookahead). Current validated findings:
   short-horizon edge and are not used for trading.
 - Pair/stat-arb (futures) is viable only at low maker fees (~0.02%/leg) and
   requires walk-forward validation; futures testnet may be geo-blocked.
+
+## Operations, Risk & Automation
+
+- **Halt reason**: `Manager` records `HaltInfo` (reason, message, actor, time,
+  values); `/status`/`get_status` expose it and `start_bot` errors include the
+  reason. `POST /resume` or MCP `resume_trading`/`clear_halt` clears the halt
+  with audit. Default risk limits are safe when omitted (`maxBots=10`,
+  `maxPerBotBudget=500`, `maxTotalBudgetPct=0.9`, `maxPairExposure=500`,
+  `globalMaxDrawdownPct=15`); explicit `0` disables a limit. Limit changes are
+  audited old→new.
+- **Whitelist**: `symbols` in config is enforced by `Manager.Start` for API,
+  web wizard and MCP; `GET /symbols` and `list_symbols` share the same list.
+- **Flatten/close**: `flatten_bot` cancels orders, market-sells the bot's base
+  position, settles fees/PnL and archives it; `close_positions` does this for
+  all bots; `emergency_flatten` also engages the halt switch.
+- **Per-bot risk policy**: generic stop-loss/take-profit/max exposure/max
+  losing roundtrips triggers flatten + audit/alert for any strategy.
+- **Hot updates**: `PATCH /bots/{id}` / `update_bot_params` apply params in
+  place for grid/guarded/DCA/momentum preserving ledger and tick history; falls
+  back to restart only when a strategy cannot hot-update (or `hot:false`).
+- **Telemetry**: `GET /bots/{id}` / `get_bot_status` include `runId`,
+  `telemetry` (position, avg entry, realized gross/net, unrealized, fees,
+  strategy-specific SMAs/guard/DCA/grid values, open order details,
+  timestamps/errors); `GET /bots/{id}/ticks` / `get_bot_ticks` return the last
+  200 tick debug records.
+- **Automation rules** (`GET/PUT /automation/rules`, engine tick 30s): declarative
+  conditions on regime/ATR/trend/volatility with actions `stop_bots`/
+  `pause_bots`, `recenter_grid`, `halt`, `switch_strategy`, cooldown and
+  `dryRun`; every firing is audited/emitted and visible via
+  `GET /automation/results`.
+- **Strategy templates**: named presets stored in SQLite settings; apply to a
+  symbol with optional budget overrides.
+- **Alert diagnostics**: alerts carry id, first/last seen, count, details;
+  acknowledge/ignore via API/UI; reconcile alerts list drifted/untracked assets.
+- **Analytics**: `GET /analytics/portfolio` groups realized gross/net, fees,
+  winrate and FIFO average holding time by run/strategy/symbol for day/week/
+  month/all or a custom `from`/`to`.
 
 ## Persistence, Restore & Backups
 

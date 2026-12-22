@@ -26,6 +26,15 @@ type Persistence interface {
 	Audit(actor, action, detail string, ts time.Time) error
 }
 
+// RunPersistence is an optional richer persistence capability that keeps
+// immutable run ids and full PnL/equity fields. Adapters should implement it;
+// the older Persistence methods remain as fallback for tests/legacy stores.
+type RunPersistence interface {
+	SaveBotRun(runID, id, symbol, strategyName, paramsJSON, status, mode string, budgetQuote, budgetBase float64, createdAt time.Time) error
+	SaveTradeRun(runID, botID, symbol, side string, price, qty, fee float64, orderID string, ts time.Time) error
+	SaveEquityRun(runID, botID string, ts time.Time, netWorth, realizedGross, realizedNet, unrealized, fees, drawdown float64) error
+}
+
 // RiskLimits are global guardrails enforced when starting bots. A zero value
 // for any field disables that particular limit.
 type RiskLimits struct {
@@ -47,7 +56,8 @@ type StrategyFactory func(name string, broker strategy.Broker) (strategy.Strateg
 
 // StartRequest describes a request to start a bot.
 type StartRequest struct {
-	ID          string // optional; if set, used as-is (for restore)
+	ID          string // optional; if set, used as-is (for restore/update)
+	RunID       string // optional; immutable run id (new run generated when empty)
 	Symbol      string
 	Strategy    string
 	Params      map[string]any
@@ -57,15 +67,40 @@ type StartRequest struct {
 	StartPrice  float64
 }
 
+// BotRiskPolicy holds optional generic per-bot risk limits.
+type BotRiskPolicy struct {
+	StopLossPct         float64 `json:"stopLossPct,omitempty"`
+	TakeProfitPct       float64 `json:"takeProfitPct,omitempty"`
+	MaxLosingRoundtrips int     `json:"maxLosingRoundtrips,omitempty"`
+	MaxExposureQuote    float64 `json:"maxExposureQuote,omitempty"`
+}
+
+func parseBotRiskPolicy(params map[string]any) BotRiskPolicy {
+	get := func(k string) float64 {
+		if params == nil {
+			return 0
+		}
+		v, _ := params[k].(float64)
+		return v
+	}
+	return BotRiskPolicy{
+		StopLossPct: get("riskStopLossPct"), TakeProfitPct: get("riskTakeProfitPct"),
+		MaxLosingRoundtrips: int(get("maxLosingRoundtrips")), MaxExposureQuote: get("maxExposureQuote"),
+	}
+}
+
 // Record is a snapshot of a running bot.
 type Record struct {
 	ID          string
+	RunID       string
 	Symbol      string
 	BaseAsset   string
 	Strategy    string
 	ParamsJSON  string
 	BudgetQuote float64
 	BudgetBase  float64
+	Interval    time.Duration
+	RiskPolicy  BotRiskPolicy
 	CreatedAt   time.Time
 	Bot         *core.Bot
 	Ledger      *wallet.Ledger
@@ -78,6 +113,18 @@ type AssetBalance struct {
 	Total     float64 `json:"total"`
 	Reserved  float64 `json:"reserved"`
 	Available float64 `json:"available"`
+}
+
+// HaltInfo describes why trading is halted (kill switch / breaker / live
+// handshake) so callers get an actionable reason instead of a bare flag.
+type HaltInfo struct {
+	Halted     bool           `json:"halted"`
+	Reason     string         `json:"reason,omitempty"`
+	Message    string         `json:"message,omitempty"`
+	Actor      string         `json:"actor,omitempty"`
+	At         time.Time      `json:"at,omitempty"`
+	Values     map[string]any `json:"values,omitempty"`
+	Resettable bool           `json:"resettable"`
 }
 
 // Manager owns all bots and enforces the total budget across them.
@@ -100,19 +147,24 @@ type Manager struct {
 	bots map[string]*Record
 	seq  int
 
-	rootCtx   context.Context
-	persist   Persistence
-	eventSink func(eventType string, data map[string]any)
-	alertSink func(severity, alertType, message string)
-	mode      string
-	limits    RiskLimits
-	halted    bool
+	rootCtx    context.Context
+	persist    Persistence
+	eventSink  func(eventType string, data map[string]any)
+	alertSink  func(severity, alertType, message string)
+	mode       string
+	limits     RiskLimits
+	halted     bool
+	haltInfo   HaltInfo
+	symbols    map[string]bool
+	symbolList []string
 
 	// stopping marks bots whose Stop is in flight (kept in bots/ledger until
 	// the final atomic removal so expected balances stay continuous).
 	stopping map[string]bool
+	losing   map[string]int
 
 	peakNetWorth float64
+	largeFeeUSD  float64
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -138,6 +190,7 @@ func NewWithBaseAssets(totalQuote float64, bases map[string]float64, bf BrokerFa
 		strategyFactory: sf,
 		bots:            make(map[string]*Record),
 		stopping:        make(map[string]bool),
+		losing:          make(map[string]int),
 		rootCtx:         context.Background(),
 	}
 }
@@ -172,6 +225,37 @@ func (m *Manager) SetMode(mode string) {
 	m.mode = mode
 }
 
+// SetSymbols configures the tradable-symbol whitelist enforced on Start.
+// Passing an empty list disables whitelist validation (useful in unit tests).
+func (m *Manager) SetSymbols(syms []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.symbolList = nil
+	if len(syms) == 0 {
+		m.symbols = nil
+		return
+	}
+	set := make(map[string]bool, len(syms))
+	for _, s := range syms {
+		s = strings.ToUpper(strings.TrimSpace(s))
+		if s == "" || set[s] {
+			continue
+		}
+		set[s] = true
+		m.symbolList = append(m.symbolList, s)
+	}
+	m.symbols = set
+}
+
+// Symbols returns the configured tradable symbol whitelist (may be empty).
+func (m *Manager) Symbols() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, len(m.symbolList))
+	copy(out, m.symbolList)
+	return out
+}
+
 // SetEventSink attaches an optional publisher for bot protection events.
 func (m *Manager) SetEventSink(fn func(eventType string, data map[string]any)) {
 	m.mu.Lock()
@@ -201,6 +285,22 @@ func (m *Manager) Limits() RiskLimits {
 	return m.limits
 }
 
+// UpdateLimits replaces risk limits and audits old -> new values.
+func (m *Manager) UpdateLimits(actor string, l RiskLimits) {
+	if actor == "" {
+		actor = "system"
+	}
+	now := time.Now().UTC()
+	m.mu.Lock()
+	old := m.limits
+	m.limits = l
+	p := m.persist
+	m.mu.Unlock()
+	if p != nil {
+		_ = p.Audit(actor, "risk.limits_updated", fmt.Sprintf("old=%+v new=%+v", old, l), now)
+	}
+}
+
 // Portfolio aggregates per-bot ledger snapshots at each bot's last price.
 type Portfolio struct {
 	Bots          int     `json:"bots"`
@@ -208,7 +308,9 @@ type Portfolio struct {
 	InitialWorth  float64 `json:"initialWorth"`
 	TotalPnL      float64 `json:"totalPnL"`
 	ReturnPct     float64 `json:"returnPct"`
-	Realized      float64 `json:"realized"`
+	Realized      float64 `json:"realized"` // gross realized PnL (compat)
+	RealizedGross float64 `json:"realizedGross"`
+	RealizedNet   float64 `json:"realizedNet"`
 	Unrealized    float64 `json:"unrealized"`
 	Fees          float64 `json:"fees"`
 }
@@ -224,6 +326,8 @@ func (m *Manager) Portfolio() Portfolio {
 		p.Unrealized += s.Unrealized
 		p.Fees += s.Fees
 	}
+	p.RealizedGross = p.Realized
+	p.RealizedNet = p.RealizedGross - p.Fees
 	p.TotalPnL = p.TotalNetWorth - p.InitialWorth
 	if p.InitialWorth > 0 {
 		p.ReturnPct = p.TotalPnL / p.InitialWorth * 100
@@ -276,23 +380,64 @@ func (m *Manager) ExpectedAssetBalances() (quote float64, bases map[string]float
 	return quote, bases
 }
 
-// Halt engages the kill switch: no new bots can start until Resume is called.
-func (m *Manager) Halt() {
+// SetLargeFeeThreshold configures a per-fill fee that triggers a large_fee alert.
+func (m *Manager) SetLargeFeeThreshold(usd float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.largeFeeUSD = usd
+}
+
+// Halt engages the kill switch without extra details (compatibility helper).
+func (m *Manager) Halt() {
+	m.HaltWithReason("manual", "trading halted by operator", "system", nil)
+}
+
+// HaltWithReason engages the kill switch and records why/when/who so status
+// and start errors can explain the halt.
+func (m *Manager) HaltWithReason(reason, message, actor string, values map[string]any) {
+	now := time.Now().UTC()
+	m.mu.Lock()
 	m.halted = true
-	if m.persist != nil {
-		_ = m.persist.Audit("system", "risk.halt", "", time.Now())
+	m.haltInfo = HaltInfo{
+		Halted: true, Reason: reason, Message: message, Actor: actor,
+		At: now, Values: values, Resettable: true,
+	}
+	p := m.persist
+	m.mu.Unlock()
+	if p != nil {
+		detail := reason
+		if message != "" {
+			detail += ": " + message
+		}
+		_ = p.Audit(actor, "risk.halt", detail, now)
 	}
 }
 
-// Resume disengages the kill switch.
-func (m *Manager) Resume() {
+// Resume disengages the kill switch (compatibility helper).
+func (m *Manager) Resume() { m.ResumeWithReason("system", "") }
+
+// ResumeWithReason disengages the kill switch and audits who/why.
+func (m *Manager) ResumeWithReason(actor, reason string) {
+	now := time.Now().UTC()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	wasHalted := m.halted
+	prev := m.haltInfo
 	m.halted = false
-	if m.persist != nil {
-		_ = m.persist.Audit("system", "risk.resume", "", time.Now())
+	m.haltInfo = HaltInfo{}
+	p := m.persist
+	m.mu.Unlock()
+	if p != nil {
+		detail := ""
+		if wasHalted {
+			detail = "previous_reason=" + prev.Reason
+		}
+		if reason != "" {
+			if detail != "" {
+				detail += " "
+			}
+			detail += "reason=" + reason
+		}
+		_ = p.Audit(actor, "risk.resume", detail, now)
 	}
 }
 
@@ -302,9 +447,28 @@ func (m *Manager) Halted() bool {
 	return m.halted
 }
 
+// HaltStatus returns detailed halt information.
+func (m *Manager) HaltStatus() HaltInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.halted {
+		return HaltInfo{Halted: false, Resettable: true}
+	}
+	info := m.haltInfo
+	info.Halted = true
+	if info.Values != nil {
+		cp := make(map[string]any, len(info.Values))
+		for k, v := range info.Values {
+			cp[k] = v
+		}
+		info.Values = cp
+	}
+	return info
+}
+
 // EmergencyStop halts trading and stops all bots (kill switch).
 func (m *Manager) EmergencyStop(ctx context.Context) error {
-	m.Halt()
+	m.HaltWithReason("emergency_stop", "emergency stop requested; all bots stopped and all open orders cancelled", "system", nil)
 	return m.StopAll(ctx)
 }
 
@@ -314,8 +478,24 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	defer m.mu.Unlock()
 
 	if m.halted {
-		return "", fmt.Errorf("trading halted (kill switch engaged)")
+		reason := m.haltInfo.Reason
+		if reason == "" {
+			reason = "kill_switch"
+		}
+		msg := m.haltInfo.Message
+		if msg != "" {
+			return "", fmt.Errorf("trading halted (%s): %s", reason, msg)
+		}
+		return "", fmt.Errorf("trading halted (%s)", reason)
 	}
+	symbol := strings.ToUpper(strings.TrimSpace(req.Symbol))
+	if symbol == "" {
+		return "", fmt.Errorf("symbol is required")
+	}
+	if len(m.symbols) > 0 && !m.symbols[symbol] {
+		return "", fmt.Errorf("symbol %s is not tradable; configured symbols: %s", symbol, strings.Join(m.symbolList, ", "))
+	}
+	req.Symbol = symbol
 	if m.limits.MaxBots > 0 && len(m.bots) >= m.limits.MaxBots {
 		return "", fmt.Errorf("max bots reached: %d", m.limits.MaxBots)
 	}
@@ -350,10 +530,11 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	bkey := m.baseKeyLocked(baseAsset)
 	availBase := m.totalBases[bkey] - m.reservedBases[bkey]
 	if req.BudgetBase > availBase {
-		if m.legacyBase {
-			return "", fmt.Errorf("insufficient base budget: requested %v, available %v", req.BudgetBase, availBase)
+		assetLabel := baseAsset
+		if assetLabel == "" {
+			assetLabel = "base"
 		}
-		return "", fmt.Errorf("insufficient base budget %s: requested %v, available %v", baseAsset, req.BudgetBase, availBase)
+		return "", fmt.Errorf("insufficient base budget %s: requested %v, available %v", assetLabel, req.BudgetBase, availBase)
 	}
 
 	broker := m.brokerFactory(req.Symbol)
@@ -380,14 +561,21 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 
 	paramsJSON, _ := json.Marshal(req.Params)
+	runID := req.RunID
+	if runID == "" {
+		runID = fmt.Sprintf("run-%s-%s", time.Now().UTC().Format("20060102T150405"), id)
+	}
 	m.bots[id] = &Record{
 		ID:          id,
+		RunID:       runID,
 		Symbol:      req.Symbol,
 		BaseAsset:   baseAsset,
 		Strategy:    req.Strategy,
 		ParamsJSON:  string(paramsJSON),
 		BudgetQuote: req.BudgetQuote,
 		BudgetBase:  req.BudgetBase,
+		Interval:    req.Interval,
+		RiskPolicy:  parseBotRiskPolicy(req.Params),
 		CreatedAt:   time.Now(),
 		Bot:         bot,
 		Ledger:      ledger,
@@ -398,8 +586,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 
 	if m.persist != nil {
 		rec := m.bots[id]
-		_ = m.persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
-		_ = m.persist.Audit("system", "bot.started", id, time.Now())
+		if rp, ok := m.persist.(RunPersistence); ok {
+			_ = rp.SaveBotRun(rec.RunID, rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+		} else {
+			_ = m.persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "running", m.mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+		}
+		_ = m.persist.Audit("system", "bot.started", id+" run="+rec.RunID, time.Now())
 	}
 
 	return id, nil
@@ -409,6 +601,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 func (m *Manager) Stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	rec, ok := m.bots[id]
+	if !ok {
+		for bid, r := range m.bots {
+			if r.RunID == id {
+				rec, ok, id = r, true, bid
+				break
+			}
+		}
+	}
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown bot %s", id)
@@ -443,8 +643,12 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 
 	if persist != nil {
 		// Archive the bot as stopped (keep metadata for bot detail/history).
-		_ = persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "stopped", mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
-		_ = persist.Audit("system", "bot.stopped", id, time.Now())
+		if rp, ok := persist.(RunPersistence); ok {
+			_ = rp.SaveBotRun(rec.RunID, rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "stopped", mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+		} else {
+			_ = persist.SaveBot(rec.ID, rec.Symbol, rec.Strategy, rec.ParamsJSON, "stopped", mode, rec.BudgetQuote, rec.BudgetBase, rec.CreatedAt)
+		}
+		_ = persist.Audit("system", "bot.stopped", id+" run="+rec.RunID, time.Now())
 	}
 
 	return err
@@ -466,6 +670,270 @@ func (m *Manager) StopAll(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// AllocationResult reports a quote->base market allocation.
+type AllocationResult struct {
+	Symbol         string  `json:"symbol"`
+	BaseAsset      string  `json:"baseAsset"`
+	QuoteAsset     string  `json:"quoteAsset"`
+	QuoteSpent     float64 `json:"quoteSpent"`
+	Qty            float64 `json:"qty"`
+	Price          float64 `json:"price"`
+	Fee            float64 `json:"fee"`
+	AvailableBase  float64 `json:"availableBase"`
+	AvailableQuote float64 `json:"availableQuote"`
+}
+
+// AllocateBase market-buys base asset using quote from the free quote budget
+// (used to fund the sell side of a new grid bot). It updates virtual budgets
+// immediately so subsequent Start calls see the new available base.
+func (m *Manager) AllocateBase(ctx context.Context, symbol string, quoteAmount float64) (AllocationResult, error) {
+	if quoteAmount <= 0 {
+		return AllocationResult{}, fmt.Errorf("quoteAmount must be > 0")
+	}
+	symbol = strings.ToUpper(strings.TrimSpace(symbol))
+	m.mu.Lock()
+	if len(m.symbols) > 0 && !m.symbols[symbol] {
+		allowed := append([]string(nil), m.symbolList...)
+		m.mu.Unlock()
+		return AllocationResult{}, fmt.Errorf("symbol %s is not tradable; configured symbols: %s", symbol, strings.Join(allowed, ", "))
+	}
+	m.mu.Unlock()
+	baseAsset, quoteAsset := utils.ParsePair(symbol)
+	if baseAsset == "" || baseAsset == symbol {
+		return AllocationResult{}, fmt.Errorf("cannot parse base asset for %s", symbol)
+	}
+	mf := m.marketFactory(symbol)
+	snap, err := mf(ctx)
+	if err != nil || snap.Price <= 0 {
+		return AllocationResult{}, fmt.Errorf("price for %s: %v", symbol, err)
+	}
+	price := snap.Price
+	broker := m.brokerFactory(symbol)
+	mb, ok := broker.(strategy.MarketBroker)
+	if !ok {
+		return AllocationResult{}, fmt.Errorf("market orders are not supported for %s", symbol)
+	}
+	qty := broker.Filters().RoundQuantity(quoteAmount / price)
+	if qty <= 0 {
+		return AllocationResult{}, fmt.Errorf("quote amount %v buys zero %s at %v", quoteAmount, baseAsset, price)
+	}
+	mo, err := mb.PlaceMarket(ctx, exchange.OrderSideBuy, qty)
+	if err != nil {
+		return AllocationResult{}, err
+	}
+	execPrice := mo.Price
+	if execPrice <= 0 {
+		execPrice = price
+	}
+	execQty := mo.Qty
+	if execQty <= 0 {
+		execQty = qty
+	}
+	cost := execPrice * execQty
+	fee := mo.Fee
+	res := AllocationResult{Symbol: symbol, BaseAsset: baseAsset, QuoteAsset: quoteAsset, QuoteSpent: cost + fee, Qty: execQty, Price: execPrice, Fee: fee}
+	m.mu.Lock()
+	if m.totalQuote-m.reservedQuote+1e-9 < cost+fee {
+		m.mu.Unlock()
+		return AllocationResult{}, fmt.Errorf("insufficient free quote for allocation: need %v, available %v", cost+fee, m.totalQuote-m.reservedQuote)
+	}
+	m.totalQuote -= cost + fee
+	key := m.baseKeyLocked(baseAsset)
+	if m.totalBases == nil {
+		m.totalBases = map[string]float64{}
+	}
+	m.totalBases[key] += execQty
+	res.AvailableBase = m.totalBases[key] - m.reservedBases[key]
+	res.AvailableQuote = m.totalQuote - m.reservedQuote
+	p := m.persist
+	sink := m.eventSink
+	m.mu.Unlock()
+	if p != nil {
+		_ = p.Audit("system", "base.allocated", fmt.Sprintf("%s bought %.8f %s at %.4f for %.4f %s fee=%.4f", symbol, execQty, baseAsset, execPrice, cost, quoteAsset, fee), time.Now())
+	}
+	if sink != nil {
+		sink("base.allocated", map[string]any{"symbol": symbol, "qty": execQty, "price": execPrice, "quoteSpent": res.QuoteSpent, "fee": fee})
+	}
+	return res, nil
+}
+
+// FlattenResult reports a bot flatten/close-position operation.
+type FlattenResult struct {
+	BotID         string  `json:"botId"`
+	RunID         string  `json:"runId"`
+	Symbol        string  `json:"symbol"`
+	Qty           float64 `json:"qty"`
+	Price         float64 `json:"price"`
+	Proceeds      float64 `json:"proceeds"`
+	Fee           float64 `json:"fee"`
+	RealizedGross float64 `json:"realizedGross"`
+	RealizedNet   float64 `json:"realizedNet"`
+	Stopped       bool    `json:"stopped"`
+	Note          string  `json:"note,omitempty"`
+}
+
+// FlattenBot cancels open orders, market-sells the bot's base position, settles
+// the ledger (fees/realized) and stops/archives the bot.
+func (m *Manager) FlattenBot(ctx context.Context, id string) (FlattenResult, error) {
+	rec, ok := m.Get(id)
+	if !ok {
+		return FlattenResult{}, fmt.Errorf("unknown bot %s", id)
+	}
+	res := FlattenResult{BotID: rec.ID, RunID: rec.RunID, Symbol: rec.Symbol}
+	// Stop the loop first so no new orders appear while flattening; this also
+	// calls CancelAll and unlocks funds held by resting orders.
+	if err := rec.Bot.Stop(ctx); err != nil {
+		return res, err
+	}
+	baseQty := rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
+	if baseQty > 1e-12 {
+		mb, ok := rec.Broker.(strategy.MarketBroker)
+		if !ok {
+			return res, fmt.Errorf("flatten %s: broker for %s does not support market orders", rec.ID, rec.Symbol)
+		}
+		f := rec.Broker.Filters()
+		qty := f.RoundQuantity(baseQty)
+		if qty <= 0 {
+			res.Note = "position rounds to zero (dust)"
+		} else {
+			if err := rec.Ledger.LockBase(qty); err != nil {
+				return res, err
+			}
+			mo, err := mb.PlaceMarket(ctx, exchange.OrderSideSell, qty)
+			if err != nil {
+				rec.Ledger.UnlockBase(qty)
+				return res, err
+			}
+			price := mo.Price
+			if price <= 0 {
+				price = rec.Bot.MarketPrice()
+			}
+			if price <= 0 {
+				rec.Ledger.UnlockBase(qty)
+				return res, fmt.Errorf("flatten %s: market price unavailable", rec.ID)
+			}
+			fee := mo.Fee
+			realizedBefore := rec.Ledger.Realized()
+			if err := rec.Ledger.FillSell(price, qty, fee); err != nil {
+				rec.Ledger.UnlockBase(qty)
+				return res, err
+			}
+			realizedDelta := rec.Ledger.Realized() - realizedBefore
+			now := time.Now()
+			res.Qty = qty
+			res.Price = price
+			res.Proceeds = price * qty
+			res.Fee = fee
+			res.RealizedGross = realizedDelta
+			res.RealizedNet = realizedDelta - fee
+			if p := m.persistSink(); p != nil {
+				if rp, ok := p.(RunPersistence); ok {
+					_ = rp.SaveTradeRun(rec.RunID, rec.ID, rec.Symbol, "SELL", price, qty, fee, mo.OrderID, now)
+				} else {
+					_ = p.SaveTrade(rec.ID, rec.Symbol, "SELL", price, qty, fee, mo.OrderID, now)
+				}
+			}
+		}
+	}
+	if err := m.Stop(ctx, id); err != nil {
+		return res, err
+	}
+	res.Stopped = true
+	now := time.Now()
+	if p := m.persistSink(); p != nil {
+		_ = p.Audit("system", "bot.flattened", fmt.Sprintf("%s run=%s qty=%.8f price=%.4f fee=%.4f", rec.ID, rec.RunID, res.Qty, res.Price, res.Fee), now)
+	}
+	m.mu.Lock()
+	sink := m.eventSink
+	alertSink := m.alertSink
+	m.mu.Unlock()
+	if sink != nil {
+		sink("bot.flattened", map[string]any{
+			"bot": rec.ID, "runId": rec.RunID, "symbol": rec.Symbol,
+			"qty": res.Qty, "price": res.Price, "fee": res.Fee,
+			"realizedGross": res.RealizedGross, "realizedNet": res.RealizedNet,
+		})
+	}
+	if alertSink != nil {
+		alertSink("info", "bot.flattened", fmt.Sprintf("%s %s qty=%.8f price=%.4f fee=%.4f realizedNet=%.4f", rec.ID, rec.Symbol, res.Qty, res.Price, res.Fee, res.RealizedNet))
+	}
+	return res, nil
+}
+
+// FlattenAll closes positions on all running bots (and stops them).
+func (m *Manager) FlattenAll(ctx context.Context) ([]FlattenResult, error) {
+	recs := m.List()
+	results := make([]FlattenResult, 0, len(recs))
+	var firstErr error
+	for _, rec := range recs {
+		res, err := m.FlattenBot(ctx, rec.ID)
+		results = append(results, res)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return results, firstErr
+}
+
+// EmergencyFlatten halts trading and flattens every bot position.
+func (m *Manager) EmergencyFlatten(ctx context.Context) ([]FlattenResult, error) {
+	m.HaltWithReason("emergency_flatten", "emergency flatten requested; closing all bot positions and halting", "system", nil)
+	return m.FlattenAll(ctx)
+}
+
+// UpdateHot applies params in place when the strategy supports hot
+// reconfiguration; otherwise it falls back to stop+restart (Update). The
+// ledger, position and strategy tick history are preserved on hot updates.
+func (m *Manager) UpdateHot(ctx context.Context, id string, params map[string]any, startPrice float64, interval time.Duration, allowRestart bool) error {
+	m.mu.Lock()
+	rec, ok := m.bots[id]
+	if !ok {
+		for bid, r := range m.bots {
+			if r.RunID == id {
+				rec, ok, id = r, true, bid
+				break
+			}
+		}
+	}
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("unknown bot %s", id)
+	}
+	merged := map[string]any{}
+	if rec.ParamsJSON != "" {
+		if err := json.Unmarshal([]byte(rec.ParamsJSON), &merged); err != nil || merged == nil {
+			merged = map[string]any{}
+		}
+	}
+	for k, v := range params {
+		merged[k] = v
+	}
+	p := m.persist
+	recCopy := *rec
+	m.mu.Unlock()
+
+	if err := recCopy.Bot.Reconfigure(ctx, merged); err == nil {
+		paramsJSON, _ := json.Marshal(merged)
+		m.mu.Lock()
+		if cur, ok := m.bots[id]; ok {
+			cur.ParamsJSON = string(paramsJSON)
+			cur.RiskPolicy = parseBotRiskPolicy(merged)
+		}
+		m.mu.Unlock()
+		if p != nil {
+			if rp, ok := p.(RunPersistence); ok {
+				_ = rp.SaveBotRun(recCopy.RunID, recCopy.ID, recCopy.Symbol, recCopy.Strategy, string(paramsJSON), "running", m.mode, recCopy.BudgetQuote, recCopy.BudgetBase, recCopy.CreatedAt)
+			}
+			_ = p.Audit("system", "bot.params_updated", fmt.Sprintf("%s run=%s hot=true", recCopy.ID, recCopy.RunID), time.Now())
+		}
+		return nil
+	}
+	if !allowRestart {
+		return fmt.Errorf("strategy %s does not support hot parameter update", recCopy.Strategy)
+	}
+	return m.Update(ctx, id, params, startPrice, interval)
 }
 
 // Recenter asks a running grid-like bot to cancel its orders and place a
@@ -494,11 +962,21 @@ func (m *Manager) Update(ctx context.Context, id string, params map[string]any, 
 		m.mu.Unlock()
 		return fmt.Errorf("unknown bot %s", id)
 	}
+	merged := map[string]any{}
+	if rec.ParamsJSON != "" {
+		if err := json.Unmarshal([]byte(rec.ParamsJSON), &merged); err != nil || merged == nil {
+			merged = map[string]any{}
+		}
+	}
+	for k, v := range params {
+		merged[k] = v
+	}
 	req := StartRequest{
 		ID:          id,
+		RunID:       rec.RunID,
 		Symbol:      rec.Symbol,
 		Strategy:    rec.Strategy,
-		Params:      params,
+		Params:      merged,
 		BudgetQuote: rec.BudgetQuote,
 		BudgetBase:  rec.BudgetBase,
 		Interval:    interval,
@@ -516,11 +994,25 @@ func (m *Manager) Update(ctx context.Context, id string, params map[string]any, 
 func (m *Manager) Get(id string) (Record, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rec, ok := m.bots[id]
-	if !ok {
-		return Record{}, false
+	if rec, ok := m.bots[id]; ok {
+		return *rec, true
 	}
-	return *rec, true
+	for _, rec := range m.bots {
+		if rec.RunID == id {
+			return *rec, true
+		}
+	}
+	return Record{}, false
+}
+
+// BumpSeqFromIDs advances the bot sequence above every existing/archived bot id
+// (called on daemon startup so bot ids/run ids are never reused).
+func (m *Manager) BumpSeqFromIDs(ids []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range ids {
+		m.bumpSeq(strings.TrimSpace(id))
+	}
 }
 
 func (m *Manager) List() []Record {
@@ -660,6 +1152,7 @@ func (m *Manager) syncOnce(ctx context.Context) {
 				for _, ev := range events {
 					switch ev.Status {
 					case exchange.OrderStatusFilled:
+						realizedBefore := rec.Ledger.Realized()
 						_ = rec.Bot.OnFill(ctx, strategy.Fill{
 							OrderID: ev.OrderID,
 							Symbol:  rec.Symbol,
@@ -668,8 +1161,24 @@ func (m *Manager) syncOnce(ctx context.Context) {
 							Qty:     ev.Qty,
 							Fee:     ev.Fee,
 						})
+						if ev.Side == exchange.OrderSideSell && rec.Ledger.Realized() < realizedBefore {
+							m.mu.Lock()
+							m.losing[rec.ID]++
+							m.mu.Unlock()
+						}
+						m.mu.Lock()
+						feeThreshold := m.largeFeeUSD
+						alertSink := m.alertSink
+						m.mu.Unlock()
+						if feeThreshold > 0 && ev.Fee >= feeThreshold && alertSink != nil {
+							alertSink("warning", "large_fee", fmt.Sprintf("%s %s %s qty=%.8f price=%.4f fee=%.4f limit=%.4f order=%s", rec.ID, rec.Symbol, ev.Side, ev.Qty, ev.Price, ev.Fee, feeThreshold, ev.OrderID))
+						}
 						if p := m.persistSink(); p != nil {
-							_ = p.SaveTrade(rec.ID, rec.Symbol, string(ev.Side), ev.Price, ev.Qty, ev.Fee, ev.OrderID, time.Now())
+							if rp, ok := p.(RunPersistence); ok {
+								_ = rp.SaveTradeRun(rec.RunID, rec.ID, rec.Symbol, string(ev.Side), ev.Price, ev.Qty, ev.Fee, ev.OrderID, time.Now())
+							} else {
+								_ = p.SaveTrade(rec.ID, rec.Symbol, string(ev.Side), ev.Price, ev.Qty, ev.Fee, ev.OrderID, time.Now())
+							}
 						}
 					case exchange.OrderStatusCanceled, exchange.OrderStatusExpired, exchange.OrderStatusRejected:
 						rec.Bot.OnCancel(ctx, ev.OrderID)
@@ -685,12 +1194,89 @@ func (m *Manager) syncOnce(ctx context.Context) {
 		snap := rec.Ledger.Snapshot(price)
 		totalNetWorth += snap.NetWorth
 		if p := m.persistSink(); p != nil {
-			_ = p.SaveEquity(rec.ID, time.Now(), snap.NetWorth, snap.Realized, snap.Unrealized, 0)
+			if rp, ok := p.(RunPersistence); ok {
+				_ = rp.SaveEquityRun(rec.RunID, rec.ID, time.Now(), snap.NetWorth, snap.RealizedGross, snap.RealizedNet, snap.Unrealized, snap.Fees, 0)
+			} else {
+				_ = p.SaveEquity(rec.ID, time.Now(), snap.NetWorth, snap.Realized, snap.Unrealized, 0)
+			}
 		}
 	}
 
 	if len(recs) == 0 {
 		return
+	}
+
+	// Generic per-bot risk policy evaluation (stop-loss / take-profit / max
+	// losing roundtrips / max exposure).
+	var riskFlatten []struct {
+		id, reason, action string
+		detail             string
+	}
+	for _, rec := range recs {
+		pol := rec.RiskPolicy
+		if pol == (BotRiskPolicy{}) {
+			continue
+		}
+		price := rec.Bot.MarketPrice()
+		if price <= 0 {
+			continue
+		}
+		snap := rec.Ledger.Snapshot(price)
+		position := snap.BaseFree + snap.BaseLocked
+		if position > 1e-12 && snap.CostBasis > 0 {
+			avg := snap.CostBasis / position
+			if pol.StopLossPct > 0 && price <= avg*(1-pol.StopLossPct/100) {
+				riskFlatten = append(riskFlatten, struct{ id, reason, action, detail string }{
+					rec.ID, "bot_stop_loss", "risk.bot_stop_loss",
+					fmt.Sprintf("price=%.4f avgEntry=%.4f lossPct=%.2f limit=%.2f%%", price, avg, (1-price/avg)*100, pol.StopLossPct),
+				})
+				continue
+			}
+			if pol.TakeProfitPct > 0 && price >= avg*(1+pol.TakeProfitPct/100) {
+				riskFlatten = append(riskFlatten, struct{ id, reason, action, detail string }{
+					rec.ID, "bot_take_profit", "risk.bot_take_profit",
+					fmt.Sprintf("price=%.4f avgEntry=%.4f profitPct=%.2f target=%.2f%%", price, avg, (price/avg-1)*100, pol.TakeProfitPct),
+				})
+				continue
+			}
+			if pol.MaxExposureQuote > 0 && position*price > pol.MaxExposureQuote {
+				riskFlatten = append(riskFlatten, struct{ id, reason, action, detail string }{
+					rec.ID, "max_exposure", "risk.bot_max_exposure",
+					fmt.Sprintf("exposure=%.2f limit=%.2f", position*price, pol.MaxExposureQuote),
+				})
+				continue
+			}
+		}
+		if pol.MaxLosingRoundtrips > 0 {
+			m.mu.Lock()
+			losing := m.losing[rec.ID]
+			m.mu.Unlock()
+			if losing >= pol.MaxLosingRoundtrips {
+				riskFlatten = append(riskFlatten, struct{ id, reason, action, detail string }{
+					rec.ID, "max_losing_roundtrips", "risk.bot_max_losing_roundtrips",
+					fmt.Sprintf("losingRoundtrips=%d limit=%d", losing, pol.MaxLosingRoundtrips),
+				})
+			}
+		}
+	}
+	for _, rf := range riskFlatten {
+		res, err := m.FlattenBot(ctx, rf.id)
+		detail := rf.detail
+		if err != nil {
+			detail += " flatten_error=" + err.Error()
+		} else {
+			detail += fmt.Sprintf(" flattenedQty=%.8f realizedNet=%.4f", res.Qty, res.RealizedNet)
+		}
+		if p := m.persistSink(); p != nil {
+			_ = p.Audit("system", rf.action, rf.id+" "+detail, time.Now())
+		}
+		m.mu.Lock()
+		alertSink := m.alertSink
+		delete(m.losing, rf.id)
+		m.mu.Unlock()
+		if alertSink != nil {
+			alertSink("critical", rf.action, rf.id+" "+rf.reason+": "+detail)
+		}
 	}
 
 	m.mu.Lock()
@@ -705,7 +1291,12 @@ func (m *Manager) syncOnce(ctx context.Context) {
 	if limits.GlobalMaxDrawdownPct > 0 && peak > 0 && !halted {
 		ddPct := (peak - totalNetWorth) / peak * 100
 		if ddPct > limits.GlobalMaxDrawdownPct {
-			m.Halt()
+			m.HaltWithReason("global_drawdown",
+				fmt.Sprintf("global drawdown %.2f%% exceeded limit %.2f%%", ddPct, limits.GlobalMaxDrawdownPct),
+				"system", map[string]any{
+					"drawdownPct": ddPct, "limitPct": limits.GlobalMaxDrawdownPct,
+					"netWorth": totalNetWorth, "peakNetWorth": peak,
+				})
 			if p := m.persistSink(); p != nil {
 				_ = p.Audit("system", "risk.auto_stop", fmt.Sprintf("%.2f%%", ddPct), time.Now())
 			}
@@ -755,21 +1346,24 @@ func (m *Manager) drainProtectionEvents(rec Record) {
 
 // RiskStatus is a point-in-time observability snapshot of budgets and limits.
 type RiskStatus struct {
-	Mode           string         `json:"mode,omitempty"`
-	Halted         bool           `json:"halted"`
-	Bots           int            `json:"bots"`
-	TotalQuote     float64        `json:"totalQuote"`
-	TotalBase      float64        `json:"totalBase"`
-	ReservedQuote  float64        `json:"reservedQuote"`
-	ReservedBase   float64        `json:"reservedBase"`
-	AvailableQuote float64        `json:"availableQuote"`
-	AvailableBase  float64        `json:"availableBase"`
-	BaseBalances   []AssetBalance `json:"baseBalances,omitempty"`
-	Portfolio      Portfolio      `json:"portfolio"`
-	Limits         RiskLimits     `json:"limits"`
-	PeakNetWorth   float64        `json:"peakNetWorth"`
-	DrawdownPct    float64        `json:"drawdownPct"`
-	TotalBudgetPct float64        `json:"totalBudgetPct"`
+	Mode             string             `json:"mode,omitempty"`
+	Halted           bool               `json:"halted"`
+	Bots             int                `json:"bots"`
+	TotalQuote       float64            `json:"totalQuote"`
+	TotalBase        float64            `json:"totalBase"`
+	ReservedQuote    float64            `json:"reservedQuote"`
+	ReservedBase     float64            `json:"reservedBase"`
+	AvailableQuote   float64            `json:"availableQuote"`
+	AvailableBase    float64            `json:"availableBase"`
+	BaseBalances     []AssetBalance     `json:"baseBalances,omitempty"`
+	ExposureBySymbol map[string]float64 `json:"exposureBySymbol,omitempty"`
+	Symbols          []string           `json:"symbols,omitempty"`
+	Halt             HaltInfo           `json:"halt"`
+	Portfolio        Portfolio          `json:"portfolio"`
+	Limits           RiskLimits         `json:"limits"`
+	PeakNetWorth     float64            `json:"peakNetWorth"`
+	DrawdownPct      float64            `json:"drawdownPct"`
+	TotalBudgetPct   float64            `json:"totalBudgetPct"`
 }
 
 // Status returns the manager's current budget, risk and portfolio snapshot.
@@ -797,12 +1391,22 @@ func (m *Manager) Status() RiskStatus {
 		balances = append(balances, AssetBalance{Asset: label, Total: total, Reserved: res, Available: total - res})
 	}
 	sort.Slice(balances, func(i, j int) bool { return balances[i].Asset < balances[j].Asset })
+	ha := m.haltInfo
+	if !m.halted {
+		ha = HaltInfo{Halted: false, Resettable: true}
+	}
+	exposure := map[string]float64{}
+	for _, r := range recs {
+		exposure[r.Symbol] += r.BudgetQuote
+	}
+	syms := append([]string(nil), m.symbolList...)
 	st := RiskStatus{
 		Mode: m.mode, Halted: m.halted, Bots: len(recs),
 		TotalQuote: m.totalQuote, TotalBase: totalBase,
 		ReservedQuote: m.reservedQuote, ReservedBase: reservedBase,
 		AvailableQuote: m.totalQuote - m.reservedQuote,
 		AvailableBase:  availableBase, BaseBalances: balances,
+		ExposureBySymbol: exposure, Symbols: syms, Halt: ha,
 		Portfolio: port, Limits: m.limits, PeakNetWorth: m.peakNetWorth,
 	}
 	m.mu.Unlock()

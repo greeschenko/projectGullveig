@@ -11,40 +11,70 @@
 {{template "nav" .}}
 <main>
   <div class="card">
-    <h2>Backtest grid</h2>
+    <h2>Backtest grid &amp; strategies</h2>
+    <p class="muted">Isolated simulation on historical candles or a synthetic regime — uses its own budget, never the live account.</p>
     {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
     <form method="post" action="/ui/backtest" class="grid3">
+      <label>Strategy<select name="strategy">
+        <option value="grid" {{if eq .Form.Strategy "grid"}}selected{{end}}>grid</option>
+        <option value="grid_guarded" {{if eq .Form.Strategy "grid_guarded"}}selected{{end}}>grid_guarded</option>
+        <option value="dca" {{if eq .Form.Strategy "dca"}}selected{{end}}>dca</option>
+        <option value="momentum" {{if eq .Form.Strategy "momentum"}}selected{{end}}>momentum</option>
+      </select></label>
+      <label>Market regime<select name="regime">
+        <option value="" {{if eq .Form.Regime ""}}selected{{end}}>real klines</option>
+        <option value="range" {{if eq .Form.Regime "range"}}selected{{end}}>range</option>
+        <option value="low_vol" {{if eq .Form.Regime "low_vol"}}selected{{end}}>low_vol</option>
+        <option value="high_vol" {{if eq .Form.Regime "high_vol"}}selected{{end}}>high_vol</option>
+        <option value="trend_up" {{if eq .Form.Regime "trend_up"}}selected{{end}}>trend_up</option>
+        <option value="trend_down" {{if eq .Form.Regime "trend_down"}}selected{{end}}>trend_down</option>
+      </select></label>
       <input name="symbol" value="{{.Form.Symbol}}" placeholder="symbol">
-      <input name="interval" value="{{.Form.Interval}}" placeholder="interval">
-      <input name="limit" value="{{.Form.Limit}}" placeholder="limit">
-      <input name="priceRange" value="{{.Form.PriceRange}}" placeholder="priceRange">
-      <input name="gridSize" value="{{.Form.GridSize}}" placeholder="gridSize">
-      <input name="tradeAmount" value="{{.Form.TradeAmount}}" placeholder="tradeAmount">
-      <input name="fee" value="{{.Form.Fee}}" placeholder="fee">
-      <input name="maxLossPct" value="{{.Form.MaxLossPct}}" placeholder="max loss % of bot value (0 = off)">
-      <input name="maxLoss" value="{{.Form.MaxLoss}}" placeholder="max loss fallback USDT">
-      <input name="maxShifts" value="{{.Form.MaxShifts}}" placeholder="max grid shifts (0 = unlimited)">
-      <input name="pauseDurationMin" value="{{.Form.PauseDurationMin}}" placeholder="pause minutes">
-      <input name="priceChangeThresholdPct" value="{{.Form.PriceChangeThresholdPct}}" placeholder="resume price move %">
-      <input name="shiftThresholdMultiplier" value="{{.Form.ShiftThresholdMultiplier}}" placeholder="recenter × range">
-      <input name="minShiftInterval" value="{{.Form.MinShiftInterval}}" placeholder="min seconds between shifts">
+      <input name="interval" value="{{.Form.Interval}}" placeholder="interval (1h)">
+      <input name="limit" value="{{.Form.Limit}}" placeholder="candles (200)">
+      <input name="fee" value="{{.Form.Fee}}" placeholder="fee per side (0.001)">
+      <input name="budgetQuote" value="{{.Form.BudgetQuote}}" placeholder="initial quote capital (10000)">
+      <input name="budgetBase" value="{{.Form.BudgetBase}}" placeholder="initial base (optional)">
+
+      <input name="priceRange" value="{{.Form.PriceRange}}" placeholder="grid priceRange">
+      <input name="gridSize" value="{{.Form.GridSize}}" placeholder="grid gridSize">
+      <input name="tradeAmount" value="{{.Form.TradeAmount}}" placeholder="grid tradeAmount">
+      <input name="maxLossPct" value="{{.Form.MaxLossPct}}" placeholder="grid maxLossPct %">
+      <input name="maxLoss" value="{{.Form.MaxLoss}}" placeholder="grid maxLoss USDT">
+      <input name="maxShifts" value="{{.Form.MaxShifts}}" placeholder="grid maxShifts">
+      <input name="pauseDurationMin" value="{{.Form.PauseDurationMin}}" placeholder="grid pause minutes">
+      <input name="priceChangeThresholdPct" value="{{.Form.PriceChangeThresholdPct}}" placeholder="grid resume move %">
+      <input name="shiftThresholdMultiplier" value="{{.Form.ShiftThresholdMultiplier}}" placeholder="grid recenter × range">
+      <input name="minShiftInterval" value="{{.Form.MinShiftInterval}}" placeholder="grid min shift interval sec">
+      <input name="lookback" value="{{.Form.Lookback}}" placeholder="guarded lookback">
+      <input name="maxTrendPct" value="{{.Form.MaxTrendPct}}" placeholder="guarded max trend %">
+      <input name="maxVolPct" value="{{.Form.MaxVolPct}}" placeholder="guarded max vol %">
+
+      <input name="fastTicks" value="{{.Form.FastTicks}}" placeholder="momentum fastTicks">
+      <input name="slowTicks" value="{{.Form.SlowTicks}}" placeholder="momentum slowTicks">
+      <input name="tradeQuote" value="{{.Form.TradeQuote}}" placeholder="momentum tradeQuote">
+      <input name="thresholdPct" value="{{.Form.ThresholdPct}}" placeholder="momentum thresholdPct">
+      <input name="buyQuote" value="{{.Form.BuyQuote}}" placeholder="dca buyQuote">
+      <input name="dropStepPct" value="{{.Form.DropStepPct}}" placeholder="dca dropStepPct">
+      <input name="takeProfitPct" value="{{.Form.TakeProfitPct}}" placeholder="dca takeProfitPct">
+      <input name="buyOnInit" value="{{.Form.BuyOnInit}}" placeholder="dca buyOnInit (true/false)">
       <button type="submit">Run</button>
     </form>
   </div>
   {{if .HasResult}}
   <div class="card">
-    <h2>Result</h2>
+    <h2>Result — {{.Result.Strategy}} on {{.Result.Symbol}}</h2>
     <table>
-      <tr><th>Round trips</th><td>{{.Result.RoundTrips}}</td></tr>
-      <tr><th>Wins</th><td>{{.Result.Wins}}</td></tr>
-      <tr><th>Win rate</th><td>{{printf "%.2f%%" .Result.WinRate}}</td></tr>
-      <tr><th>Realized PnL</th><td>{{printf "%.4f" .Result.RealizedPnL}}</td></tr>
-      <tr><th>Avg / trip</th><td>{{printf "%.4f" .Result.AvgPerTrip}}</td></tr>
-      <tr><th>Max drawdown</th><td>{{printf "%.4f" .Result.MaxDrawdown}}</td></tr>
-      <tr><th>Final equity</th><td>{{printf "%.4f" .Result.FinalEquity}}</td></tr>
-      {{if .Result.NetWorthEnd}}<tr><th>Net worth end</th><td>{{printf "%.4f" .Result.NetWorthEnd}}</td></tr>{{end}}
-      {{if .Result.Fees}}<tr><th>Fees</th><td>{{printf "%.4f" .Result.Fees}}</td></tr>{{end}}
-      {{if .Result.MaxDrawdownPct}}<tr><th>Max drawdown %</th><td>{{printf "%.2f%%" .Result.MaxDrawdownPct}}</td></tr>{{end}}
+      <tr><th>Bars / start / end</th><td>{{.Result.Bars}} · {{printf "%.4f" .Result.StartPrice}} → {{printf "%.4f" .Result.EndPrice}}</td></tr>
+      <tr><th>Initial / final net worth</th><td>{{printf "%.4f" .Result.InitWorth}} → {{printf "%.4f" .Result.NetWorthEnd}}</td></tr>
+      <tr><th>Profit / return</th><td>{{printf "%+.4f" .Result.Profit}} ({{printf "%+.2f%%" .Result.ReturnPct}})</td></tr>
+      <tr><th>Realized gross / net</th><td>{{printf "%+.4f" .Result.RealizedGross}} / {{printf "%+.4f" .Result.RealizedNet}}</td></tr>
+      <tr><th>Unrealized / fees</th><td>{{printf "%+.4f" .Result.Unrealized}} / {{printf "%.4f" .Result.Fees}}</td></tr>
+      <tr><th>Fills (buy / sell)</th><td>{{.Result.Fills}} ({{.Result.Buys}} / {{.Result.Sells}})</td></tr>
+      <tr><th>Round trips / winning sells / win rate</th><td>{{.Result.RoundTrips}} / {{.Result.Wins}} / {{printf "%.2f%%" .Result.WinRate}}</td></tr>
+      <tr><th>Avg / sell</th><td>{{printf "%.4f" .Result.AvgPerTrip}}</td></tr>
+      <tr><th>Max drawdown</th><td>{{printf "%.4f" .Result.MaxDrawdown}} ({{printf "%.2f%%" .Result.MaxDrawdownPct}})</td></tr>
+      <tr><th>Open position at end</th><td>{{printf "%.6f" .Result.Position}}</td></tr>
       <tr><th>Protection shifts / pauses / resumes</th><td>{{.Result.ProtectionShifts}} / {{.Result.ProtectionPauses}} / {{.Result.ProtectionResumes}}</td></tr>
     </table>
   </div>

@@ -17,7 +17,9 @@ import (
 
 	mcpserverlib "github.com/mark3labs/mcp-go/server"
 
+	"greeschenko/projectGullveig/internal/analytics"
 	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/automation"
 	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/config"
@@ -37,6 +39,7 @@ import (
 	"greeschenko/projectGullveig/internal/persist"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/templates"
 	"greeschenko/projectGullveig/internal/utils"
 	"greeschenko/projectGullveig/internal/web"
 )
@@ -135,24 +138,26 @@ func main() {
 	mgr := manager.NewWithBaseAssets(quoteFree, baseFrees, brokerFactory, marketFactory, strategyFactory)
 	mgr.SetRootContext(ctx)
 	mgr.SetMode(cfg.Mode)
+	mgr.SetSymbols(cfg.TradableSymbols())
 	mgr.SetAlertSink(func(severity, alertType, message string) {
 		tracker.Raise(observability.Alert{Severity: severity, Type: alertType, Message: message})
 	})
 
 	maxBots, maxPerBot, maxPct, maxPair, maxDD := cfg.RiskSettings()
-	mgr.SetLimits(manager.RiskLimits{
+	mgr.UpdateLimits("config", manager.RiskLimits{
 		MaxBots:              maxBots,
 		MaxPerBotBudget:      maxPerBot,
 		MaxTotalBudgetPct:    maxPct,
 		MaxPairExposure:      maxPair,
 		GlobalMaxDrawdownPct: maxDD,
 	})
+	mgr.SetLargeFeeThreshold(cfg.Risk.LargeFeeUSD)
 	log.Info("Grid protection defaults", "maxLoss", gridProtection.MaxLoss, "maxShifts", gridProtection.MaxShifts, "pauseDuration", gridProtection.PauseDuration, "priceChangeThreshold", gridProtection.PriceChangeThreshold, "shiftThresholdMultiplier", gridProtection.ShiftThresholdMultiplier, "minShiftInterval", gridProtection.MinShiftInterval)
 	log.Info("Risk limits", "maxBots", maxBots, "maxPerBotBudget", maxPerBot, "maxTotalBudgetPct", maxPct, "maxPairExposure", maxPair, "globalMaxDrawdownPct", maxDD, "mode", cfg.Mode)
 
 	if cfg.Mode == "live" {
 		// Live handshake: boot halted; an operator must explicitly POST /resume.
-		mgr.Halt()
+		mgr.HaltWithReason("live_handshake", "live mode requires explicit POST /resume before trading", "system", map[string]any{"mode": "live"})
 		log.Info("Live mode: trading HALTED; POST /resume to confirm trading")
 	}
 
@@ -167,9 +172,16 @@ func main() {
 		if raw, ok, _ := st.GetSetting("risk"); ok {
 			var l manager.RiskLimits
 			if err := json.Unmarshal([]byte(raw), &l); err == nil {
-				mgr.SetLimits(l)
+				mgr.UpdateLimits("settings", l)
 				log.Info("Loaded risk limits from DB")
 			}
+		}
+		if allBots, err := st.ListBots(); err == nil {
+			ids := make([]string, 0, len(allBots))
+			for _, b := range allBots {
+				ids = append(ids, b.ID)
+			}
+			mgr.BumpSeqFromIDs(ids)
 		}
 		restoreBots(ctx, mgr, st, client, cfg, log)
 	}
@@ -181,10 +193,30 @@ func main() {
 	apiServer.SetStrategies(func() any { return exec.StrategyCatalog() })
 	apiServer.SetKlines(client.GetKlines)
 	apiServer.SetSymbols(cfg.TradableSymbols())
+	apiServer.SetBalances(func(ctx context.Context) ([]api.AccountBalance, error) {
+		acc, err := client.GetAccount(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return buildAccountBalances(acc, quoteAsset, baseAssets, mgr), nil
+	})
 	newsSvc := news.NewService(news.DefaultFeeds, 5*time.Minute)
 	apiServer.SetNews(func(ctx context.Context, symbol string, windowHours int) (news.Summary, error) {
 		return newsSvc.Sentiment(ctx, symbol, windowHours)
 	})
+	if st != nil {
+		var tplList []templates.Template
+		if raw, ok, _ := st.GetSetting("strategy_templates"); ok && raw != "" {
+			_ = json.Unmarshal([]byte(raw), &tplList)
+		}
+		apiServer.SetTemplates(tplList, func(list []templates.Template) error {
+			b, err := json.Marshal(list)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("strategy_templates", string(b))
+		})
+	}
 	apiServer.SetTracker(tracker)
 	apiServer.SetForwardRegistry(forwardReg)
 	if st != nil {
@@ -193,7 +225,25 @@ func main() {
 		})
 		apiServer.SetAudit(func(limit int) (any, error) { return st.ListAudit(limit) })
 		apiServer.SetTrades(func(botID string, limit int) (any, error) { return st.ListTrades(botID, limit) })
+		apiServer.SetTradesQuery(func(_ context.Context, q api.TradeQuery) (any, error) {
+			from, _ := time.Parse(time.RFC3339, q.From)
+			to, _ := time.Parse(time.RFC3339, q.To)
+			return st.ListTradesFilter(store.TradeFilter{
+				RunID: q.RunID, BotID: q.BotID, Symbol: q.Symbol, Side: q.Side,
+				From: from, To: to, Limit: q.Limit, Offset: q.Offset,
+			})
+		})
 		apiServer.SetEquityTotals(func(limit int) (any, error) { return st.ListEquityTotals(limit) })
+		apiServer.SetEquityTotalsQuery(func(_ context.Context, from, to string, limit, points int) (any, error) {
+			ft, _ := time.Parse(time.RFC3339, from)
+			tt, _ := time.Parse(time.RFC3339, to)
+			return st.ListEquityTotalsFilter(ft, tt, limit, points)
+		})
+		apiServer.SetBotEquityQuery(func(_ context.Context, botID, from, to string, limit int) (any, error) {
+			ft, _ := time.Parse(time.RFC3339, from)
+			tt, _ := time.Parse(time.RFC3339, to)
+			return st.ListEquityRange(botID, ft, tt, limit)
+		})
 		apiServer.SetDecisions(func(limit int) (any, error) { return st.ListDecisions(limit) })
 		apiServer.SetDecisionSaver(func(summary, rationale, action, agent, session string) (int64, error) {
 			now := time.Now()
@@ -206,6 +256,14 @@ func main() {
 				_ = st.RecordAudit(actor, "agent.decision", fmt.Sprintf("#%d %s session=%s", id, action, session), now)
 			}
 			return id, err
+		})
+		apiServer.SetAnalytics(func(_ context.Context, period string, from, to time.Time) (analytics.Report, error) {
+			trs, err := st.ListTradesFilter(store.TradeFilter{From: from, To: to})
+			if err != nil {
+				return analytics.Report{}, err
+			}
+			runs, _ := st.ListBots()
+			return analytics.Compute(trs, runs, period, from, to), nil
 		})
 		apiServer.SetAgentActionSaver(func(in api.AgentActionInput) (int64, error) {
 			return st.SaveAgentAction(store.AgentAction{
@@ -266,19 +324,36 @@ func main() {
 		}
 		return st, nil
 	})
-	webServer.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.Result, error) {
-		ks, err := client.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)
-		if err != nil {
-			return backtest.Result{}, err
+	webServer.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.StrategySimResult, error) {
+		var ks []exchange.Kline
+		if p.Regime != "" {
+			d := time.Hour
+			switch p.Interval {
+			case "1m":
+				d = time.Minute
+			case "5m":
+				d = 5 * time.Minute
+			case "15m":
+				d = 15 * time.Minute
+			case "4h":
+				d = 4 * time.Hour
+			}
+			ks = backtest.SyntheticKlines(p.Regime, p.Limit, 100, d)
+		} else {
+			var err error
+			ks, err = client.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)
+			if err != nil {
+				return backtest.StrategySimResult{}, err
+			}
 		}
-		return backtest.RunGridResult(ks, backtest.SimConfig{
-			PriceRange:  p.PriceRange,
-			GridSize:    p.GridSize,
-			TradeAmount: p.TradeAmount,
-			FeeRate:     p.Fee,
-			BudgetQuote: 10000, BudgetBase: 1,
-			Protection: p.Protection,
+		res, err := backtest.RunStrategy(ks, backtest.StrategySimConfig{
+			Strategy: p.Strategy, Symbol: p.Symbol, Params: p.Params,
+			BudgetQuote: p.BudgetQuote, BudgetBase: p.BudgetBase, FeeRate: p.Fee,
 		})
+		if err == nil {
+			res.BarInterval = p.Interval
+		}
+		return res, err
 	})
 	if st != nil {
 		webServer.SetEquity(func(botID string, limit int) (any, error) {
@@ -321,6 +396,49 @@ func main() {
 	root.Handle("/mcp", mcpHTTP)
 	root.Handle("/mcp/", mcpHTTP)
 
+	// Automation rules engine (causal regime/risk rules; opt-in via rules).
+	automationSnap := func(ctx context.Context, symbol string) (automation.MarketSnapshot, error) {
+		ks, err := client.GetKlines(ctx, symbol, "1h", 200)
+		if err != nil {
+			return automation.MarketSnapshot{}, err
+		}
+		st := market.Summarize(symbol, ks)
+		snap := automation.MarketSnapshot{Symbol: symbol, Price: st.LastPrice, ATR: st.ATR, Volatility: st.Volatility, TrendPct: st.TrendPct, RangePct: st.RangePct}
+		fc := forecast.Analyze(symbol, "1h", ks, forecast.Params{FeeRate: cfg.FeeRate(), GridSize: 20})
+		snap.Regime = fc.Regime
+		return snap, nil
+	}
+	autoEngine := automation.NewEngine(mgr, automationSnap)
+	if st != nil {
+		if raw, ok, _ := st.GetSetting("automation_rules"); ok && raw != "" {
+			var rules []automation.Rule
+			if json.Unmarshal([]byte(raw), &rules) == nil {
+				autoEngine.SetRules(rules)
+			}
+		}
+	}
+	automationSink := func(actor, action, detail string, ts time.Time) {
+		if st != nil {
+			_ = st.RecordAudit(actor, action, detail, ts)
+		}
+	}
+	busSink := func(t string, data map[string]any) {
+		bus.Publish(events.Event{Type: t, Data: data})
+	}
+	autoEngine.SetSinks(automationSink, busSink)
+	apiServer.SetAutomation(autoEngine)
+	apiServer.SetAutomationRulesSaver(func(rules []automation.Rule) error {
+		if st == nil {
+			return nil
+		}
+		b, err := json.Marshal(rules)
+		if err != nil {
+			return err
+		}
+		return st.SetSetting("automation_rules", string(b))
+	})
+	go autoEngine.Start(ctx, 30*time.Second)
+
 	// Reconciliation: expected (virtual) balances vs the real account.
 	reconcileFn := func(ctx context.Context) (api.Reconcile, error) {
 		acc, err := client.GetAccount(ctx)
@@ -344,6 +462,13 @@ func main() {
 				assetSet[a] = true
 			}
 		}
+		for a, b := range acc {
+			if b != nil && b.Free+b.Locked > 0.0000001 {
+				assetSet[a] = true
+			}
+		}
+		assetSet[quoteAsset] = false // quote handled separately
+		delete(assetSet, quoteAsset)
 		assets := make([]observability.AssetReconcile, 0, len(assetSet))
 		for _, a := range sortedKeys(assetSet) {
 			exp := expectedBases[a]
@@ -351,7 +476,12 @@ func main() {
 			if b := acc[a]; b != nil {
 				act = b.Free + b.Locked
 			}
-			assets = append(assets, observability.AssetReconcile{Asset: a, Expected: exp, Actual: act, Drift: act - exp})
+			row := observability.AssetReconcile{Asset: a, Expected: exp, Actual: act, Drift: act - exp}
+			if exp == 0 && act > 0 && !containsString(baseAssets, a) {
+				row.Untracked = true
+				row.Note = "asset present on account but not configured in symbols/base budgets"
+			}
+			assets = append(assets, row)
 		}
 		var be, ba float64
 		for _, a := range assets {
@@ -370,7 +500,11 @@ func main() {
 			parts = append(parts, fmt.Sprintf("quoteDrift=%+.4f", cur.QuoteDrift))
 			for _, a := range cur.Assets {
 				if !a.OK {
-					parts = append(parts, fmt.Sprintf("%sDrift=%+.6f", a.Asset, a.Drift))
+					label := a.Asset
+					if a.Untracked {
+						label += "(untracked)"
+					}
+					parts = append(parts, fmt.Sprintf("%sDrift=%+.6f", label, a.Drift))
 				}
 			}
 			if len(parts) == 1 {
@@ -636,5 +770,81 @@ func sortedKeys(set map[string]bool) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+func containsString(xs []string, v string) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// buildAccountBalances returns all non-zero account assets plus configured
+// quote/base assets with role and bot reservation metadata.
+func buildAccountBalances(acc map[string]*exchange.Balance, quoteAsset string, baseAssets []string, mgr *manager.Manager) []api.AccountBalance {
+	baseSet := map[string]bool{}
+	for _, a := range baseAssets {
+		baseSet[a] = true
+	}
+	baseRows := map[string]manager.AssetBalance{}
+	for _, b := range mgr.BaseBalances() {
+		baseRows[b.Asset] = b
+	}
+	seen := map[string]bool{}
+	out := make([]api.AccountBalance, 0, len(acc))
+	add := func(asset string) {
+		if asset == "" || seen[asset] {
+			return
+		}
+		seen[asset] = true
+		bal := acc[asset]
+		row := api.AccountBalance{Asset: asset}
+		if bal != nil {
+			row.Free, row.Locked = bal.Free, bal.Locked
+			row.Total = bal.Free + bal.Locked
+		}
+		if asset == quoteAsset {
+			row.Role = "quote"
+			row.Configured = true
+			row.Tracked = true
+			row.Reserved = mgr.ReservedQuote()
+			row.Available = row.Total - row.Reserved
+		} else if baseSet[asset] {
+			row.Role = "base"
+			row.Configured = true
+			row.Tracked = true
+			if br, ok := baseRows[asset]; ok {
+				row.Reserved = br.Reserved
+				row.Available = row.Total - br.Reserved
+			} else {
+				row.Available = row.Total
+			}
+		} else {
+			row.Role = "untracked"
+			row.Tracked = false
+			row.Available = row.Total
+			if row.Total > 0 {
+				row.Note = "not configured in symbols; not reserved by bots"
+			}
+		}
+		out = append(out, row)
+	}
+	add(quoteAsset)
+	for _, a := range baseAssets {
+		add(a)
+	}
+	names := make([]string, 0, len(acc))
+	for a := range acc {
+		names = append(names, a)
+	}
+	sort.Strings(names)
+	for _, a := range names {
+		if b := acc[a]; b != nil && b.Free+b.Locked > 0.0000001 {
+			add(a)
+		}
+	}
 	return out
 }

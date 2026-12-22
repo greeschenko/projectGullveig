@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"greeschenko/projectGullveig/internal/exchange"
+	"greeschenko/projectGullveig/internal/strategy"
 )
 
 // DryRunBroker is a strategy.Broker that never touches the exchange. It is used
@@ -33,6 +34,15 @@ func (b *DryRunBroker) PlaceLimit(_ context.Context, _ exchange.OrderSide, _, _ 
 	id := fmt.Sprintf("dry-%d", b.seq)
 	b.orders[id] = true
 	return id, nil
+}
+
+// PlaceMarket simulates an immediate market fill at price 0 (manager fills in
+// the bot's last market price).
+func (b *DryRunBroker) PlaceMarket(_ context.Context, _ exchange.OrderSide, qty float64) (strategy.MarketOrder, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seq++
+	return strategy.MarketOrder{OrderID: fmt.Sprintf("dry-mkt-%d", b.seq), Qty: qty}, nil
 }
 
 func (b *DryRunBroker) Cancel(_ context.Context, orderID string) error {

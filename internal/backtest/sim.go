@@ -94,6 +94,7 @@ func RunGrid(candles []exchange.Kline, cfg SimConfig) (SimResult, error) {
 	}
 	first := candles[0].Close
 	ledger := wallet.New(cfg.BudgetQuote, cfg.BudgetBase, first)
+	ledger.SetFeeOverdraft(true)
 	res.InitWorth = ledger.NetWorth(first)
 
 	grid := strategy.NewGrid(broker)

@@ -42,6 +42,7 @@ type Config struct {
 		MaxTotalBudgetPct    float64 `yaml:"maxTotalBudgetPct"`
 		MaxPairExposure      float64 `yaml:"maxPairExposure"`
 		GlobalMaxDrawdownPct float64 `yaml:"globalMaxDrawdownPct"`
+		LargeFeeUSD          float64 `yaml:"largeFeeUsd"`
 	} `yaml:"risk"`
 	Symbols []string `yaml:"symbols"`
 	Trading struct {
@@ -160,7 +161,14 @@ func LoadConfig(filename string) (*Config, error) {
 		return nil, err
 	}
 
-	var config Config
+	// Safe risk defaults apply when the risk section/fields are omitted from
+	// YAML; an explicit 0 in YAML still overrides and disables that limit.
+	config := Config{}
+	config.Risk.MaxBots = 10
+	config.Risk.MaxPerBotBudget = 500
+	config.Risk.MaxTotalBudgetPct = 0.9
+	config.Risk.MaxPairExposure = 500
+	config.Risk.GlobalMaxDrawdownPct = 15
 	err = yaml.Unmarshal(data, &config)
 	if err != nil {
 		return nil, err

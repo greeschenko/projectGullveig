@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"time"
 
+	"greeschenko/projectGullveig/internal/analytics"
 	"greeschenko/projectGullveig/internal/api"
+	"greeschenko/projectGullveig/internal/automation"
 	"greeschenko/projectGullveig/internal/backtest"
 	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/core"
@@ -218,8 +220,35 @@ func main() {
 	apiSrv.SetEquityTotals(func(int) (any, error) { return equityRows, nil })
 	apiSrv.SetDecisions(func(int) (any, error) { return decisionRows, nil })
 	apiSrv.SetAgentActions(func(int64, int) (any, error) { return actionRows, nil })
+	autoEngine := automation.NewEngine(mgr, func(ctx context.Context, symbol string) (automation.MarketSnapshot, error) {
+		return automation.MarketSnapshot{Symbol: symbol, Price: 2000, ATR: 20, Volatility: 0.4, TrendPct: 1.2, RangePct: 2.0, Regime: forecast.RegimeRange}, nil
+	})
+	apiSrv.SetAutomation(autoEngine)
+	apiSrv.SetAnalytics(func(_ context.Context, period string, from, to time.Time) (analytics.Report, error) {
+		return analytics.Compute(tradeRows, []store.BotRecord{{ID: "bot-1", RunID: "run-bot-1", Symbol: "ETHUSDT", Strategy: "grid"}}, period, from, to), nil
+	})
 	apiSrv.SetReconcile(func(context.Context) (api.Reconcile, error) {
 		return api.Reconcile{QuoteExpected: 100000, QuoteActual: 100000, BaseExpected: 100, BaseActual: 100}, nil
+	})
+	apiSrv.SetBalances(func(ctx context.Context) ([]api.AccountBalance, error) {
+		acc, err := mock.GetAccount(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := []api.AccountBalance{}
+		for asset, b := range acc {
+			if b == nil || (b.Free+b.Locked <= 0 && asset != "USDT" && asset != "ETH" && asset != "BTC") {
+				continue
+			}
+			role := "untracked"
+			if asset == "USDT" {
+				role = "quote"
+			} else if asset == "ETH" || asset == "BTC" {
+				role = "base"
+			}
+			out = append(out, api.AccountBalance{Asset: asset, Free: b.Free, Locked: b.Locked, Total: b.Free + b.Locked, Role: role, Configured: role != "untracked", Tracked: role != "untracked"})
+		}
+		return out, nil
 	})
 	if len(equityRecords) > 0 {
 		apiSrv.SetEquity(func(botID string, limit int) (any, error) {
@@ -284,16 +313,23 @@ func main() {
 		}
 		return st, nil
 	})
-	webSrv.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.Result, error) {
-		ks, err := mock.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)
-		if err != nil {
-			return backtest.Result{}, err
+	webSrv.SetBacktest(func(ctx context.Context, p web.BacktestParams) (backtest.StrategySimResult, error) {
+		var ks []exchange.Kline
+		if p.Regime != "" {
+			ks = backtest.SyntheticKlines(p.Regime, p.Limit, 100, time.Hour)
+		} else {
+			var err error
+			ks, err = mock.GetKlines(ctx, p.Symbol, p.Interval, p.Limit)
+			if err != nil {
+				return backtest.StrategySimResult{}, err
+			}
 		}
-		return backtest.RunGridResult(ks, backtest.SimConfig{
-			PriceRange: p.PriceRange, GridSize: p.GridSize,
-			TradeAmount: p.TradeAmount, FeeRate: p.Fee,
-			BudgetQuote: 10000, BudgetBase: 1, Protection: p.Protection,
+		res, err := backtest.RunStrategy(ks, backtest.StrategySimConfig{
+			Strategy: p.Strategy, Symbol: p.Symbol, Params: p.Params,
+			BudgetQuote: p.BudgetQuote, BudgetBase: p.BudgetBase, FeeRate: p.Fee,
 		})
+		res.BarInterval = p.Interval
+		return res, err
 	})
 
 	root := http.NewServeMux()

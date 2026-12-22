@@ -4,8 +4,8 @@
 {{template "nav" .}}
 <main><div class="card"><h2>Alerts</h2>
 {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
-<table><thead><tr><th>Time (UTC)</th><th>Severity</th><th>Type</th><th>Message</th></tr></thead><tbody>
-{{range .Alerts}}<tr><td>{{.Time.Format "01-02 15:04:05"}}</td><td><span class="badge {{.Severity}}">{{.Severity}}</span></td><td>{{.Type}}</td><td>{{.Message}}</td></tr>
-{{else}}<tr><td colspan="4" class="muted">No alerts.</td></tr>{{end}}
+<table><thead><tr><th>ID</th><th>Time (UTC)</th><th>Severity</th><th>Type</th><th>Message / details</th><th>Count / status</th></tr></thead><tbody>
+{{range .Alerts}}<tr><td>#{{.ID}}</td><td>{{.Time.Format "01-02 15:04:05"}}</td><td><span class="badge {{.Severity}}">{{.Severity}}</span></td><td>{{.Type}}</td><td>{{.Message}}{{if .Details}} <span class="muted">{{range $k,$v := .Details}}{{$k}}={{$v}} {{end}}</span>{{end}}</td><td>{{.Count}}×{{if .Acknowledged}} <span class="badge ok">ack {{.AckBy}}</span>{{end}}{{if not .IgnoredUntil.IsZero}} <span class="badge neutral">ignored until {{.IgnoredUntil.Format "15:04:05"}}</span>{{end}}{{if .Note}} <span class="muted">{{.Note}}</span>{{end}}</td></tr>
+{{else}}<tr><td colspan="6" class="muted">No alerts.</td></tr>{{end}}
 </tbody></table></div></main></body></html>
 {{end}}

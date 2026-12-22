@@ -2,16 +2,23 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"greeschenko/projectGullveig/internal/analytics"
+	"greeschenko/projectGullveig/internal/automation"
 	"greeschenko/projectGullveig/internal/chat"
 	"greeschenko/projectGullveig/internal/core"
 	"greeschenko/projectGullveig/internal/manager"
+	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/strategy"
+	"greeschenko/projectGullveig/internal/templates"
 )
 
 type recenterStrat struct {
@@ -141,4 +148,106 @@ func TestChatResetEndpoint(t *testing.T) {
 	if be2.resetCount != 1 {
 		t.Fatalf("resetCount = %d", be2.resetCount)
 	}
+}
+
+func TestStrategyTemplatesLifecycle(t *testing.T) {
+	mgr := testMgr()
+	srv := New(mgr, nil)
+	srv.SetTemplates(nil, func([]templates.Template) error { return nil })
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	body := map[string]any{"templates": []map[string]any{{
+		"name": "eth-grid", "strategy": "test", "symbol": "ETHUSDT",
+		"params": map[string]any{"priceRange": 50.0}, "budgetQuote": 100.0,
+	}}}
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/templates", strings.NewReader(mustJSON(body)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put templates status = %d", resp.StatusCode)
+	}
+	resp, out := doJSON(t, http.MethodGet, ts.URL+"/templates", nil)
+	if resp.StatusCode != http.StatusOK || len(out["templates"].([]any)) != 1 {
+		t.Fatalf("templates = %v", out)
+	}
+	resp, out = doJSON(t, http.MethodPost, ts.URL+"/templates/eth-grid/apply", map[string]any{"startPrice": 2000.0})
+	if resp.StatusCode != http.StatusCreated || out["id"] == nil {
+		t.Fatalf("apply template = %d %v", resp.StatusCode, out)
+	}
+	if len(mgr.List()) != 1 {
+		t.Fatalf("expected started bot, got %d", len(mgr.List()))
+	}
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/templates/eth-grid", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete template status = %d", resp.StatusCode)
+	}
+}
+
+func TestAnalyticsAlertsAutomationEndpoints(t *testing.T) {
+	mgr := testMgr()
+	mgr.SetSymbols([]string{"ETHUSDT"})
+	srv := New(mgr, nil)
+	srv.SetAnalytics(func(_ context.Context, period string, from, to time.Time) (analytics.Report, error) {
+		return analytics.Report{Period: period, Totals: analytics.Aggregate{Key: "total", Trades: 3, Fees: 0.3}}, nil
+	})
+	tr := observability.NewTracker()
+	srv.SetTracker(tr)
+	tr.Raise(observability.Alert{Severity: observability.SeverityWarning, Type: "reconcile_drift", Message: "drift", Details: map[string]any{"asset": "SOL"}})
+	eng := automation.NewEngine(mgr, func(_ context.Context, symbol string) (automation.MarketSnapshot, error) {
+		return automation.MarketSnapshot{Symbol: symbol, ATR: 5, Regime: "low_vol"}, nil
+	})
+	srv.SetAutomation(eng)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	_, out := doJSON(t, http.MethodGet, ts.URL+"/analytics/portfolio?period=week", nil)
+	if out["period"] != "week" || out["totals"] == nil {
+		t.Fatalf("analytics = %v", out)
+	}
+	_, out = doJSON(t, http.MethodGet, ts.URL+"/alerts", nil)
+	alerts := out["alerts"].([]any)
+	if len(alerts) != 1 {
+		t.Fatalf("alerts = %v", out)
+	}
+	alert := alerts[0].(map[string]any)
+	id := int(alert["id"].(float64))
+	if alert["details"] == nil {
+		t.Fatalf("alert missing details: %v", alert)
+	}
+	resp, _ := doJSON(t, http.MethodPost, ts.URL+"/alerts/"+strconv.Itoa(id)+"/ack", map[string]any{"actor": "op", "note": "known"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ack status = %d", resp.StatusCode)
+	}
+	a, _ := tr.Alert(int64(id))
+	if !a.Acknowledged || a.AckBy != "op" || a.Note != "known" {
+		t.Fatalf("acked alert = %+v", a)
+	}
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/alerts/"+strconv.Itoa(id)+"/ignore", map[string]any{"actor": "op", "until": time.Now().Add(time.Hour).Format(time.RFC3339)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ignore status = %d", resp.StatusCode)
+	}
+	resp, out = doJSON(t, http.MethodPut, ts.URL+"/automation/rules", map[string]any{"rules": []map[string]any{
+		{"id": "r1", "regime": "low_vol", "action": "halt", "dryRun": true},
+	}})
+	if resp.StatusCode != http.StatusOK || len(out["rules"].([]any)) != 1 {
+		t.Fatalf("put automation rules = %d %v", resp.StatusCode, out)
+	}
+	_, out = doJSON(t, http.MethodPost, ts.URL+"/automation/evaluate", map[string]any{})
+	if out["results"] == nil {
+		t.Fatalf("evaluate automation = %v", out)
+	}
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/automation/rules", map[string]any{"rules": []map[string]any{{"id": "bad", "action": "nope"}}})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid automation action status = %d", resp.StatusCode)
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

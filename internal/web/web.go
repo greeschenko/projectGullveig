@@ -66,8 +66,13 @@ type StatsFunc func(ctx context.Context, symbol string) (market.Stats, error)
 // BacktestParams describes a backtest run.
 type BacktestParams struct {
 	Symbol      string
+	Strategy    string
+	Params      map[string]any
 	Interval    string
 	Limit       int
+	Regime      string
+	BudgetQuote float64
+	BudgetBase  float64
 	PriceRange  float64
 	GridSize    int
 	TradeAmount float64
@@ -75,8 +80,8 @@ type BacktestParams struct {
 	Protection  strategy.GridProtection
 }
 
-// BacktestFunc runs a grid backtest.
-type BacktestFunc func(ctx context.Context, p BacktestParams) (backtest.Result, error)
+// BacktestFunc runs an isolated strategy backtest.
+type BacktestFunc func(ctx context.Context, p BacktestParams) (backtest.StrategySimResult, error)
 
 // SetEquity attaches an equity-history source (bot detail chart).
 func (s *Server) SetEquity(f EquityFunc) { s.equity = f }
@@ -90,8 +95,14 @@ func (s *Server) SetBacktest(f BacktestFunc) { s.backtestFn = f }
 // SetSettingsSaver attaches a hook to persist risk-limit changes.
 func (s *Server) SetSettingsSaver(f func(manager.RiskLimits) error) { s.settingsSaver = f }
 
-// SetSymbols sets the tradable symbol whitelist shown on the markets page.
-func (s *Server) SetSymbols(syms []string) { s.symbols = syms }
+// SetSymbols sets the tradable symbol whitelist shown on the markets page and
+// enforced by the manager.
+func (s *Server) SetSymbols(syms []string) {
+	s.symbols = syms
+	if s.mgr != nil {
+		s.mgr.SetSymbols(syms)
+	}
+}
 
 func New(mgr *manager.Manager, bus *events.Bus) *Server {
 	s := &Server{
@@ -293,6 +304,7 @@ type dashboardData struct {
 	Bots           []botRow
 	Pairs          []pairOptionView
 	Halted         bool
+	Halt           manager.HaltInfo
 	RunningBots    int
 	ReservedQuote  float64
 	AvailableQuote float64
@@ -342,7 +354,7 @@ func (s *Server) buildData(errMsg string) dashboardData {
 		}
 	}
 	return dashboardData{
-		Bots: rows, Halted: s.mgr.Halted(), RunningBots: running,
+		Bots: rows, Halted: s.mgr.Halted(), Halt: s.mgr.HaltStatus(), RunningBots: running,
 		ReservedQuote: s.mgr.ReservedQuote(), AvailableQuote: s.mgr.AvailableQuote(),
 		NetWorth: p.TotalNetWorth, InitialWorth: p.InitialWorth, TotalPnL: p.TotalPnL, ReturnPct: p.ReturnPct,
 		Realized: p.Realized, Unrealized: p.Unrealized, Fees: p.Fees, Error: errMsg,
@@ -517,21 +529,25 @@ func (s *Server) handleMarkets(w http.ResponseWriter, r *http.Request) {
 // ---- Backtest ----
 
 type backtestForm struct {
-	Symbol, Interval, Limit, PriceRange, GridSize, TradeAmount, Fee                                                       string
+	Symbol, Strategy, Regime, Interval, Limit, BudgetQuote, BudgetBase                                                    string
+	PriceRange, GridSize, TradeAmount, Fee                                                                                string
 	MaxLossPct, MaxLoss, MaxShifts, PauseDurationMin, PriceChangeThresholdPct, ShiftThresholdMultiplier, MinShiftInterval string
+	FastTicks, SlowTicks, TradeQuote, ThresholdPct, BuyQuote, DropStepPct, TakeProfitPct, BuyOnInit                       string
+	Lookback, MaxTrendPct, MaxVolPct                                                                                      string
 }
 
 type backtestData struct {
 	Form      backtestForm
 	HasResult bool
-	Result    backtest.Result
+	Result    backtest.StrategySimResult
 	Error     string
 }
 
 func (s *Server) defaultBacktestForm() backtestForm {
 	p := s.gridDefaults
 	return backtestForm{
-		Symbol: "ETHUSDT", Interval: "1h", Limit: "200",
+		Symbol: "ETHUSDT", Strategy: "grid", Regime: "", Interval: "1h", Limit: "200",
+		BudgetQuote: "10000", BudgetBase: "",
 		PriceRange: "60", GridSize: "12", TradeAmount: "0.01", Fee: "0.001",
 		MaxLossPct:               fmt.Sprintf("%.1f", p.MaxLossPct),
 		MaxLoss:                  fmt.Sprintf("%.0f", p.MaxLoss),
@@ -540,6 +556,9 @@ func (s *Server) defaultBacktestForm() backtestForm {
 		PriceChangeThresholdPct:  fmt.Sprintf("%.2f", p.PriceChangeThreshold*100),
 		ShiftThresholdMultiplier: fmt.Sprintf("%.1f", p.ShiftThresholdMultiplier),
 		MinShiftInterval:         fmt.Sprintf("%.0f", p.MinShiftInterval.Seconds()),
+		FastTicks:                "5", SlowTicks: "20", TradeQuote: "100", ThresholdPct: "0",
+		BuyQuote: "100", DropStepPct: "1", TakeProfitPct: "1.5", BuyOnInit: "true",
+		Lookback: "20", MaxTrendPct: "2", MaxVolPct: "0.5",
 	}
 }
 
@@ -549,21 +568,27 @@ func (s *Server) handleBacktestPage(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleUIBacktest(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
+	get := func(k, def string) string {
+		if v := r.FormValue(k); v != "" {
+			return v
+		}
+		return def
+	}
 	form := backtestForm{
-		Symbol:                   r.FormValue("symbol"),
-		Interval:                 r.FormValue("interval"),
-		Limit:                    r.FormValue("limit"),
-		PriceRange:               r.FormValue("priceRange"),
-		GridSize:                 r.FormValue("gridSize"),
-		TradeAmount:              r.FormValue("tradeAmount"),
-		Fee:                      r.FormValue("fee"),
-		MaxLossPct:               r.FormValue("maxLossPct"),
-		MaxLoss:                  r.FormValue("maxLoss"),
-		MaxShifts:                r.FormValue("maxShifts"),
-		PauseDurationMin:         r.FormValue("pauseDurationMin"),
+		Symbol: get("symbol", "ETHUSDT"), Strategy: get("strategy", "grid"), Regime: r.FormValue("regime"),
+		Interval: get("interval", "1h"), Limit: get("limit", "200"),
+		BudgetQuote: r.FormValue("budgetQuote"), BudgetBase: r.FormValue("budgetBase"),
+		PriceRange: r.FormValue("priceRange"), GridSize: r.FormValue("gridSize"),
+		TradeAmount: r.FormValue("tradeAmount"), Fee: get("fee", "0.001"),
+		MaxLossPct: r.FormValue("maxLossPct"), MaxLoss: r.FormValue("maxLoss"),
+		MaxShifts: r.FormValue("maxShifts"), PauseDurationMin: r.FormValue("pauseDurationMin"),
 		PriceChangeThresholdPct:  r.FormValue("priceChangeThresholdPct"),
-		ShiftThresholdMultiplier: r.FormValue("shiftThresholdMultiplier"),
-		MinShiftInterval:         r.FormValue("minShiftInterval"),
+		ShiftThresholdMultiplier: r.FormValue("shiftThresholdMultiplier"), MinShiftInterval: r.FormValue("minShiftInterval"),
+		FastTicks: r.FormValue("fastTicks"), SlowTicks: r.FormValue("slowTicks"),
+		TradeQuote: r.FormValue("tradeQuote"), ThresholdPct: r.FormValue("thresholdPct"),
+		BuyQuote: r.FormValue("buyQuote"), DropStepPct: r.FormValue("dropStepPct"),
+		TakeProfitPct: r.FormValue("takeProfitPct"), BuyOnInit: r.FormValue("buyOnInit"),
+		Lookback: r.FormValue("lookback"), MaxTrendPct: r.FormValue("maxTrendPct"), MaxVolPct: r.FormValue("maxVolPct"),
 	}
 	data := backtestData{Form: form}
 	if s.backtestFn == nil {
@@ -579,23 +604,58 @@ func (s *Server) handleUIBacktest(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 200
 	}
+	params := map[string]any{}
+	addNum := func(key, val string) {
+		if val == "" {
+			return
+		}
+		params[key] = parseF(val)
+	}
+	switch form.Strategy {
+	case "grid", "grid_guarded":
+		addNum("priceRange", form.PriceRange)
+		addNum("gridSize", form.GridSize)
+		addNum("tradeAmount", form.TradeAmount)
+		addNum("maxLoss", form.MaxLoss)
+		addNum("maxLossPct", form.MaxLossPct)
+		addNum("maxShifts", form.MaxShifts)
+		if form.PauseDurationMin != "" {
+			params["pauseDuration"] = parseF(form.PauseDurationMin) * 60
+		}
+		if form.PriceChangeThresholdPct != "" {
+			params["priceChangeThreshold"] = parseF(form.PriceChangeThresholdPct) / 100
+		}
+		addNum("shiftThresholdMultiplier", form.ShiftThresholdMultiplier)
+		addNum("minShiftInterval", form.MinShiftInterval)
+		if form.Strategy == "grid_guarded" {
+			addNum("lookback", form.Lookback)
+			addNum("maxTrendPct", form.MaxTrendPct)
+			addNum("maxVolPct", form.MaxVolPct)
+		}
+	case "dca":
+		addNum("buyQuote", form.BuyQuote)
+		addNum("dropStepPct", form.DropStepPct)
+		addNum("takeProfitPct", form.TakeProfitPct)
+		params["buyOnInit"] = form.BuyOnInit != "false"
+	case "momentum":
+		addNum("fastTicks", form.FastTicks)
+		addNum("slowTicks", form.SlowTicks)
+		addNum("tradeQuote", form.TradeQuote)
+		addNum("thresholdPct", form.ThresholdPct)
+	}
 	res, err := s.backtestFn(r.Context(), BacktestParams{
 		Symbol:      form.Symbol,
+		Strategy:    form.Strategy,
+		Params:      params,
 		Interval:    interval,
 		Limit:       limit,
+		Regime:      form.Regime,
+		BudgetQuote: parseF(form.BudgetQuote),
+		BudgetBase:  parseF(form.BudgetBase),
 		PriceRange:  parseF(form.PriceRange),
 		GridSize:    parseI(form.GridSize),
 		TradeAmount: parseF(form.TradeAmount),
 		Fee:         parseF(form.Fee),
-		Protection: strategy.GridProtection{
-			MaxLoss:                  parseF(form.MaxLoss),
-			MaxLossPct:               parseF(form.MaxLossPct),
-			MaxShifts:                parseI(form.MaxShifts),
-			PauseDuration:            time.Duration(parseF(form.PauseDurationMin) * float64(time.Minute)),
-			PriceChangeThreshold:     parseF(form.PriceChangeThresholdPct) / 100,
-			ShiftThresholdMultiplier: parseF(form.ShiftThresholdMultiplier),
-			MinShiftInterval:         time.Duration(parseF(form.MinShiftInterval) * float64(time.Second)),
-		},
 	})
 	if err != nil {
 		data.Error = err.Error()
@@ -628,7 +688,7 @@ func (s *Server) handleUISettings(w http.ResponseWriter, r *http.Request) {
 		MaxPairExposure:      parseF(r.FormValue("maxPairExposure")),
 		GlobalMaxDrawdownPct: parseF(r.FormValue("globalMaxDrawdownPct")),
 	}
-	s.mgr.SetLimits(l)
+	s.mgr.UpdateLimits("ui", l)
 	if s.settingsSaver != nil {
 		if err := s.settingsSaver(l); err != nil {
 			s.render(w, "settings", settingsData{Limits: l, Error: err.Error()})

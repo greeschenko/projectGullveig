@@ -131,6 +131,10 @@ func (m *MockClient) PlaceOrder(_ context.Context, order Order) (*Order, error) 
 	}
 	m.orderSeq++
 	id := fmt.Sprintf("mock-%d", m.orderSeq)
+	status := OrderStatusNew
+	if order.Type == OrderTypeMarket {
+		status = OrderStatusFilled
+	}
 	created := &Order{
 		ID:        id,
 		Symbol:    order.Symbol,
@@ -138,7 +142,7 @@ func (m *MockClient) PlaceOrder(_ context.Context, order Order) (*Order, error) 
 		Quantity:  order.Quantity,
 		Side:      order.Side,
 		Type:      order.Type,
-		Status:    OrderStatusNew,
+		Status:    status,
 		CreatedAt: time.Now(),
 	}
 	m.orders[id] = created

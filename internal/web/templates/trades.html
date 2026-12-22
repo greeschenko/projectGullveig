@@ -14,13 +14,14 @@
 <form method="get" action="/obs/trades" class="inline"><input name="bot" value="{{.Bot}}" placeholder="bot id filter"><button type="submit">Filter</button>
 {{if .Bot}}<a href="/ui/bots/{{.Bot}}">Open bot {{.Bot}}</a>{{end}}</form>
 {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
-<table><thead><tr><th>Time (UTC)</th><th>Bot</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Notional</th><th>Fee</th><th>Pos after</th><th>Avg entry</th><th>Trade PnL</th><th>Cum PnL</th><th>Order</th></tr></thead><tbody>
+<table><thead><tr><th>Time (UTC)</th><th>Bot</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Notional</th><th>Fee</th><th>Pos after</th><th>Avg entry</th><th>Trade PnL gross</th><th>Net</th><th>Cum PnL</th><th>Order</th></tr></thead><tbody>
 {{range .Rows}}<tr class="{{if .IsBuy}}trade-buy{{else}}trade-sell{{end}}">
 <td>{{.Time.Format "01-02 15:04:05"}}</td><td><a href="/ui/bots/{{.BotID}}">{{.BotID}}</a></td><td>{{.Symbol}}</td>
 <td><span class="side {{if .IsBuy}}buy{{else}}sell{{end}}">{{.Side}}</span></td>
 <td>{{printf "%.4f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td><td>{{printf "%.2f" .Notional}}</td><td>{{printf "%.4f" .Fee}}</td>
 <td>{{printf "%.6f" .Position}}</td><td>{{printf "%.4f" .AvgEntry}}</td>
 <td class="{{if lt .Realized 0.0}}neg{{else}}pos{{end}}">{{if not .IsBuy}}{{printf "%+.4f" .Realized}}{{end}}</td>
+<td class="{{if lt .RealizedNet 0.0}}neg{{else}}pos{{end}}">{{if not .IsBuy}}{{printf "%+.4f" .RealizedNet}}{{end}}</td>
 <td class="{{if lt .CumulativePnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .CumulativePnL}}</td>
 <td class="muted">{{.OrderID}}</td></tr>
 {{else}}<tr><td colspan="13" class="muted">No trades recorded.</td></tr>{{end}}

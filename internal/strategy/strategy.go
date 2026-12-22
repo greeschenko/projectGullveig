@@ -32,6 +32,20 @@ type Broker interface {
 	Filters() exchange.SymbolFilters
 }
 
+// MarketOrder is the result of an immediate market order used by flattening.
+type MarketOrder struct {
+	OrderID string
+	Price   float64
+	Qty     float64
+	Fee     float64
+}
+
+// MarketBroker is an optional Broker capability: place an immediate market
+// order and return the executed price/fee. Used for flatten/close positions.
+type MarketBroker interface {
+	PlaceMarket(ctx context.Context, side exchange.OrderSide, qty float64) (MarketOrder, error)
+}
+
 // Fill is a completed order event delivered to a strategy.
 type Fill struct {
 	OrderID string
@@ -78,6 +92,18 @@ type FillSource interface {
 // its orders is cancelled/expired/rejected so it can release reserved funds.
 type CancelHandler interface {
 	OnCancel(ctx context.Context, orderID string)
+}
+
+// Reconfigurable is an optional Strategy capability: update parameters in
+// place while keeping the ledger, position and internal tick history.
+type Reconfigurable interface {
+	Reconfigure(ctx context.Context, params map[string]any) error
+}
+
+// TelemetryProvider is an optional Strategy capability reporting live
+// strategy-specific metrics (SMAs, guard values, next triggers, etc.).
+type TelemetryProvider interface {
+	Telemetry() map[string]any
 }
 
 // CancelAller is an optional Strategy capability: it cancels all of its open

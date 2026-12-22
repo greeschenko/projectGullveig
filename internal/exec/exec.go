@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"greeschenko/projectGullveig/internal/core"
@@ -68,6 +69,39 @@ func (b *ExchangeBroker) PlaceLimit(ctx context.Context, side exchange.OrderSide
 	b.orders[o.ID] = trackedOrder{side: side, price: price, qty: qty}
 	b.mu.Unlock()
 	return o.ID, nil
+}
+
+// FeeRate returns the configured per-side fee fraction.
+func (b *ExchangeBroker) FeeRate() float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.feeRate
+}
+
+// PlaceMarket sends an immediate market order and returns the execution price,
+// quantity and estimated fee. Used for flatten/close-position operations.
+func (b *ExchangeBroker) PlaceMarket(ctx context.Context, side exchange.OrderSide, qty float64) (strategy.MarketOrder, error) {
+	f := b.Filters()
+	qty = f.RoundQuantity(qty)
+	if qty <= 0 {
+		return strategy.MarketOrder{}, fmt.Errorf("market order quantity rounds to zero")
+	}
+	t, err := b.client.GetTicker(ctx, b.symbol)
+	if err != nil {
+		return strategy.MarketOrder{}, fmt.Errorf("ticker for market order: %w", err)
+	}
+	price := f.RoundPrice(t.Price)
+	if !f.NotionalOK(price, qty) {
+		return strategy.MarketOrder{}, fmt.Errorf("market order below min notional: price=%v qty=%v", price, qty)
+	}
+	o, err := b.client.PlaceOrder(ctx, exchange.Order{
+		Symbol: b.symbol, Side: side, Type: exchange.OrderTypeMarket, Price: 0, Quantity: qty,
+	})
+	if err != nil {
+		return strategy.MarketOrder{}, err
+	}
+	feeRate := b.FeeRate()
+	return strategy.MarketOrder{OrderID: o.ID, Price: price, Qty: qty, Fee: price * qty * feeRate}, nil
 }
 
 func (b *ExchangeBroker) Cancel(ctx context.Context, orderID string) error {

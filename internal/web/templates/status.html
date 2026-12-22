@@ -1,12 +1,13 @@
 {{define "status"}}
 <div class="status-panel">
-  {{if .Risk.Halted}}<div class="banner danger">⛔ TRADING HALTED — kill switch engaged. Use Resume to re-enable new bots.</div>{{end}}
+  {{if .Risk.Halted}}<div class="banner danger">⛔ TRADING HALTED — kill switch engaged{{if .Risk.Halt.Reason}} ({{.Risk.Halt.Reason}}){{end}}{{if .Risk.Halt.Message}}: {{.Risk.Halt.Message}}{{end}}. Use Resume to re-enable new bots.</div>{{end}}
   <div class="cards">
     <div class="card mini">
       <h2>Health</h2>
       <div class="ok">● Daemon OK</div>
       <div class="muted">Bots: {{.Risk.Bots}}{{if gt .Risk.Limits.MaxBots 0}} / {{.Risk.Limits.MaxBots}}{{end}}</div>
       <div class="muted">Mode: {{if .Risk.Mode}}{{.Risk.Mode}}{{else}}n/a{{end}}</div>
+      {{if .Risk.Halted}}<div class="error">Halt: {{.Risk.Halt.Reason}}{{if .Risk.Halt.Actor}} by {{.Risk.Halt.Actor}}{{end}} at {{.Risk.Halt.At.Format "15:04:05"}}</div>{{end}}
     </div>
     <div class="card mini">
       <h2>Portfolio</h2>

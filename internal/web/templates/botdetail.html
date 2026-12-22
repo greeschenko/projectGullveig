@@ -85,7 +85,7 @@
 {{define "botlive"}}
 <div class="cards">
   <div class="card mini"><h2>Summary</h2>
-    <div>Symbol: <b>{{.Symbol}}</b> · Strategy: <b>{{.Strategy}}</b></div>
+    <div>Symbol: <b>{{.Symbol}}</b> · Strategy: <b>{{.Strategy}}</b>{{if .RunID}} · Run: <code>{{.RunID}}</code>{{end}}</div>
     <div>Status: {{if .Archived}}archived/stopped{{else if .Running}}running{{else}}stopped{{end}}</div>
     <div>Created: {{.CreatedAt.Format "2006-01-02 15:04:05"}} UTC</div>
     {{if .LastError}}<div class="error">{{.LastError}}</div>{{end}}
@@ -94,7 +94,7 @@
     <div>Initial worth: {{printf "%.4f" .InitialWorth}}</div>
     <div>Net worth: <b>{{printf "%.4f" .NetWorth}}</b></div>
     <div>Total PnL: <b class="{{if lt .PnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .PnL}} ({{printf "%+.2f" .ReturnPct}}%)</b></div>
-    <div>Realized: {{printf "%+.4f" .Realized}} · Unrealized: {{printf "%+.4f" .Unrealized}}</div>
+    <div>Realized gross: {{printf "%+.4f" .Realized}} · net: {{printf "%+.4f" .RealizedNet}} · Unrealized: {{printf "%+.4f" .Unrealized}}</div>
     <div>Fees: {{printf "%.4f" .Fees}}</div>
   </div>
   <div class="card mini"><h2>Trading</h2>
@@ -140,12 +140,13 @@
 </div>
 
 <div class="card"><h2>Trade log</h2>
-<table><thead><tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Notional</th><th>Fee</th><th>Pos after</th><th>Avg entry</th><th>Trade PnL</th><th>Cum PnL</th><th>Order</th></tr></thead><tbody>
+<table><thead><tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>Notional</th><th>Fee</th><th>Pos after</th><th>Avg entry</th><th>Trade PnL gross</th><th>Net</th><th>Cum PnL</th><th>Order</th></tr></thead><tbody>
 {{range .Trades}}<tr class="{{if .IsBuy}}trade-buy{{else}}trade-sell{{end}}">
 <td>{{.Time.Format "01-02 15:04:05"}}</td><td>{{.Symbol}}</td><td><span class="side {{if .IsBuy}}buy{{else}}sell{{end}}">{{.Side}}</span></td>
 <td>{{printf "%.4f" .Price}}</td><td>{{printf "%.6f" .Qty}}</td><td>{{printf "%.2f" .Notional}}</td><td>{{printf "%.4f" .Fee}}</td>
 <td>{{printf "%.6f" .Position}}</td><td>{{printf "%.4f" .AvgEntry}}</td>
 <td class="{{if lt .Realized 0.0}}neg{{else}}pos{{end}}">{{if not .IsBuy}}{{printf "%+.4f" .Realized}}{{end}}</td>
+<td class="{{if lt .RealizedNet 0.0}}neg{{else}}pos{{end}}">{{if not .IsBuy}}{{printf "%+.4f" .RealizedNet}}{{end}}</td>
 <td class="{{if lt .CumulativePnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.4f" .CumulativePnL}}</td>
 <td class="muted">{{.OrderID}}</td></tr>
 {{else}}<tr><td colspan="12" class="muted">No trades for this bot yet.</td></tr>{{end}}

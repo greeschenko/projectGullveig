@@ -660,6 +660,62 @@ func toFloat(v any) (float64, bool) {
 	}
 }
 
+// Reconfigure applies new params in place. Protection changes are always hot;
+// grid geometry changes rebuild resting orders while keeping the ledger.
+func (g *Grid) Reconfigure(ctx context.Context, params map[string]any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return fmt.Errorf("grid is stopped")
+	}
+	merged := gridParamsMap(g.params)
+	for k, v := range params {
+		merged[k] = v
+	}
+	p, err := parseGridParamsWithDefaults(merged, g.defaultProtection)
+	if err != nil {
+		return err
+	}
+	geomChanged := p.PriceRange != g.params.PriceRange || p.GridSize != g.params.GridSize || p.TradeAmount != g.params.TradeAmount
+	g.params = p
+	if p.MaxLossPct > 0 && g.ledger != nil {
+		g.effectiveMaxLoss = g.ledger.InitialWorth() * p.MaxLossPct / 100
+	} else {
+		g.effectiveMaxLoss = p.MaxLoss
+	}
+	if geomChanged {
+		if err := g.cancelOrdersLocked(ctx); err != nil {
+			return err
+		}
+		center := g.lastPrice
+		if center <= 0 {
+			center = g.center
+		}
+		g.center = center
+		g.halfRange = p.PriceRange / 2
+		return g.placeGridLocked(ctx, center)
+	}
+	return nil
+}
+
+// Telemetry returns live grid protection/grid metrics.
+func (g *Grid) Telemetry() map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return map[string]any{
+		"center": g.center, "halfRange": g.halfRange, "orders": len(g.orders),
+		"paused": g.paused, "pauseReason": g.pauseReason, "pausePrice": g.pausePrice,
+		"shiftsUsed": g.shiftsUsed, "maxShifts": g.params.MaxShifts,
+		"drawdown": g.currentDrawdown, "maxLoss": g.effectiveMaxLoss, "maxLossPct": g.params.MaxLossPct,
+		"peakProfit": g.peakProfit, "lastPrice": g.lastPrice,
+		"priceChangeThreshold":     g.params.PriceChangeThreshold,
+		"pauseDurationSec":         g.params.PauseDuration.Seconds(),
+		"shiftThresholdMultiplier": g.params.ShiftThresholdMultiplier,
+		"minShiftIntervalSec":      g.params.MinShiftInterval.Seconds(),
+		"stopped":                  g.stopped,
+	}
+}
+
 // Describe returns a short plain-language summary of the grid's current state.
 func (g *Grid) Describe() string {
 	g.mu.Lock()

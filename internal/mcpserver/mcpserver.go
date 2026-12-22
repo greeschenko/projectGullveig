@@ -42,10 +42,74 @@ func agentInfoFromContext(ctx context.Context) agentInfo {
 
 func isMutatingTool(name string) bool {
 	switch name {
-	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits":
+	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits", "resume_trading", "clear_halt", "flatten_bot", "close_positions", "emergency_flatten", "allocate_base", "set_automation_rules", "set_strategy_templates", "apply_template", "delete_template":
 		return true
 	}
 	return false
+}
+
+func argFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+func argBool(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	case string:
+		parsed, err := strconv.ParseBool(strings.TrimSpace(b))
+		return parsed, err == nil
+	}
+	return false, false
+}
+
+var strategyParamNames = []string{
+	// grid + grid protection
+	"priceRange", "gridSize", "tradeAmount",
+	"maxLoss", "maxLossPct", "maxShifts", "pauseDuration", "priceChangeThreshold",
+	"shiftThresholdMultiplier", "minShiftInterval",
+	// momentum
+	"fastTicks", "slowTicks", "tradeQuote", "thresholdPct",
+	// dca
+	"buyQuote", "dropStepPct", "takeProfitPct",
+	// guarded grid
+	"lookback", "maxTrendPct", "maxVolPct",
+}
+
+func strategyParamsFromRequest(req mcp.CallToolRequest) map[string]any {
+	args := req.GetArguments()
+	params := map[string]any{}
+	for _, name := range strategyParamNames {
+		raw, ok := args[name]
+		if !ok || raw == nil {
+			continue
+		}
+		if v, ok := argFloat(raw); ok && v >= 0 {
+			params[name] = v
+		}
+	}
+	if raw, ok := args["buyOnInit"]; ok && raw != nil {
+		if b, ok := argBool(raw); ok {
+			params["buyOnInit"] = b
+		}
+	}
+	return params
 }
 
 func toInt64(v any) int64 {
@@ -197,27 +261,26 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection: relative move from pause price to resume (0.003 = 0.3%)")),
 		mcp.WithNumber("shiftThresholdMultiplier", mcp.Description("Grid protection: recenter when |price-center| exceeds multiplier*priceRange")),
 		mcp.WithNumber("minShiftInterval", mcp.Description("Grid protection: min seconds between loss-driven shifts")),
+		mcp.WithNumber("fastTicks", mcp.Description("Momentum: fast SMA window in ticks")),
+		mcp.WithNumber("slowTicks", mcp.Description("Momentum: slow SMA window in ticks")),
+		mcp.WithNumber("tradeQuote", mcp.Description("Momentum: quote amount per entry")),
+		mcp.WithNumber("thresholdPct", mcp.Description("Momentum: crossover buffer %")),
+		mcp.WithNumber("buyQuote", mcp.Description("DCA: quote spent per buy")),
+		mcp.WithNumber("dropStepPct", mcp.Description("DCA: drop % from last fill before next buy")),
+		mcp.WithNumber("takeProfitPct", mcp.Description("DCA: take-profit % above average entry")),
+		mcp.WithBoolean("buyOnInit", mcp.Description("DCA: place first buy immediately (default true)")),
+		mcp.WithBoolean("autoBuyBase", mcp.Description("If true and base budget is insufficient, market-buy missing base with free quote before starting (e.g. grid sell side)")),
+		mcp.WithNumber("lookback", mcp.Description("Guarded grid: ticks used for trend/volatility guard")),
+		mcp.WithNumber("maxTrendPct", mcp.Description("Guarded grid: pause above trend % over lookback")),
+		mcp.WithNumber("maxVolPct", mcp.Description("Guarded grid: pause above per-tick volatility %")),
 		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		symbol, err := req.RequireString("symbol")
 		if err != nil {
 			return mcp.NewToolResultError("symbol is required"), nil
 		}
-		params := map[string]any{}
-		if v := req.GetFloat("priceRange", 0); v > 0 {
-			params["priceRange"] = v
-		}
-		if v := req.GetFloat("gridSize", 0); v > 0 {
-			params["gridSize"] = v
-		}
-		if v := req.GetFloat("tradeAmount", 0); v > 0 {
-			params["tradeAmount"] = v
-		}
-		for _, k := range []string{"maxLoss", "maxLossPct", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
-			if v := req.GetFloat(k, -1); v >= 0 {
-				params[k] = v
-			}
-		}
+		params := strategyParamsFromRequest(req)
+		autoBuy, _ := argBool(req.GetArguments()["autoBuyBase"])
 		id, err := client.StartBot(ctx, mcpbridge.StartBotParams{
 			Symbol:          symbol,
 			Strategy:        req.GetString("strategy", "grid"),
@@ -226,11 +289,46 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 			BudgetBase:      req.GetFloat("budgetBase", 0),
 			IntervalSeconds: req.GetFloat("intervalSeconds", 15),
 			StartPrice:      req.GetFloat("startPrice", 0),
+			AutoBuyBase:     autoBuy,
 		})
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("started bot %s on %s", id, symbol)), nil
+	})
+
+	add(mcp.NewTool("resume_trading",
+		mcp.WithDescription("Disengage the kill switch (resume trading) and return the previous halt details. Report a decision first."),
+		mcp.WithString("reason", mcp.Description("Reason for resuming trading")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.ResumeTrading(ctx, req.GetString("reason", ""))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("clear_halt",
+		mcp.WithDescription("Alias for resume_trading: clear the trading halt/kill switch."),
+		mcp.WithString("reason", mcp.Description("Reason for clearing the halt")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.ResumeTrading(ctx, req.GetString("reason", ""))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("get_balances",
+		mcp.WithDescription("List all non-zero account balances with role (quote/base/untracked), configured/tracked flags and bot reservations."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.Balances(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
 	})
 
 	add(mcp.NewTool("stop_bot",
@@ -263,6 +361,44 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		return mcp.NewToolResultText("recentered " + id), nil
 	})
 
+	add(mcp.NewTool("flatten_bot",
+		mcp.WithDescription("Cancel a bot's orders, market-sell its base position to close it, settle PnL/fees and stop/archive the bot."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Bot id or run id")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		res, err := client.FlattenBot(ctx, id)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("close_positions",
+		mcp.WithDescription("Close all bot positions and stop all bots without engaging the kill switch."),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.ClosePositions(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("emergency_flatten",
+		mcp.WithDescription("Engage the kill switch, cancel all orders, close all bot positions (market sell) and halt trading."),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.EmergencyFlatten(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
 	add(mcp.NewTool("list_bots",
 		mcp.WithDescription("List all bots and their status."),
 	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -286,6 +422,160 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return jsonResult(bot)
+	})
+
+	add(mcp.NewTool("allocate_base",
+		mcp.WithDescription("Market-buy base asset using free quote budget (to fund grid sell side); returns executed qty/price/fee and available balances."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair, e.g. SUIUSDT")),
+		mcp.WithNumber("quoteAmount", mcp.Required(), mcp.Description("Quote amount to spend")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		symbol, err := req.RequireString("symbol")
+		if err != nil {
+			return mcp.NewToolResultError("symbol is required"), nil
+		}
+		q := req.GetFloat("quoteAmount", 0)
+		res, err := client.AllocateBase(ctx, symbol, q)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("list_strategy_templates",
+		mcp.WithDescription("List saved strategy parameter templates."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.ListTemplates(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("set_strategy_templates",
+		mcp.WithDescription("Replace saved strategy templates. templates_json is a JSON array, e.g. [{'name':'eth-grid','strategy':'grid','symbol':'ETHUSDT','params':{...},'budgetQuote':300,'budgetBase':0.1}]."),
+		mcp.WithString("templates_json", mcp.Required(), mcp.Description("JSON array of templates")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		raw, err := req.RequireString("templates_json")
+		if err != nil {
+			return mcp.NewToolResultError("templates_json is required"), nil
+		}
+		res, err := client.PutTemplates(ctx, raw)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("apply_template",
+		mcp.WithDescription("Start a bot from a saved strategy template (optionally override symbol/budget/startPrice)."),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Template name")),
+		mcp.WithString("symbol", mcp.Description("Override symbol")),
+		mcp.WithNumber("budgetQuote", mcp.Description("Override quote budget")),
+		mcp.WithNumber("budgetBase", mcp.Description("Override base budget")),
+		mcp.WithNumber("startPrice", mcp.Description("Override start price")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, err := req.RequireString("name")
+		if err != nil {
+			return mcp.NewToolResultError("name is required"), nil
+		}
+		res, err := client.ApplyTemplate(ctx, name, req.GetString("symbol", ""), req.GetFloat("budgetQuote", 0), req.GetFloat("budgetBase", 0), req.GetFloat("startPrice", 0))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("delete_template",
+		mcp.WithDescription("Delete a saved strategy template by name."),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Template name")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, err := req.RequireString("name")
+		if err != nil {
+			return mcp.NewToolResultError("name is required"), nil
+		}
+		if err := client.DeleteTemplate(ctx, name); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText("deleted template " + name), nil
+	})
+
+	add(mcp.NewTool("get_portfolio_analytics",
+		mcp.WithDescription("Get portfolio analytics for a period: realized net/gross, fees, win rate, avg holding time by run/strategy/symbol."),
+		mcp.WithString("period", mcp.Description("day, week, month or all (default day)")),
+		mcp.WithString("from", mcp.Description("Custom start RFC3339")),
+		mcp.WithString("to", mcp.Description("Custom end RFC3339")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.PortfolioAnalytics(ctx, req.GetString("period", "day"), req.GetString("from", ""), req.GetString("to", ""))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("get_automation_rules",
+		mcp.WithDescription("List configured automation rules (regime/ATR/trend conditions -> stop/recenter/halt/switch actions)."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.AutomationRules(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("set_automation_rules",
+		mcp.WithDescription("Replace automation rules. rules_json is a JSON array of rule objects, e.g. [{'id':'lowvol','regime':'low_vol','action':'halt','cooldownSeconds':300}]."),
+		mcp.WithString("rules_json", mcp.Required(), mcp.Description("JSON array of rules")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		raw, err := req.RequireString("rules_json")
+		if err != nil {
+			return mcp.NewToolResultError("rules_json is required"), nil
+		}
+		res, err := client.SetAutomationRules(ctx, raw)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("evaluate_automation",
+		mcp.WithDescription("Evaluate all automation rules once against current market data and return actions/results."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.EvaluateAutomation(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("get_automation_results",
+		mcp.WithDescription("Get recent automation rule evaluation/action results."),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.AutomationResults(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("get_bot_ticks",
+		mcp.WithDescription("Get recent tick debug records for a bot (price, time, strategy telemetry such as SMAs/guard/DCA state)."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Bot id or run id")),
+		mcp.WithNumber("limit", mcp.Description("Max records (default 50)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("id")
+		if err != nil {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		res, err := client.BotTicks(ctx, id, req.GetInt("limit", 50))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
 	})
 
 	add(mcp.NewTool("get_budget",
@@ -432,11 +722,27 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 	})
 
 	add(mcp.NewTool("get_trades",
-		mcp.WithDescription("Get recent filled trades, optionally filtered by bot id."),
+		mcp.WithDescription("Get filled trades with filters by run/bot/symbol/side/time and pagination."),
 		mcp.WithString("bot", mcp.Description("Bot id (optional)")),
+		mcp.WithString("run_id", mcp.Description("Immutable run id (optional)")),
+		mcp.WithString("symbol", mcp.Description("Trading symbol, e.g. ETHUSDT")),
+		mcp.WithString("side", mcp.Description("BUY or SELL")),
+		mcp.WithString("from", mcp.Description("Start time (RFC3339)")),
+		mcp.WithString("to", mcp.Description("End time (RFC3339)")),
 		mcp.WithNumber("limit", mcp.Description("Max entries (default 50)")),
+		mcp.WithNumber("offset", mcp.Description("Offset for pagination")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		r, err := client.Trades(ctx, req.GetString("bot", ""), req.GetInt("limit", 50))
+		params := map[string]string{
+			"bot":    req.GetString("bot", ""),
+			"run_id": req.GetString("run_id", ""),
+			"symbol": req.GetString("symbol", ""),
+			"side":   req.GetString("side", ""),
+			"from":   req.GetString("from", ""),
+			"to":     req.GetString("to", ""),
+			"limit":  fmt.Sprintf("%d", req.GetInt("limit", 50)),
+			"offset": fmt.Sprintf("%d", req.GetInt("offset", 0)),
+		}
+		r, err := client.TradesFiltered(ctx, params)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -533,6 +839,58 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		return jsonResult(res)
 	})
 
+	add(mcp.NewTool("backtest_strategy",
+		mcp.WithDescription("Isolated full-strategy backtest over recent candles or a synthetic market regime. Supports grid, grid_guarded, dca, momentum with all strategy params, fees and initial capital."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair")),
+		mcp.WithString("strategy", mcp.Required(), mcp.Description("Strategy: grid, grid_guarded, dca, momentum")),
+		mcp.WithString("interval", mcp.Description("Kline interval (default 1h)")),
+		mcp.WithNumber("limit", mcp.Description("Number of candles (default 200)")),
+		mcp.WithString("regime", mcp.Description("Synthetic market regime: range, low_vol, high_vol, trend_up, trend_down (optional)")),
+		mcp.WithNumber("fee", mcp.Description("Fee per side (default 0.001)")),
+		mcp.WithNumber("budgetQuote", mcp.Description("Initial quote capital (default 10000)")),
+		mcp.WithNumber("budgetBase", mcp.Description("Initial base capital (default half of quote/price)")),
+		mcp.WithNumber("priceRange", mcp.Description("Grid: width")),
+		mcp.WithNumber("gridSize", mcp.Description("Grid: steps")),
+		mcp.WithNumber("tradeAmount", mcp.Description("Grid: base qty per order")),
+		mcp.WithNumber("maxLoss", mcp.Description("Grid protection: max loss USDT")),
+		mcp.WithNumber("maxLossPct", mcp.Description("Grid protection: max loss %")),
+		mcp.WithNumber("maxShifts", mcp.Description("Grid protection: max shifts")),
+		mcp.WithNumber("pauseDuration", mcp.Description("Grid protection: pause seconds")),
+		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection: resume move")),
+		mcp.WithNumber("shiftThresholdMultiplier", mcp.Description("Grid protection: recenter multiplier")),
+		mcp.WithNumber("minShiftInterval", mcp.Description("Grid protection: cooldown seconds")),
+		mcp.WithNumber("fastTicks", mcp.Description("Momentum: fast SMA ticks")),
+		mcp.WithNumber("slowTicks", mcp.Description("Momentum: slow SMA ticks")),
+		mcp.WithNumber("tradeQuote", mcp.Description("Momentum: quote per entry")),
+		mcp.WithNumber("thresholdPct", mcp.Description("Momentum: crossover buffer %")),
+		mcp.WithNumber("buyQuote", mcp.Description("DCA: quote per buy")),
+		mcp.WithNumber("dropStepPct", mcp.Description("DCA: buy drop %")),
+		mcp.WithNumber("takeProfitPct", mcp.Description("DCA: take profit %")),
+		mcp.WithBoolean("buyOnInit", mcp.Description("DCA: buy immediately")),
+		mcp.WithNumber("lookback", mcp.Description("Guarded grid: guard lookback")),
+		mcp.WithNumber("maxTrendPct", mcp.Description("Guarded grid: max trend %")),
+		mcp.WithNumber("maxVolPct", mcp.Description("Guarded grid: max volatility %")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		symbol, err := req.RequireString("symbol")
+		if err != nil {
+			return mcp.NewToolResultError("symbol is required"), nil
+		}
+		strategyName, err := req.RequireString("strategy")
+		if err != nil {
+			return mcp.NewToolResultError("strategy is required"), nil
+		}
+		res, err := client.Backtest(ctx, mcpbridge.BacktestParams{
+			Symbol: symbol, Strategy: strategyName, Params: strategyParamsFromRequest(req),
+			Interval: req.GetString("interval", "1h"), Limit: req.GetInt("limit", 200),
+			Regime: req.GetString("regime", ""), Fee: req.GetFloat("fee", 0.001),
+			BudgetQuote: req.GetFloat("budgetQuote", 0), BudgetBase: req.GetFloat("budgetBase", 0),
+		})
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
 	add(mcp.NewTool("update_bot_params",
 		mcp.WithDescription("Update a running bot's params (stops and restarts it with the same budget)."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Bot id")),
@@ -546,6 +904,17 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		mcp.WithNumber("priceChangeThreshold", mcp.Description("Grid protection: resume price move threshold")),
 		mcp.WithNumber("shiftThresholdMultiplier", mcp.Description("Grid protection: recenter multiplier of priceRange")),
 		mcp.WithNumber("minShiftInterval", mcp.Description("Grid protection: min seconds between shifts")),
+		mcp.WithNumber("fastTicks", mcp.Description("Momentum: fast SMA window in ticks")),
+		mcp.WithNumber("slowTicks", mcp.Description("Momentum: slow SMA window in ticks")),
+		mcp.WithNumber("tradeQuote", mcp.Description("Momentum: quote amount per entry")),
+		mcp.WithNumber("thresholdPct", mcp.Description("Momentum: crossover buffer %")),
+		mcp.WithNumber("buyQuote", mcp.Description("DCA: quote spent per buy")),
+		mcp.WithNumber("dropStepPct", mcp.Description("DCA: drop % from last fill before next buy")),
+		mcp.WithNumber("takeProfitPct", mcp.Description("DCA: take-profit % above average entry")),
+		mcp.WithBoolean("buyOnInit", mcp.Description("DCA: place first buy immediately")),
+		mcp.WithNumber("lookback", mcp.Description("Guarded grid: ticks used for trend/volatility guard")),
+		mcp.WithNumber("maxTrendPct", mcp.Description("Guarded grid: pause above trend % over lookback")),
+		mcp.WithNumber("maxVolPct", mcp.Description("Guarded grid: pause above per-tick volatility %")),
 		mcp.WithNumber("startPrice", mcp.Description("Grid center price (default: current)")),
 		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -553,21 +922,7 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		if err != nil {
 			return mcp.NewToolResultError("id is required"), nil
 		}
-		params := map[string]any{}
-		if v := req.GetFloat("priceRange", 0); v > 0 {
-			params["priceRange"] = v
-		}
-		if v := req.GetFloat("gridSize", 0); v > 0 {
-			params["gridSize"] = v
-		}
-		if v := req.GetFloat("tradeAmount", 0); v > 0 {
-			params["tradeAmount"] = v
-		}
-		for _, k := range []string{"maxLoss", "maxLossPct", "maxShifts", "pauseDuration", "priceChangeThreshold", "shiftThresholdMultiplier", "minShiftInterval"} {
-			if v := req.GetFloat(k, -1); v >= 0 {
-				params[k] = v
-			}
-		}
+		params := strategyParamsFromRequest(req)
 		if err := client.UpdateBot(ctx, id, params, req.GetFloat("startPrice", 0)); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

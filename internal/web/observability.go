@@ -131,6 +131,7 @@ type tradeLogRow struct {
 	Position      float64
 	AvgEntry      float64
 	Realized      float64
+	RealizedNet   float64
 	CumulativePnL float64
 	IsBuy         bool
 }
@@ -191,6 +192,7 @@ func enrichTrades(trades []store.TradeRecord) []tradeLogRow {
 				st.avg = 0
 			}
 			row.Realized = realized
+			row.RealizedNet = realized - tr.Fee
 		}
 		row.Position = st.qty
 		row.AvgEntry = st.avg
@@ -630,6 +632,7 @@ func buildProtectionView(state any, describe string) *protectionView {
 
 type botDetailData struct {
 	ID           string
+	RunID        string
 	Symbol       string
 	Strategy     string
 	ParamsJSON   string
@@ -643,6 +646,7 @@ type botDetailData struct {
 	PnL          float64
 	ReturnPct    float64
 	Realized     float64
+	RealizedNet  float64
 	Unrealized   float64
 	Fees         float64
 	Ticks        int64
@@ -693,10 +697,10 @@ func (s *Server) buildBotDetail(id string) (botDetailData, bool) {
 		}
 		desc := rec.Bot.Describe()
 		data = botDetailData{
-			ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
+			ID: rec.ID, RunID: rec.RunID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
 			Running: st.Running, BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
 			MarketPrice: price, NetWorth: snap.NetWorth, InitialWorth: init, PnL: pnl, ReturnPct: ret,
-			Realized: snap.Realized, Unrealized: snap.Unrealized, Fees: snap.Fees,
+			Realized: snap.Realized, RealizedNet: snap.RealizedNet, Unrealized: snap.Unrealized, Fees: snap.Fees,
 			Ticks: st.Ticks, LastError: st.LastError, CreatedAt: rec.CreatedAt,
 			OpenOrders: extractOpenOrders(state), Protection: buildProtectionView(state, desc),
 			StateJSON: stateJSON,
@@ -706,7 +710,7 @@ func (s *Server) buildBotDetail(id string) (botDetailData, bool) {
 		if arch, ok := s.botArchive(id); ok {
 			rec := arch.Record
 			data = botDetailData{
-				ID: rec.ID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
+				ID: rec.ID, RunID: rec.RunID, Symbol: rec.Symbol, Strategy: rec.Strategy, ParamsJSON: rec.ParamsJSON,
 				Archived: true, BudgetQuote: rec.BudgetQuote, BudgetBase: rec.BudgetBase,
 				CreatedAt: rec.CreatedAt, StateJSON: "{}",
 			}

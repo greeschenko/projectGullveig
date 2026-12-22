@@ -87,14 +87,17 @@ func (b *BinanceClient) PlaceOrder(ctx context.Context, order Order) (*Order, er
 	if err := b.throttle(ctx); err != nil {
 		return nil, err
 	}
-	resp, err := b.client.NewCreateOrderService().
+	svc := b.client.NewCreateOrderService().
 		Symbol(order.Symbol).
 		Side(binance.SideType(order.Side)).
 		Type(binance.OrderType(order.Type)).
-		Quantity(strconv.FormatFloat(order.Quantity, 'f', -1, 64)).
-		Price(strconv.FormatFloat(order.Price, 'f', -1, 64)).
-		TimeInForce(binance.TimeInForceTypeGTC).
-		Do(ctx)
+		Quantity(strconv.FormatFloat(order.Quantity, 'f', -1, 64))
+	if order.Type == OrderTypeLimit {
+		svc = svc.
+			Price(strconv.FormatFloat(order.Price, 'f', -1, 64)).
+			TimeInForce(binance.TimeInForceTypeGTC)
+	}
+	resp, err := svc.Do(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -198,6 +198,62 @@ func sma(xs []float64) float64 {
 	return s / float64(len(xs))
 }
 
+// Reconfigure updates momentum params in place, preserving tick history and
+// any open order/position.
+func (m *Momentum) Reconfigure(_ context.Context, params map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	merged := map[string]any{
+		"fastTicks": float64(m.params.FastTicks), "slowTicks": float64(m.params.SlowTicks),
+		"tradeQuote": m.params.TradeQuote, "thresholdPct": m.params.ThresholdPct,
+	}
+	for k, v := range params {
+		merged[k] = v
+	}
+	p, err := parseMomentumParams(merged)
+	if err != nil {
+		return err
+	}
+	m.params = p
+	if len(m.prices) > p.SlowTicks {
+		m.prices = m.prices[len(m.prices)-p.SlowTicks:]
+	}
+	return nil
+}
+
+// Telemetry returns live momentum metrics (SMAs, cross distance, position).
+func (m *Momentum) Telemetry() map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var fast, slow float64
+	if len(m.prices) >= m.params.SlowTicks {
+		fast = sma(m.prices[len(m.prices)-m.params.FastTicks:])
+		slow = sma(m.prices)
+	} else if len(m.prices) > 0 {
+		slow = sma(m.prices)
+		fast = slow
+	}
+	dist := 0.0
+	if slow > 0 {
+		dist = (fast/slow - 1) * 100
+	}
+	holding := m.ledger != nil && m.ledger.BaseFree()+m.ledger.BaseLocked() > 1e-12
+	var order any
+	if m.order != nil {
+		order = map[string]any{"id": m.order.ID, "side": string(m.order.Side), "price": m.order.Price, "qty": m.order.Qty}
+	}
+	return map[string]any{
+		"fastSMA": fast, "slowSMA": slow, "pricesCount": len(m.prices),
+		"distanceToCrossPct": dist, "holding": holding, "order": order,
+		"buys": m.buys, "sells": m.sells,
+		"params": map[string]any{
+			"fastTicks": m.params.FastTicks, "slowTicks": m.params.SlowTicks,
+			"tradeQuote": m.params.TradeQuote, "thresholdPct": m.params.ThresholdPct,
+		},
+		"stopped": m.stopped,
+	}
+}
+
 // Describe returns a plain-language summary of the momentum strategy state.
 func (m *Momentum) Describe() string {
 	m.mu.Lock()
