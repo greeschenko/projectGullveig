@@ -10,6 +10,22 @@ import (
 	"time"
 )
 
+func reviewPrompt(fn func(ctx context.Context, prompt string) (string, error)) ReviewPromptFunc {
+	return func(ctx context.Context, req ReviewRequest) (ReviewResponse, error) {
+		if req.OnStart != nil {
+			req.OnStart(ReviewRunInfo{
+				RunID: "cr-test", Model: "test-model", ModelID: "m1", ProviderID: "p1",
+				SessionID: "s1", StartedAt: time.Now(),
+			})
+		}
+		txt, err := fn(ctx, req.Prompt)
+		return ReviewResponse{
+			Text: txt, Model: "test-model", ModelID: "m1", ProviderID: "p1",
+			SessionID: "s1", RunID: "cr-test",
+		}, err
+	}
+}
+
 func TestSchedulerDefaultsAndSettings(t *testing.T) {
 	s := NewScheduler(nil, nil)
 	if got := s.Settings(); !got.Enabled || got.IntervalSeconds != 900 || got.MaxPerDay != 96 {
@@ -31,10 +47,10 @@ func TestSchedulerDefaultsAndSettings(t *testing.T) {
 func TestSchedulerPeriodicReviewAndPrompt(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	var prompts []string
-	s := NewScheduler(func(_ context.Context, prompt string) (string, error) {
+	s := NewScheduler(reviewPrompt(func(_ context.Context, prompt string) (string, error) {
 		prompts = append(prompts, prompt)
 		return "Decision: wait", nil
-	}, func() []string { return []string{"wp-1 ETHUSDT grid status=watching"} })
+	}), func() []string { return []string{"wp-1 ETHUSDT grid status=watching"} })
 	s.SetNow(func() time.Time { return now })
 	s.SetContext(func() string { return "mode=testnet halted=false" })
 	s.SetEventMinGap(0)
@@ -85,7 +101,7 @@ func TestSchedulerWatchReadyEventAndGap(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
 	var calls int
-	s := NewScheduler(func(_ context.Context, prompt string) (string, error) {
+	s := NewScheduler(reviewPrompt(func(_ context.Context, prompt string) (string, error) {
 		mu.Lock()
 		calls++
 		mu.Unlock()
@@ -94,7 +110,7 @@ func TestSchedulerWatchReadyEventAndGap(t *testing.T) {
 			t.Errorf("watch-ready prompt missing plan/trigger:\n%s", prompt)
 		}
 		return "started", nil
-	}, nil)
+	}), nil)
 	s.SetNow(func() time.Time { return now })
 	s.SetEventMinGap(2 * time.Minute)
 
@@ -129,7 +145,7 @@ func TestSchedulerSingleFlightAndManualBypassCap(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
-	s := NewScheduler(func(ctx context.Context, _ string) (string, error) {
+	s := NewScheduler(reviewPrompt(func(ctx context.Context, _ string) (string, error) {
 		select {
 		case started <- struct{}{}:
 		default:
@@ -140,7 +156,7 @@ func TestSchedulerSingleFlightAndManualBypassCap(t *testing.T) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
-	}, nil)
+	}), nil)
 	s.SetNow(func() time.Time { return now })
 	s.SetSettings(ReviewSettings{Enabled: true, IntervalSeconds: 300, MaxPerDay: 1})
 	// Consume the daily cap and move the next scheduled review out of the way.
@@ -187,12 +203,12 @@ func TestSchedulerSingleFlightAndManualBypassCap(t *testing.T) {
 func TestSchedulerErrorRetriesAndKeepsPending(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	fail := true
-	s := NewScheduler(func(context.Context, string) (string, error) {
+	s := NewScheduler(reviewPrompt(func(context.Context, string) (string, error) {
 		if fail {
 			return "", errors.New("a reply is already in progress")
 		}
 		return "waited again", nil
-	}, nil)
+	}), nil)
 	s.SetNow(func() time.Time { return now })
 	s.SetRetryCooldown(3 * time.Minute)
 	s.SetEventMinGap(0)
@@ -226,7 +242,7 @@ func TestSchedulerErrorRetriesAndKeepsPending(t *testing.T) {
 func TestSchedulerPersistenceRoundTripAndDisabled(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	var saved ReviewSnapshot
-	s := NewScheduler(func(context.Context, string) (string, error) { return "ok", nil }, nil)
+	s := NewScheduler(reviewPrompt(func(context.Context, string) (string, error) { return "ok", nil }), nil)
 	s.SetNow(func() time.Time { return now })
 	s.SetSaver(func(snap ReviewSnapshot) error {
 		saved = snap
@@ -242,7 +258,7 @@ func TestSchedulerPersistenceRoundTripAndDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	load := NewScheduler(func(context.Context, string) (string, error) { return "ok", nil }, nil)
+	load := NewScheduler(reviewPrompt(func(context.Context, string) (string, error) { return "ok", nil }), nil)
 	load.SetNow(func() time.Time { return now.Add(time.Minute) })
 	if err := load.LoadJSON(string(raw)); err != nil {
 		t.Fatalf("LoadJSON: %v", err)
@@ -265,5 +281,84 @@ func TestSchedulerPersistenceRoundTripAndDisabled(t *testing.T) {
 	// Manual RunNow still works when disabled (explicit user action).
 	if rec, err := load.RunNow(context.Background()); err != nil || rec.Status != "done" {
 		t.Fatalf("manual review while disabled: rec=%+v err=%v", rec, err)
+	}
+}
+
+func TestSchedulerCapturesModelAndHandlesStop(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	var activeSeen *ReviewRunInfo
+	s := NewScheduler(func(ctx context.Context, req ReviewRequest) (ReviewResponse, error) {
+		if req.OnStart != nil {
+			req.OnStart(ReviewRunInfo{
+				RunID: "cr-42", Model: "GPT Test", ModelID: "gpt-test", ProviderID: "openai",
+				Variant: "high", SessionID: "sess-shared", StartedAt: now,
+			})
+		}
+		if req.Trigger == "manual" {
+			return ReviewResponse{RunID: "cr-42", Model: "GPT Test", SessionID: "sess-shared", Stopped: true}, ErrReviewStopped
+		}
+		return ReviewResponse{
+			Text: "Decision: wait", Model: "GPT Test", ModelID: "gpt-test", ProviderID: "openai",
+			Variant: "high", SessionID: "sess-shared", RunID: "cr-42",
+		}, nil
+	}, func() []string { return []string{"wp-1"} })
+	s.SetNow(func() time.Time { return now })
+	s.SetEventMinGap(0)
+
+	s.NotifyReady(Plan{ID: "wp-1"})
+	rec, ran := s.Step(context.Background())
+	if !ran || rec.Status != "done" || rec.Model != "GPT Test" || rec.SessionID != "sess-shared" || rec.RunID != "cr-42" {
+		t.Fatalf("review record = %+v ran=%v", rec, ran)
+	}
+	st := s.Status(context.Background())
+	if st.LastModel != "GPT Test" || len(st.History) != 1 || st.History[0].Model != "GPT Test" || st.History[0].ProviderID != "openai" {
+		t.Fatalf("status model/history = %+v", st)
+	}
+
+	// A stopped manual review is recorded as stopped, clears pending ready
+	// plans and schedules only the next regular review (no immediate retry).
+	s.NotifyReady(Plan{ID: "wp-2"})
+	now = now.Add(2 * time.Minute)
+	rec, err := s.RunNow(context.Background())
+	if !errors.Is(err, ErrReviewStopped) || rec.Status != "stopped" || rec.Model != "GPT Test" {
+		t.Fatalf("stopped record=%+v err=%v", rec, err)
+	}
+	st = s.Status(context.Background())
+	if st.LastStatus != "stopped" || len(st.PendingReady) != 0 || !st.NextReviewAt.Equal(now.Add(15*time.Minute)) {
+		t.Fatalf("status after stop = %+v", st)
+	}
+	if _, ran := s.Step(context.Background()); ran {
+		t.Fatal("stopped review should not immediately retry")
+	}
+	_ = activeSeen
+}
+
+func TestSchedulerActiveRunVisibleDuringReview(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s := NewScheduler(func(_ context.Context, req ReviewRequest) (ReviewResponse, error) {
+		req.OnStart(ReviewRunInfo{RunID: "cr-active", Model: "Claude Test", SessionID: "s1", StartedAt: now})
+		close(started)
+		<-release
+		return ReviewResponse{Text: "ok", Model: "Claude Test", SessionID: "s1", RunID: "cr-active"}, nil
+	}, nil)
+	s.SetNow(func() time.Time { return now })
+	s.SetEventMinGap(0)
+	s.NotifyReady(Plan{ID: "wp-active"})
+	done := make(chan ReviewRecord, 1)
+	go func() {
+		rec, _ := s.Step(context.Background())
+		done <- rec
+	}()
+	<-started
+	st := s.Status(context.Background())
+	if !st.Running || st.ActiveRun == nil || st.ActiveRun.RunID != "cr-active" || st.ActiveRun.Model != "Claude Test" || st.ActiveRun.SessionID != "s1" {
+		t.Fatalf("active run status = %+v", st)
+	}
+	close(release)
+	rec := <-done
+	if rec.RunID != "cr-active" || s.Status(context.Background()).ActiveRun != nil {
+		t.Fatalf("final record=%+v active=%+v", rec, s.Status(context.Background()).ActiveRun)
 	}
 }

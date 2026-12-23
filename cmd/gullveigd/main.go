@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -170,6 +171,18 @@ func main() {
 		defer st.Close()
 		mgr.SetPersistence(persist.New(st))
 		log.Info("State DB opened", "path", cfg.DBFile())
+		if raw, ok, _ := st.GetSetting("chat_runs"); ok && raw != "" {
+			if err := chatSvc.LoadRunsJSON(raw); err != nil {
+				log.Warn("Could not load chat run metadata", "error", err)
+			}
+		}
+		chatSvc.SetRunSaver(func(runs []chat.Run) error {
+			b, err := json.Marshal(runs)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("chat_runs", string(b))
+		})
 		if raw, ok, _ := st.GetSetting("risk"); ok {
 			var l manager.RiskLimits
 			if err := json.Unmarshal([]byte(raw), &l); err == nil {
@@ -492,14 +505,46 @@ func main() {
 		return id, runID, nil
 	})
 
-	reviewPrompt := func(ctx context.Context, prompt string) (string, error) {
+	reviewRunInfo := func(r chat.Run) watch.ReviewRunInfo {
+		info := watch.ReviewRunInfo{
+			RunID: r.ID, Model: r.ModelName, SessionID: r.SessionID, StartedAt: r.StartedAt,
+		}
+		if r.Model != nil {
+			info.ModelID, info.ProviderID, info.Variant = r.Model.ID, r.Model.ProviderID, r.Model.Variant
+		}
+		if info.Model == "" {
+			info.Model = r.ModelLabel()
+		}
+		return info
+	}
+	reviewPrompt := func(ctx context.Context, req watch.ReviewRequest) (watch.ReviewResponse, error) {
 		var sb strings.Builder
-		err := chatSvc.Prompt(ctx, prompt, func(ev chat.Event) {
-			if ev.Type == "delta" || ev.Type == "text" {
-				sb.WriteString(ev.Text)
-			}
+		run, err := chatSvc.Run(ctx, chat.RunRequest{
+			Source: req.Source, Trigger: req.Trigger, PlanIDs: req.PlanIDs, Text: req.Prompt,
+			Emit: func(ev chat.Event) {
+				if ev.Type == "delta" || ev.Type == "text" {
+					sb.WriteString(ev.Text)
+				}
+			},
+			OnStart: func(r chat.Run) {
+				if req.OnStart != nil {
+					req.OnStart(reviewRunInfo(r))
+				}
+			},
 		})
-		return sb.String(), err
+		info := reviewRunInfo(run)
+		resp := watch.ReviewResponse{
+			Text: run.Text, Model: info.Model, ModelID: info.ModelID, ProviderID: info.ProviderID,
+			Variant: info.Variant, SessionID: info.SessionID, RunID: info.RunID,
+			Stopped: run.Status == chat.RunStatusStopped,
+		}
+		if resp.Text == "" {
+			resp.Text = sb.String()
+		}
+		if errors.Is(err, chat.ErrInterrupted) {
+			return resp, watch.ErrReviewStopped
+		}
+		return resp, err
 	}
 	reviewSched := watch.NewScheduler(reviewPrompt, func() []string { return watchEngine.Summary() })
 	reviewSched.SetContext(func() string {

@@ -221,6 +221,29 @@
         }
         return;
       }
+      if (t.closest('#review-stop')) {
+        const btn = t.closest('#review-stop');
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const statusEl = $('review-status');
+        if (statusEl) statusEl.textContent = 'Stopping active analysis…';
+        try {
+          const res = await api('/agent/review/stop', { method: 'POST', body: '{}' });
+          if (!res.ok) {
+            let msg = 'Could not stop the review (HTTP ' + res.status + ')';
+            try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+            if (statusEl) statusEl.textContent = msg;
+          }
+        } catch (e) {
+          if (statusEl) statusEl.textContent = e.message || String(e);
+        } finally {
+          btn.disabled = false;
+          setTimeout(loadOpportunities, 300);
+          setTimeout(loadOpportunities, 1200);
+          setTimeout(loadOpportunities, 3000);
+        }
+        return;
+      }
       if (t.closest('#review-now')) {
         const btn = t.closest('#review-now');
         if (btn.disabled) return;
@@ -237,6 +260,7 @@
         } catch (e) {
           if (statusEl) statusEl.textContent = e.message || String(e);
         } finally {
+          btn.disabled = false;
           setTimeout(loadOpportunities, 500);
           setTimeout(loadOpportunities, 1500);
           setTimeout(loadOpportunities, 3500);
@@ -398,15 +422,23 @@
       const nextEl = $('review-next');
       const statusEl = $('review-status');
       const btn = $('review-now');
+      const stopBtn = $('review-stop');
       if (!review) {
         if (nextEl) nextEl.textContent = 'Next assistant review: —';
         if (statusEl) statusEl.textContent = '';
         if (btn) btn.disabled = false;
+        if (stopBtn) stopBtn.hidden = true;
         return;
       }
       const settings = review.settings || {};
-      const running = !!review.running;
+      const activeRun = review.activeRun || null;
+      const running = !!review.running || !!activeRun;
+      const activeModel = activeRun && (activeRun.model || activeRun.modelId) ? (activeRun.model || activeRun.modelId) : '';
       if (btn) btn.disabled = running;
+      if (stopBtn) {
+        stopBtn.hidden = !running;
+        if (!running) stopBtn.disabled = false;
+      }
       if (nextEl) {
         if (running) nextEl.textContent = 'Assistant review running…';
         else if (settings.enabled === false) nextEl.textContent = 'Scheduled assistant reviews are paused';
@@ -414,13 +446,19 @@
       }
       if (!statusEl) return;
       if (running) {
-        statusEl.textContent = 'The assistant is reviewing the market and watch plans…';
+        statusEl.textContent = activeModel
+          ? 'Reviewing with ' + activeModel + '…'
+          : 'The assistant is reviewing the market and watch plans…';
+        statusEl.title = activeRun && activeRun.sessionId ? 'Session ' + activeRun.sessionId : '';
         return;
       }
       const parts = [];
+      const lastModel = review.lastModel || (review.history && review.history[0] && review.history[0].model) || '';
       if (review.lastFinishedAt) {
-        parts.push('Last review: ' + fmtLocal(review.lastFinishedAt) + (review.lastStatus ? ' (' + review.lastStatus + ')' : ''));
+        const statusLabel = review.lastStatus === 'stopped' ? 'stopped by user' : (review.lastStatus || '');
+        parts.push('Last review: ' + fmtLocal(review.lastFinishedAt) + (statusLabel ? ' (' + statusLabel + ')' : ''));
       }
+      if (lastModel) parts.push('Model: ' + lastModel);
       if (review.lastError) parts.push('Error: ' + review.lastError);
       else if (review.lastResponse) parts.push(review.lastResponse.slice(0, 220));
       const maxPerDay = review.maxPerDay || settings.maxPerDay || '—';

@@ -60,6 +60,7 @@ audits everything.
 | `get_agent_review_status` | no | next/last periodic review, count today, pending ready plans, history |
 | `set_agent_review_settings` | **yes** | tune review interval (min 5m, default 15m), max/day, enabled |
 | `run_agent_review` | **yes** | request a manual "Review now" (async, single-flight) |
+| `stop_agent_analysis` | **yes** | stop the active automatic review or manual chat run in the shared session |
 | `list_strategy_templates` / `apply_template` | apply **yes** | list and start from saved parameter templates |
 | `set_strategy_templates` / `delete_template` | **yes** | manage saved templates |
 | `start_bot` | **yes** | launch a bot; accepts ALL strategy params (grid/guarded/dca/momentum), protection, per-bot risk policy, `autoBuyBase` |
@@ -167,6 +168,13 @@ decisions:
   with `report_decision` — `action="wait"` is valid and expected when no trade
   is justified. Never start bots while halted, over budget/risk limits, or in
   live mode without explicit operator approval.
+- **Shared session and visibility**: automatic reviews use the same chat
+  session as manual conversation and appear as review cards in the chat panel
+  with trigger, session id, pinned model and status. Do not start a second
+  session or bypass the chat service from automation. A human can stop either
+  an automatic review or a manual prompt with **Stop analysis**; a stopped
+  review is recorded as `stopped` and is not retried until the next scheduled
+  review or explicit `run_agent_review`.
 - **During normal chat** (*"should we trade now?"*): if the answer is "not
   yet", make the wait actionable with `create_watch_plan` instead of leaving it
   only in text. Update or cancel stale plans when the thesis changes.

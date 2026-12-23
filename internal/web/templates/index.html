@@ -13,93 +13,100 @@
 <body>
 {{template "nav" .}}
 <main class="overview">
-  <div id="overview-live" hx-get="/ui/overview" hx-trigger="every 5s, refresh from:body" hx-swap="innerHTML">
-    {{template "overview_live" .}}
+  <div class="overview-grid">
+    <div class="overview-main">
+      <div id="overview-live" hx-get="/ui/overview" hx-trigger="every 5s, refresh from:body" hx-swap="innerHTML">
+        {{template "overview_live" .}}
+      </div>
+
+      <section class="panel" id="market">
+        <div class="section-head">
+          <div><h2>Live market</h2><p class="muted">Prices for your chosen pairs, with bot trades and open orders marked.</p></div>
+          <div class="chart-quote"><span id="chart-symbol-label" class="muted">—</span> <b id="chart-price">—</b> <span id="chart-change" class="muted"></span></div>
+        </div>
+        <div class="chart-controls">
+          <div id="pair-chips" class="chips"></div>
+          <form id="add-pair-form" class="inline compact">
+            <input id="add-pair-input" placeholder="Add pair, e.g. SOLUSDT" maxlength="24" autocomplete="off">
+            <button type="submit">+ Add</button>
+          </form>
+        </div>
+        <div class="chart-toolbar">
+          <div class="interval-group" id="interval-buttons">
+            <span class="toolbar-label">Timeframe</span>
+            <button type="button" data-interval="1m">1m</button>
+            <button type="button" data-interval="5m">5m</button>
+            <button type="button" data-interval="15m">15m</button>
+            <button type="button" data-interval="1h">1h</button>
+          </div>
+          <div class="window-group" id="window-buttons">
+            <span class="toolbar-label">Show</span>
+            <button type="button" data-window="50">50 bars</button>
+            <button type="button" data-window="100">100 bars</button>
+            <button type="button" data-window="200">200 bars</button>
+            <button type="button" data-window="all">All</button>
+          </div>
+          <label class="chart-toggle"><input type="checkbox" id="chart-show-orders" checked> Orders</label>
+          <label class="chart-toggle"><input type="checkbox" id="chart-show-trades" checked> Trades</label>
+          <button type="button" id="chart-autofit" class="autofit-btn active" title="Reset zoom and auto-fit prices to the visible candles">Auto-fit ✓</button>
+          <span id="chart-scale-hint" class="chart-scale-hint">Auto-fit · Y fits visible prices</span>
+        </div>
+        <div id="chart" class="market-chart"></div>
+        <div id="chart-error" class="error"></div>
+        <div class="chart-legend">
+          <span><i class="legend-dot buy"></i> Buy trade</span>
+          <span><i class="legend-dot sell"></i> Sell trade</span>
+          <span><i class="legend-line buy"></i> Open buy order</span>
+          <span><i class="legend-line sell"></i> Open sell order</span>
+          <span class="muted">Scroll to zoom · drag to pan · double-click to auto-fit</span>
+        </div>
+      </section>
+    </div>
+
+    <aside class="overview-side">
+      <section class="panel" id="opportunities">
+          <div class="section-head">
+            <div>
+              <h2>Waiting for opportunity</h2>
+              <p class="muted">When the market is not ready yet, watch plans let the system keep watching for you and ask the assistant to review only when needed.</p>
+            </div>
+            <div class="review-controls">
+              <span id="review-next" class="muted small-note">Next assistant review: —</span>
+              <button type="button" id="review-now" class="small">Review now</button>
+              <button type="button" id="review-stop" class="small danger" hidden>Stop analysis</button>
+            </div>
+          </div>
+          <ul id="watch-list" class="watch-list"><li class="watch-empty">Loading watch plans…</li></ul>
+          <p id="review-status" class="review-status"></p>
+          <p class="muted small-note">Market conditions are checked every 30 seconds without calling the AI. The assistant is asked to review periodically (default every 15 minutes) or when a plan is ready; waiting is always a valid decision.</p>
+        </section>
+
+      <section class="panel results-panel" id="results">
+          <div class="section-head"><div><h2>Your results</h2><p class="muted">Simple answer first; detailed numbers are behind "Show details".</p></div></div>
+          <div class="result-main">
+            <span class="hint-label" title="Profit = bot value now − starting value. Includes closed profit, open positions and fees.">Total profit now <span class="hint">?</span></span>
+            <b id="res-total" class="big {{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} USDT</b>
+            <span id="res-return" class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .ReturnPct}}%</span>
+            <p class="muted">Profit = value of bots now − starting value. It includes closed profit, open position profit and fees.</p>
+          </div>
+          <details class="expert">
+            <summary>Show details</summary>
+            <table class="detail-table">
+              <tr><th>Value in bots</th><td id="res-net">{{printf "%.2f" .NetWorth}}</td><td class="muted">Current cash + coins inside bots</td></tr>
+              <tr><th>Starting value</th><td id="res-initial">{{printf "%.2f" .InitialWorth}}</td><td class="muted">What was put into the current bots</td></tr>
+              <tr><th>Realized profit</th><td id="res-realized">{{printf "%+.4f" .Realized}}</td><td class="muted">Already locked in by completed trades</td></tr>
+              <tr><th>Unrealized profit</th><td id="res-unrealized">{{printf "%+.4f" .Unrealized}}</td><td class="muted">Paper profit/loss of open positions</td></tr>
+              <tr><th>Fees paid</th><td id="res-fees">{{printf "%.4f" .Fees}}</td><td class="muted">Exchange commissions</td></tr>
+            </table>
+          </details>
+        </section>
+    </aside>
+
+    <section class="panel" id="activity">
+        <div class="section-head"><div><h2>Recent activity</h2><p class="muted">The latest bot trades and assistant decisions in plain words.</p></div></div>
+        <ul id="activity-list" class="activity-list"><li class="muted">Loading recent activity…</li></ul>
+      </section>
   </div>
-
-  <section class="panel" id="opportunities">
-    <div class="section-head">
-      <div>
-        <h2>Waiting for opportunity</h2>
-        <p class="muted">When the market is not ready yet, watch plans let the system keep watching for you and ask the assistant to review only when needed.</p>
-      </div>
-      <div class="review-controls">
-        <span id="review-next" class="muted small-note">Next assistant review: —</span>
-        <button type="button" id="review-now" class="small">Review now</button>
-      </div>
-    </div>
-    <ul id="watch-list" class="watch-list"><li class="watch-empty">Loading watch plans…</li></ul>
-    <p id="review-status" class="review-status"></p>
-    <p class="muted small-note">Market conditions are checked every 30 seconds without calling the AI. The assistant is asked to review periodically (default every 15 minutes) or when a plan is ready; waiting is always a valid decision.</p>
-  </section>
-
-  <section class="panel" id="market">
-    <div class="section-head">
-      <div><h2>Live market</h2><p class="muted">Prices for your chosen pairs, with bot trades and open orders marked.</p></div>
-      <div class="chart-quote"><span id="chart-symbol-label" class="muted">—</span> <b id="chart-price">—</b> <span id="chart-change" class="muted"></span></div>
-    </div>
-    <div class="chart-controls">
-      <div id="pair-chips" class="chips"></div>
-      <form id="add-pair-form" class="inline compact">
-        <input id="add-pair-input" placeholder="Add pair, e.g. SOLUSDT" maxlength="24" autocomplete="off">
-        <button type="submit">+ Add</button>
-      </form>
-    </div>
-    <div class="chart-toolbar">
-      <div class="interval-group" id="interval-buttons">
-        <span class="toolbar-label">Timeframe</span>
-        <button type="button" data-interval="1m">1m</button>
-        <button type="button" data-interval="5m">5m</button>
-        <button type="button" data-interval="15m">15m</button>
-        <button type="button" data-interval="1h">1h</button>
-      </div>
-      <div class="window-group" id="window-buttons">
-        <span class="toolbar-label">Show</span>
-        <button type="button" data-window="50">50 bars</button>
-        <button type="button" data-window="100">100 bars</button>
-        <button type="button" data-window="200">200 bars</button>
-        <button type="button" data-window="all">All</button>
-      </div>
-      <label class="chart-toggle"><input type="checkbox" id="chart-show-orders" checked> Orders</label>
-      <label class="chart-toggle"><input type="checkbox" id="chart-show-trades" checked> Trades</label>
-      <button type="button" id="chart-autofit" class="autofit-btn active" title="Reset zoom and auto-fit prices to the visible candles">Auto-fit ✓</button>
-      <span id="chart-scale-hint" class="chart-scale-hint">Auto-fit · Y fits visible prices</span>
-    </div>
-    <div id="chart" class="market-chart"></div>
-    <div id="chart-error" class="error"></div>
-    <div class="chart-legend">
-      <span><i class="legend-dot buy"></i> Buy trade</span>
-      <span><i class="legend-dot sell"></i> Sell trade</span>
-      <span><i class="legend-line buy"></i> Open buy order</span>
-      <span><i class="legend-line sell"></i> Open sell order</span>
-      <span class="muted">Scroll to zoom · drag to pan · double-click to auto-fit</span>
-    </div>
-  </section>
-
-  <section class="panel results-panel" id="results">
-    <div class="section-head"><div><h2>Your results</h2><p class="muted">Simple answer first; detailed numbers are behind "Show details".</p></div></div>
-    <div class="result-main">
-      <span class="hint-label" title="Profit = bot value now − starting value. Includes closed profit, open positions and fees.">Total profit now <span class="hint">?</span></span>
-      <b id="res-total" class="big {{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} USDT</b>
-      <span id="res-return" class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .ReturnPct}}%</span>
-      <p class="muted">Profit = value of bots now − starting value. It includes closed profit, open position profit and fees.</p>
-    </div>
-    <details class="expert">
-      <summary>Show details</summary>
-      <table class="detail-table">
-        <tr><th>Value in bots</th><td id="res-net">{{printf "%.2f" .NetWorth}}</td><td class="muted">Current cash + coins inside bots</td></tr>
-        <tr><th>Starting value</th><td id="res-initial">{{printf "%.2f" .InitialWorth}}</td><td class="muted">What was put into the current bots</td></tr>
-        <tr><th>Realized profit</th><td id="res-realized">{{printf "%+.4f" .Realized}}</td><td class="muted">Already locked in by completed trades</td></tr>
-        <tr><th>Unrealized profit</th><td id="res-unrealized">{{printf "%+.4f" .Unrealized}}</td><td class="muted">Paper profit/loss of open positions</td></tr>
-        <tr><th>Fees paid</th><td id="res-fees">{{printf "%.4f" .Fees}}</td><td class="muted">Exchange commissions</td></tr>
-      </table>
-    </details>
-  </section>
-
-  <section class="panel" id="activity">
-    <div class="section-head"><div><h2>Recent activity</h2><p class="muted">The latest bot trades and assistant decisions in plain words.</p></div></div>
-    <ul id="activity-list" class="activity-list"><li class="muted">Loading recent activity…</li></ul>
-  </section>
 
   <p class="footer-note muted">Need advanced pages? Use <b>Pro tools ▾</b> in the top bar.</p>
 </main>

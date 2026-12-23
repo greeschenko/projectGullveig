@@ -319,6 +319,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /agent/review", s.handleAgentReviewStatus)
 	mux.HandleFunc("PUT /agent/review/settings", s.handlePutAgentReviewSettings)
 	mux.HandleFunc("POST /agent/review/run", s.handleRunAgentReview)
+	mux.HandleFunc("POST /agent/review/stop", s.handleStopAgentReview)
 	mux.HandleFunc("GET /alerts", s.handleAlerts)
 	mux.HandleFunc("POST /alerts/{id}/ack", s.handleAckAlert)
 	mux.HandleFunc("POST /alerts/{id}/ignore", s.handleIgnoreAlert)
@@ -342,6 +343,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /chat/reset", s.handleChatReset)
 	mux.HandleFunc("POST /chat/model", s.handleChatModel)
 	mux.HandleFunc("POST /chat/permissions/{requestID}", s.handleChatPermission)
+	mux.HandleFunc("GET /chat/events", s.handleChatEvents)
+	mux.HandleFunc("GET /chat/runs", s.handleChatRuns)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

@@ -270,8 +270,11 @@ func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
 		rec, _ := mgr.Get(id)
 		return id, rec.RunID, nil
 	})
-	sched := watch.NewScheduler(func(context.Context, string) (string, error) {
-		return "Decision: wait; watch plan updated", nil
+	sched := watch.NewScheduler(func(_ context.Context, req watch.ReviewRequest) (watch.ReviewResponse, error) {
+		if req.OnStart != nil {
+			req.OnStart(watch.ReviewRunInfo{RunID: "cr-test", Model: "Test Model", ModelID: "m1", ProviderID: "p1", SessionID: "s1", StartedAt: time.Now()})
+		}
+		return watch.ReviewResponse{Text: "Decision: wait; watch plan updated", Model: "Test Model", ModelID: "m1", ProviderID: "p1", SessionID: "s1", RunID: "cr-test"}, nil
 	}, func() []string { return eng.Summary() })
 	sched.SetNow(time.Now)
 	srv := New(mgr, nil)
@@ -373,11 +376,14 @@ func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("run review = %d %v", resp.StatusCode, out)
 	}
-	if rec := out["record"].(map[string]any); rec["status"] != "done" || rec["trigger"] != "manual" {
+	if rec := out["record"].(map[string]any); rec["status"] != "done" || rec["trigger"] != "manual" || rec["model"] != "Test Model" {
 		t.Fatalf("review record = %v", rec)
 	}
 	resp, out = doJSON(t, http.MethodGet, ts.URL+"/agent/review", nil)
-	if resp.StatusCode != http.StatusOK || out["lastStatus"] != "done" || len(out["history"].([]any)) != 1 {
+	if resp.StatusCode != http.StatusOK || out["lastStatus"] != "done" || out["lastModel"] != "Test Model" || len(out["history"].([]any)) != 1 {
 		t.Fatalf("review status after run = %d %v", resp.StatusCode, out)
+	}
+	if hist0 := out["history"].([]any)[0].(map[string]any); hist0["sessionId"] != "s1" || hist0["runId"] != "cr-test" {
+		t.Fatalf("review history metadata = %v", hist0)
 	}
 }

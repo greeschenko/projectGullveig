@@ -1,12 +1,17 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"greeschenko/projectGullveig/internal/chat"
 )
@@ -142,4 +147,156 @@ func TestChatEndpoints(t *testing.T) {
 		t.Fatalf("nil status = %v", out)
 	}
 	_ = json.Valid
+}
+
+type slowChatBackend struct {
+	fakeChatBackend
+	mu       sync.Mutex
+	started  chan struct{}
+	release  chan struct{}
+	stopped  bool
+	stopOnce sync.Once
+}
+
+func (b *slowChatBackend) Prompt(_ context.Context, _ string, emit func(chat.Event)) error {
+	close(b.started)
+	emit(chat.Event{Type: "delta", Text: "working "})
+	<-b.release
+	b.mu.Lock()
+	stopped := b.stopped
+	b.mu.Unlock()
+	if stopped {
+		emit(chat.Event{Type: "error", Error: "Interrupted"})
+		return nil
+	}
+	emit(chat.Event{Type: "delta", Text: "done"})
+	emit(chat.Event{Type: "done"})
+	return nil
+}
+
+func (b *slowChatBackend) Interrupt(context.Context) error {
+	b.mu.Lock()
+	b.stopped = true
+	b.mu.Unlock()
+	b.stopOnce.Do(func() { close(b.release) })
+	return nil
+}
+
+func TestChatLiveEventsRunsAndStopAnalysis(t *testing.T) {
+	mgr := testMgr()
+	be := &slowChatBackend{
+		fakeChatBackend: fakeChatBackend{status: chat.Status{Available: true, Workspace: ".gullveig-chat", SessionID: "s1"}},
+		started:         make(chan struct{}),
+		release:         make(chan struct{}),
+	}
+	svc := chat.NewService(be)
+	srv := New(mgr, nil)
+	srv.SetChat(svc)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/chat/events", nil)
+	evResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("chat events connect: %v", err)
+	}
+	if evResp.StatusCode != http.StatusOK || !strings.HasPrefix(evResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("chat events status=%d ct=%s", evResp.StatusCode, evResp.Header.Get("Content-Type"))
+	}
+	events := make(chan chat.Event, 32)
+	go func() {
+		defer evResp.Body.Close()
+		sc := bufio.NewScanner(evResp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			var ev chat.Event
+			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev) == nil {
+				events <- ev
+			}
+		}
+		close(events)
+	}()
+
+	msgDone := make(chan error, 1)
+	go func() {
+		resp, err := http.Post(ts.URL+"/chat/messages", "application/json", strings.NewReader(`{"text":"long analysis"}`))
+		if err != nil {
+			msgDone <- err
+			return
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			msgDone <- fmt.Errorf("messages status %d", resp.StatusCode)
+			return
+		}
+		msgDone <- nil
+	}()
+	select {
+	case <-be.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("prompt did not start")
+	}
+
+	// Active run is visible through /chat/runs with pinned model/session.
+	_, out := doJSON(t, http.MethodGet, ts.URL+"/chat/runs", nil)
+	active, _ := out["active"].(map[string]any)
+	if active == nil || active["source"] != chat.RunSourceUser || active["model_name"] != "Demo" || active["session_id"] != "s1" {
+		t.Fatalf("active run = %v", active)
+	}
+
+	// Stop via the review stop endpoint interrupts the shared active run.
+	resp, out := doJSON(t, http.MethodPost, ts.URL+"/agent/review/stop", map[string]any{})
+	if resp.StatusCode != http.StatusOK || out["stopped"] != true {
+		t.Fatalf("stop analysis = %d %v", resp.StatusCode, out)
+	}
+	select {
+	case err := <-msgDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stopped prompt did not finish")
+	}
+
+	var sawStart, sawStopped bool
+	deadline := time.After(3 * time.Second)
+	for !sawStopped {
+		select {
+		case ev := <-events:
+			switch ev.Type {
+			case "run_started":
+				if ev.Run != nil && ev.Run.ModelName == "Demo" && ev.Run.SessionID == "s1" && ev.Run.Source == chat.RunSourceUser {
+					sawStart = true
+				}
+			case "run_finished":
+				if ev.Run != nil && ev.Run.Status == chat.RunStatusStopped && ev.Run.ModelName == "Demo" {
+					sawStopped = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("chat events missing start/finished: start=%v stopped=%v", sawStart, sawStopped)
+		}
+	}
+	if !sawStart {
+		t.Fatal("missing run_started metadata event")
+	}
+
+	_, out = doJSON(t, http.MethodGet, ts.URL+"/chat/runs", nil)
+	if out["active"] != nil {
+		t.Fatalf("active run should be cleared: %v", out["active"])
+	}
+	runs, _ := out["runs"].([]any)
+	if len(runs) != 1 {
+		t.Fatalf("runs = %v", out["runs"])
+	}
+	first := runs[0].(map[string]any)
+	if first["status"] != chat.RunStatusStopped || first["model_name"] != "Demo" || first["session_id"] != "s1" {
+		t.Fatalf("history run = %v", first)
+	}
 }

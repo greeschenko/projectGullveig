@@ -43,7 +43,7 @@ func agentInfoFromContext(ctx context.Context) agentInfo {
 func isMutatingTool(name string) bool {
 	switch name {
 	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits", "resume_trading", "clear_halt", "flatten_bot", "close_positions", "emergency_flatten", "allocate_base", "set_automation_rules", "set_strategy_templates", "apply_template", "delete_template",
-		"create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan", "set_agent_review_settings", "run_agent_review":
+		"create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan", "set_agent_review_settings", "run_agent_review", "stop_agent_analysis":
 		return true
 	}
 	return false
@@ -899,6 +899,17 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
 	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := client.RunAgentReviewNow(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("stop_agent_analysis",
+		mcp.WithDescription("Stop the active agent analysis/review run (automatic scheduled review or manual chat prompt) in the shared session."),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.StopAgentAnalysis(ctx)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

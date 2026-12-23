@@ -28,6 +28,11 @@ const (
 // ErrReviewBusy is returned when a review is already running.
 var ErrReviewBusy = errors.New("an agent review is already running")
 
+// ErrReviewStopped signals that the active review run was interrupted by the
+// user (Stop analysis). The scheduler records it as stopped and waits for the
+// normal interval instead of retrying immediately.
+var ErrReviewStopped = errors.New("agent review stopped")
+
 // ReviewSettings configures the periodic agent review scheduler.
 type ReviewSettings struct {
 	Enabled         bool `json:"enabled"`
@@ -67,16 +72,18 @@ func (s ReviewSettings) interval() time.Duration {
 
 // ReviewState is the persisted scheduler state.
 type ReviewState struct {
-	NextReviewAt   time.Time `json:"nextReviewAt,omitempty"`
-	LastReviewAt   time.Time `json:"lastReviewAt,omitempty"`
-	LastFinishedAt time.Time `json:"lastFinishedAt,omitempty"`
-	LastTrigger    string    `json:"lastTrigger,omitempty"`
-	LastStatus     string    `json:"lastStatus,omitempty"`
-	LastError      string    `json:"lastError,omitempty"`
-	LastResponse   string    `json:"lastResponse,omitempty"`
-	Day            string    `json:"day,omitempty"`
-	CountToday     int       `json:"countToday"`
-	PendingReady   []string  `json:"pendingReady,omitempty"`
+	NextReviewAt   time.Time      `json:"nextReviewAt,omitempty"`
+	LastReviewAt   time.Time      `json:"lastReviewAt,omitempty"`
+	LastFinishedAt time.Time      `json:"lastFinishedAt,omitempty"`
+	LastTrigger    string         `json:"lastTrigger,omitempty"`
+	LastStatus     string         `json:"lastStatus,omitempty"`
+	LastError      string         `json:"lastError,omitempty"`
+	LastResponse   string         `json:"lastResponse,omitempty"`
+	LastModel      string         `json:"lastModel,omitempty"`
+	ActiveRun      *ReviewRunInfo `json:"activeRun,omitempty"`
+	Day            string         `json:"day,omitempty"`
+	CountToday     int            `json:"countToday"`
+	PendingReady   []string       `json:"pendingReady,omitempty"`
 }
 
 // ReviewRecord is one agent review attempt (scheduled, event-triggered or manual).
@@ -89,6 +96,13 @@ type ReviewRecord struct {
 	Error      string    `json:"error,omitempty"`
 	Response   string    `json:"response,omitempty"`
 	DurationMS int64     `json:"durationMs,omitempty"`
+	RunID      string    `json:"runId,omitempty"`
+	SessionID  string    `json:"sessionId,omitempty"`
+	Model      string    `json:"model,omitempty"`
+	ModelID    string    `json:"modelId,omitempty"`
+	ProviderID string    `json:"providerId,omitempty"`
+	Variant    string    `json:"variant,omitempty"`
+	PlanIDs    []string  `json:"planIds,omitempty"`
 }
 
 // ReviewSnapshot is the persisted scheduler payload (stored in SQLite settings).
@@ -111,6 +125,8 @@ type ReviewStatus struct {
 	LastStatus      string         `json:"lastStatus,omitempty"`
 	LastError       string         `json:"lastError,omitempty"`
 	LastResponse    string         `json:"lastResponse,omitempty"`
+	LastModel       string         `json:"lastModel,omitempty"`
+	ActiveRun       *ReviewRunInfo `json:"activeRun,omitempty"`
 	CountToday      int            `json:"countToday"`
 	PendingReady    []string       `json:"pendingReady,omitempty"`
 	History         []ReviewRecord `json:"history"`
@@ -118,8 +134,44 @@ type ReviewStatus struct {
 	Context         string         `json:"context,omitempty"`
 }
 
-// ReviewPromptFunc sends a prompt to the agent and returns its text response.
-type ReviewPromptFunc func(ctx context.Context, prompt string) (string, error)
+// ReviewRunInfo describes the chat run started for a review (captured when the
+// chat service begins the prompt, including its pinned model/session).
+type ReviewRunInfo struct {
+	RunID      string    `json:"runId,omitempty"`
+	Model      string    `json:"model,omitempty"`
+	ModelID    string    `json:"modelId,omitempty"`
+	ProviderID string    `json:"providerId,omitempty"`
+	Variant    string    `json:"variant,omitempty"`
+	SessionID  string    `json:"sessionId,omitempty"`
+	StartedAt  time.Time `json:"startedAt,omitempty"`
+}
+
+// ReviewRequest is passed to the prompt executor so it can run the review in
+// the shared chat session with source/trigger metadata.
+type ReviewRequest struct {
+	Source  string
+	Trigger string
+	Prompt  string
+	PlanIDs []string
+	OnStart func(ReviewRunInfo)
+}
+
+// ReviewResponse returns the assistant text and the run metadata captured for
+// this review.
+type ReviewResponse struct {
+	Text       string `json:"text,omitempty"`
+	Model      string `json:"model,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	Variant    string `json:"variant,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	RunID      string `json:"runId,omitempty"`
+	Stopped    bool   `json:"stopped,omitempty"`
+}
+
+// ReviewPromptFunc executes a review prompt in the shared chat/agent session.
+// It must call req.OnStart when the underlying run starts.
+type ReviewPromptFunc func(ctx context.Context, req ReviewRequest) (ReviewResponse, error)
 
 // SummaryFunc returns compact watch-plan lines for review prompts/status.
 type SummaryFunc func() []string
@@ -238,10 +290,19 @@ func (s *Scheduler) SetSettings(in ReviewSettings) ReviewSettings {
 	return normalized
 }
 
+func cloneRunInfo(in *ReviewRunInfo) *ReviewRunInfo {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
 func (s *Scheduler) snapshotLocked() ReviewSnapshot {
 	hist := append([]ReviewRecord(nil), s.history...)
 	state := s.state
 	state.PendingReady = s.pendingListLocked()
+	state.ActiveRun = cloneRunInfo(s.state.ActiveRun)
 	return ReviewSnapshot{Settings: s.settings, State: state, History: hist}
 }
 
@@ -281,6 +342,13 @@ func (s *Scheduler) LoadJSON(raw string) error {
 	snap.Settings = normalizeReviewSettings(snap.Settings)
 	if len(snap.History) > maxReviewHistory {
 		snap.History = snap.History[len(snap.History)-maxReviewHistory:]
+	}
+	if snap.State.ActiveRun != nil {
+		snap.State.ActiveRun = nil
+		if snap.State.LastStatus == "running" {
+			snap.State.LastStatus = "stopped"
+			snap.State.LastError = "interrupted by daemon restart"
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -399,6 +467,8 @@ func (s *Scheduler) Status(ctx context.Context) ReviewStatus {
 		LastStatus:      st.LastStatus,
 		LastError:       st.LastError,
 		LastResponse:    st.LastResponse,
+		LastModel:       st.LastModel,
+		ActiveRun:       cloneRunInfo(st.ActiveRun),
 		CountToday:      st.CountToday,
 		PendingReady:    append([]string(nil), st.PendingReady...),
 		History:         history,
@@ -543,6 +613,18 @@ func (s *Scheduler) RunNow(ctx context.Context) (ReviewRecord, error) {
 	return rec, err
 }
 
+func reviewSourceForTrigger(trigger string) string {
+	switch trigger {
+	case "schedule":
+		return "scheduled_review"
+	case "watch_ready":
+		return "watch_ready_review"
+	case "manual":
+		return "manual_review"
+	}
+	return "scheduled_review"
+}
+
 func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string, bypass bool) (ReviewRecord, bool, error) {
 	s.mu.Lock()
 	now := s.now().UTC()
@@ -567,12 +649,15 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 	id := fmt.Sprintf("rv-%d-%d", now.UnixNano(), s.seq)
 	s.state.LastReviewAt = now
 	s.state.LastTrigger = trigger
-	s.state.CountToday++
 	s.state.LastStatus = "running"
 	s.state.LastError = ""
+	s.state.ActiveRun = &ReviewRunInfo{StartedAt: now}
+	s.state.CountToday++
+	snapStart := s.snapshotLocked()
 	promptFn := s.prompt
 	events, alert := s.events, s.alert
 	s.mu.Unlock()
+	s.persist(snapStart)
 
 	if events != nil {
 		events("agent.review_started", map[string]any{"id": id, "trigger": trigger, "pendingReady": pendingIDs})
@@ -580,24 +665,54 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 
 	prompt := s.BuildReviewPrompt(now, trigger, pendingIDs)
 	start := s.now()
-	var response string
+	var response ReviewResponse
 	var err error
 	if promptFn == nil {
 		err = fmt.Errorf("agent prompt is not configured")
 	} else {
-		response, err = promptFn(ctx, prompt)
+		req := ReviewRequest{
+			Source: reviewSourceForTrigger(trigger), Trigger: trigger, Prompt: prompt, PlanIDs: pendingIDs,
+			OnStart: func(info ReviewRunInfo) {
+				if info.StartedAt.IsZero() {
+					info.StartedAt = start
+				}
+				s.mu.Lock()
+				s.state.ActiveRun = cloneRunInfo(&info)
+				if info.Model != "" {
+					s.state.LastModel = info.Model
+				}
+				snap := s.snapshotLocked()
+				ev := s.events
+				s.mu.Unlock()
+				s.persist(snap)
+				if ev != nil {
+					ev("agent.review_run_started", map[string]any{
+						"id": id, "trigger": trigger, "runId": info.RunID, "model": info.Model,
+						"sessionId": info.SessionID,
+					})
+				}
+			},
+		}
+		response, err = promptFn(ctx, req)
 	}
 	finished := s.now().UTC()
+	stopped := response.Stopped || errors.Is(err, ErrReviewStopped)
 	rec := ReviewRecord{
 		ID: id, Trigger: trigger, StartedAt: now, FinishedAt: finished,
 		DurationMS: finished.Sub(start).Milliseconds(),
+		RunID:      response.RunID, SessionID: response.SessionID,
+		Model: response.Model, ModelID: response.ModelID, ProviderID: response.ProviderID, Variant: response.Variant,
+		PlanIDs: append([]string(nil), pendingIDs...),
 	}
-	if err != nil {
+	switch {
+	case stopped:
+		rec.Status = "stopped"
+	case err != nil:
 		rec.Status = "error"
 		rec.Error = err.Error()
-	} else {
+	default:
 		rec.Status = "done"
-		rec.Response = truncateText(response, 4000)
+		rec.Response = truncateText(response.Text, 4000)
 	}
 
 	s.mu.Lock()
@@ -605,15 +720,29 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 	s.state.LastFinishedAt = finished
 	s.state.LastStatus = rec.Status
 	s.state.LastError = rec.Error
-	if rec.Status == "done" {
-		s.state.LastResponse = truncateText(response, 800)
+	s.state.ActiveRun = nil
+	if rec.Model != "" {
+		s.state.LastModel = rec.Model
+	}
+	switch rec.Status {
+	case "done":
+		s.state.LastResponse = truncateText(response.Text, 800)
 		for _, pid := range pendingIDs {
 			delete(s.pendingReady, pid)
 		}
 		s.state.PendingReady = s.pendingListLocked()
 		s.retryAfter = time.Time{}
 		s.state.NextReviewAt = finished.Add(s.settings.interval())
-	} else {
+	case "stopped":
+		// A user-requested stop clears the reviewed pending plans so they are
+		// not immediately retriggered; the next regular review stays on schedule.
+		for _, pid := range pendingIDs {
+			delete(s.pendingReady, pid)
+		}
+		s.state.PendingReady = s.pendingListLocked()
+		s.retryAfter = time.Time{}
+		s.state.NextReviewAt = finished.Add(s.settings.interval())
+	default:
 		s.retryAfter = finished.Add(s.retryCooldown)
 		s.state.NextReviewAt = finished.Add(s.retryCooldown)
 	}
@@ -627,6 +756,9 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 	s.persist(snap)
 
 	detail := fmt.Sprintf("%s trigger=%s status=%s", id, trigger, rec.Status)
+	if rec.Model != "" {
+		detail += " model=" + rec.Model
+	}
 	if rec.Error != "" {
 		detail += " error=" + truncateText(rec.Error, 200)
 	}
@@ -635,13 +767,22 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 	}
 	if events != nil {
 		eventType := "agent.review_done"
-		if rec.Status != "done" {
+		switch rec.Status {
+		case "stopped":
+			eventType = "agent.review_stopped"
+		case "error":
 			eventType = "agent.review_error"
 		}
-		events(eventType, map[string]any{"id": id, "trigger": trigger, "status": rec.Status, "error": rec.Error})
+		events(eventType, map[string]any{
+			"id": id, "trigger": trigger, "status": rec.Status, "error": rec.Error,
+			"runId": rec.RunID, "model": rec.Model, "sessionId": rec.SessionID,
+		})
 	}
-	if alert != nil && rec.Status != "done" {
+	if alert != nil && rec.Status == "error" {
 		alert("warning", "agent.review_failed", detail)
+	}
+	if rec.Status == "stopped" {
+		err = ErrReviewStopped
 	}
 	return rec, true, err
 }

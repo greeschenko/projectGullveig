@@ -109,8 +109,11 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 		rec, _ := mgr.Get(id)
 		return id, rec.RunID, nil
 	})
-	reviewSched := watch.NewScheduler(func(context.Context, string) (string, error) {
-		return "Decision: wait (test)", nil
+	reviewSched := watch.NewScheduler(func(_ context.Context, req watch.ReviewRequest) (watch.ReviewResponse, error) {
+		if req.OnStart != nil {
+			req.OnStart(watch.ReviewRunInfo{RunID: "cr-test", Model: "Test Model", SessionID: "s1", StartedAt: time.Now()})
+		}
+		return watch.ReviewResponse{Text: "Decision: wait (test)", Model: "Test Model", SessionID: "s1", RunID: "cr-test"}, nil
 	}, func() []string { return watchEng.Summary() })
 	srv.SetWatchEngine(watchEng)
 	srv.SetReviewScheduler(reviewSched)
@@ -160,7 +163,7 @@ func TestMCPToolsListed(t *testing.T) {
 		"get_status", "get_reconcile", "get_audit", "get_trades", "get_equity", "get_decisions",
 		"get_agent_actions", "list_strategies",
 		"list_watch_plans", "create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan",
-		"get_agent_review_status", "set_agent_review_settings", "run_agent_review",
+		"get_agent_review_status", "set_agent_review_settings", "run_agent_review", "stop_agent_analysis",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {

@@ -17,8 +17,15 @@
     const exportBtn = document.getElementById('chat-export');
     const contextEl = document.getElementById('chat-context');
     const quickEl = document.getElementById('chat-quick');
+    const runBanner = document.getElementById('chat-run-banner');
+    const runText = document.getElementById('chat-run-text');
+    const bannerStop = document.getElementById('chat-banner-stop');
+    const currentModelEl = document.getElementById('chat-current-model');
 
-    let state = { available: false, streaming: false, models: [] };
+    let state = {
+      available: false, streaming: false, models: [], selectedModel: null,
+      activeRun: null, localRunId: '', localRunModel: '', globalRuns: new Map(), globalAbort: null,
+    };
     let autoFollow = true;
 
     function setOpen(open) {
@@ -47,6 +54,108 @@
       const o = Object.assign({ credentials: 'same-origin' }, opts || {});
       o.headers = Object.assign({ 'Content-Type': 'application/json' }, opts && opts.headers ? opts.headers : {});
       return fetch('/api' + path, o);
+    }
+
+    function isReviewSource(source) {
+      return source === 'scheduled_review' || source === 'watch_ready_review' || source === 'manual_review';
+    }
+
+    function sourceLabel(source) {
+      if (source === 'watch_ready_review') return 'Watch-ready review';
+      if (source === 'manual_review') return 'Manual review';
+      return 'Scheduled review';
+    }
+
+    function triggerLabel(trigger) {
+      if (trigger === 'schedule') return 'periodic schedule';
+      if (trigger === 'watch_ready') return 'watch plan ready';
+      if (trigger === 'manual') return 'review now';
+      return trigger || '';
+    }
+
+    function modelLabelFromRun(run) {
+      if (!run) return '';
+      const model = run.model || run.Model || {};
+      const id = model.id || model.ID || run.model_id || run.modelId || '';
+      const provider = model.provider_id || model.providerId || run.provider_id || run.providerId || '';
+      const variant = model.variant || model.Variant || run.variant || '';
+      const name = run.model_name || run.modelName || run.ModelName || '';
+      let label = name || id;
+      if (!label) return '';
+      if (name && id && name !== id) label = name + ' (' + id + ')';
+      if (provider) label += ' · ' + provider;
+      if (variant) label += ' [' + variant + ']';
+      return label;
+    }
+
+    function modelLabelFromMessage(m) {
+      if (!m) return '';
+      return modelLabelFromRun({ model: m.model, model_name: m.model_name, run_id: m.run_id });
+    }
+
+    function modelLabelFromCatalog(models, current) {
+      if (!current) return '';
+      const id = current.ID || current.id || '';
+      const provider = current.ProviderID || current.provider_id || '';
+      const variant = current.Variant || current.variant || '';
+      const match = (models || []).find((m) => (m.id === id || m.model_id === id) && (!provider || m.provider_id === provider));
+      return modelLabelFromRun({ model: { id, provider_id: provider, variant }, model_name: match ? match.name : '' });
+    }
+
+    function isBusy() {
+      return !!state.streaming || !!state.activeRun;
+    }
+
+    function applyBusyState() {
+      const busy = isBusy();
+      if (sendBtn) sendBtn.disabled = busy || !state.available;
+      if (input) input.disabled = busy || !state.available;
+      if (stopBtn) stopBtn.disabled = !busy || !state.available;
+      if (bannerStop) {
+        bannerStop.hidden = !state.activeRun;
+        bannerStop.disabled = !state.activeRun;
+      }
+    }
+
+    function setRunBanner(text, show) {
+      if (!runBanner) return;
+      runBanner.hidden = !show;
+      if (runText) runText.textContent = show ? (text || '') : '';
+    }
+
+    function renderRunBanner() {
+      if (state.activeRun) {
+        const run = state.activeRun;
+        const label = sourceLabel(run.source);
+        const model = modelLabelFromRun(run);
+        const parts = [label + ' in progress'];
+        if (model) parts.push(model);
+        if (run.session_id || run.sessionId) parts.push('session ' + (run.session_id || run.sessionId));
+        setRunBanner(parts.join(' · '), true);
+        if (bannerStop) {
+          bannerStop.hidden = false;
+          bannerStop.disabled = false;
+        }
+      } else if (state.streaming) {
+        const parts = ['Assistant is replying…'];
+        if (state.localRunModel) parts.push(state.localRunModel);
+        setRunBanner(parts.join(' · '), true);
+        if (bannerStop) bannerStop.hidden = true;
+      } else {
+        setRunBanner('', false);
+      }
+    }
+
+    function setActiveRun(run) {
+      state.activeRun = run || null;
+      renderRunBanner();
+      applyBusyState();
+    }
+
+    function updateModelBadge(text, title) {
+      if (!currentModelEl) return;
+      currentModelEl.textContent = text ? 'Model: ' + text : '';
+      currentModelEl.title = title || 'Current session model';
     }
 
     async function refreshChatContext() {
@@ -272,10 +381,13 @@
       const author = document.createElement('span');
       author.className = 'chat-author';
       author.textContent = role === 'user' ? 'You' : 'Gullveig';
+      const modelTag = document.createElement('span');
+      modelTag.className = 'chat-model-tag';
       const when = document.createElement('span');
       when.className = 'chat-time';
       when.textContent = formatTime(o.time);
       meta.appendChild(author);
+      meta.appendChild(modelTag);
       meta.appendChild(when);
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
@@ -300,7 +412,102 @@
       wrap.appendChild(avatar);
       wrap.appendChild(body);
       messagesEl.appendChild(wrap);
-      return { wrap, body, bubbleEl, segmentsEl, role, segments: [], pending: false };
+      const bubble = { wrap, body, bubbleEl, segmentsEl, role, segments: [], pending: false, modelTag };
+      updateBubbleModel(bubble, o.modelLabel, o.modelTitle);
+      return bubble;
+    }
+
+    function updateBubbleModel(bubble, label, title) {
+      if (!bubble || !bubble.modelTag) return;
+      if (label) {
+        bubble.modelTag.textContent = label;
+        bubble.modelTag.title = title || ('Model used: ' + label);
+        bubble.modelTag.hidden = false;
+      } else {
+        bubble.modelTag.textContent = '';
+        bubble.modelTag.hidden = true;
+      }
+    }
+
+    function setReviewCardStatus(card, status) {
+      if (!card || !card.badge) return;
+      const map = {
+        running: { text: 'running', cls: 'neutral' },
+        done: { text: 'done', cls: 'ok' },
+        stopped: { text: 'stopped', cls: 'warn' },
+        error: { text: 'error', cls: 'crit' },
+        logged: { text: 'logged', cls: 'neutral' },
+      };
+      const info = map[status] || { text: status || 'logged', cls: 'neutral' };
+      card.badge.className = 'badge ' + info.cls + ' chat-review-status';
+      card.badge.textContent = info.text;
+    }
+
+    function createReviewCard(opts) {
+      const o = opts || {};
+      const wrap = document.createElement('div');
+      wrap.className = 'chat-msg review-event';
+      const avatar = document.createElement('div');
+      avatar.className = 'chat-avatar review-avatar';
+      avatar.textContent = '⏱';
+      const body = document.createElement('div');
+      body.className = 'chat-body';
+      const meta = document.createElement('div');
+      meta.className = 'chat-meta';
+      const author = document.createElement('span');
+      author.className = 'chat-author';
+      author.textContent = 'Scheduled review';
+      const badge = document.createElement('span');
+      badge.className = 'badge neutral chat-review-status';
+      badge.textContent = 'running';
+      const modelTag = document.createElement('span');
+      modelTag.className = 'chat-model-tag';
+      const when = document.createElement('span');
+      when.className = 'chat-time';
+      when.textContent = formatTime(o.time);
+      meta.appendChild(author);
+      meta.appendChild(badge);
+      meta.appendChild(modelTag);
+      meta.appendChild(when);
+      const bubble = document.createElement('div');
+      bubble.className = 'chat-bubble review-bubble';
+      const title = document.createElement('div');
+      title.className = 'chat-review-title';
+      title.textContent = 'Autonomous market & watch-plan review';
+      const details = document.createElement('div');
+      details.className = 'chat-review-details';
+      bubble.appendChild(title);
+      bubble.appendChild(details);
+      body.appendChild(meta);
+      body.appendChild(bubble);
+      wrap.appendChild(avatar);
+      wrap.appendChild(body);
+      messagesEl.appendChild(wrap);
+      return { wrap, badge, modelTag, details, bubble };
+    }
+
+    function setReviewCard(card, run) {
+      if (!card || !run) return;
+      const label = sourceLabel(run.source);
+      if (card.wrap && card.wrap.querySelector) {
+        const author = card.wrap.querySelector('.chat-author');
+        if (author) author.textContent = label;
+      }
+      setReviewCardStatus(card, run.status || (run.id ? 'running' : 'logged'));
+      const model = modelLabelFromRun(run);
+      if (card.modelTag) {
+        card.modelTag.textContent = model;
+        card.modelTag.title = model ? ('Model used: ' + model) : '';
+        card.modelTag.hidden = !model;
+      }
+      if (card.details) {
+        const parts = [];
+        if (run.trigger) parts.push('trigger: ' + triggerLabel(run.trigger));
+        const session = run.session_id || run.sessionId || '';
+        if (session) parts.push('session: ' + session);
+        if (Array.isArray(run.plan_ids) && run.plan_ids.length) parts.push('plans: ' + run.plan_ids.join(', '));
+        card.details.textContent = parts.join(' · ');
+      }
     }
 
     function appendText(bubble, text, isError) {
@@ -437,8 +644,10 @@
     }
 
     function renderModel(options, current) {
+      state.models = options || [];
+      state.selectedModel = current || null;
       modelSel.innerHTML = '';
-      (options || []).forEach((m) => {
+      state.models.forEach((m) => {
         const o = document.createElement('option');
         o.value = JSON.stringify({ id: m.id, provider_id: m.provider_id, variant: m.variant || '' });
         o.textContent = (m.name || m.id) + (m.variant ? ' (' + m.variant + ')' : '');
@@ -447,12 +656,14 @@
         }
         modelSel.appendChild(o);
       });
-      modelSel.style.display = (options || []).length > 1 ? '' : 'none';
+      modelSel.style.display = state.models.length > 1 ? '' : 'none';
+      updateModelBadge(modelLabelFromCatalog(state.models, current), 'Current session model');
     }
 
     function renderBootstrap(data) {
       const st = data.status || {};
       state.available = !!st.available;
+      state.globalRuns.clear();
       modelSel.innerHTML = '';
       if (!state.available) {
         setStatus('unavailable', 'crit');
@@ -462,27 +673,39 @@
           appendError(b, msg);
           renderBubble(b);
         }
-        sendBtn.disabled = true;
-        stopBtn.disabled = true;
-        input.disabled = true;
+        setActiveRun(null);
+        applyBusyState();
         return;
       }
       setStatus('ready', 'ok');
-      input.disabled = false;
-      sendBtn.disabled = false;
-      stopBtn.disabled = true;
       renderModel(data.models, data.model || (data.session && data.session.model));
       if (data.session) {
         panel.title = 'workspace: ' + (st.workspace || '') + ' · session: ' + data.session.id;
       }
       (data.messages || []).forEach((m) => {
-        const bubble = createBubble(m.role || 'assistant', { time: m.created_at });
+        if (isReviewSource(m.source)) {
+          const card = createReviewCard({ time: m.created_at });
+          setReviewCard(card, {
+            source: m.source, trigger: m.trigger, status: m.status || 'done',
+            model: m.model, model_name: m.model_name, session_id: m.session_id, id: m.run_id,
+          });
+          return;
+        }
+        const bubble = createBubble(m.role || 'assistant', {
+          time: m.created_at, modelLabel: modelLabelFromMessage(m),
+        });
         bubble.segments = messageSegments(m);
         renderBubble(bubble);
       });
       if (!(data.messages || []).length) {
         addMessage('assistant', 'Ready to help. Ask what to do with bots or the market.');
       }
+      if (st.active_run && st.active_run.source !== 'user') {
+        handleGlobalRunStart(st.active_run);
+      } else {
+        setActiveRun(null);
+      }
+      applyBusyState();
       setAutoFollow(true);
       const jump = () => scrollToLatest('auto');
       requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
@@ -511,9 +734,8 @@
 
     function setStreaming(on) {
       state.streaming = on;
-      sendBtn.disabled = on || !state.available;
-      stopBtn.disabled = !on;
-      input.disabled = on || !state.available;
+      renderRunBanner();
+      applyBusyState();
     }
 
     function handleSSEBlock(block, bubble) {
@@ -528,14 +750,48 @@
       let payload;
       try { payload = JSON.parse(dataLines.join('\n')); } catch (_) { return false; }
       const type = payload.type || evName;
-      if (type === 'delta') {
+      if (type === 'run_started' || type === 'run_state') {
+        const run = payload.run;
+        if (run) {
+          state.localRunId = run.id || '';
+          state.localRunModel = modelLabelFromRun(run);
+          if (bubble) {
+            bubble.runId = run.id || '';
+            bubble.runSource = run.source || 'user';
+            updateBubbleModel(bubble, state.localRunModel, 'Model used for this reply');
+          }
+          renderRunBanner();
+          applyBusyState();
+        }
+      } else if (type === 'delta') {
         appendText(bubble, payload.text || '');
       } else if (type === 'tool') {
         upsertTool(bubble, payload.tool);
       } else if (type === 'permission') {
         addPermission(payload.permission || payload);
+      } else if (type === 'stopped') {
+        if (bubble) bubble.stopped = true;
       } else if (type === 'error') {
         appendError(bubble, '⚠ ' + (payload.error || 'error'));
+      } else if (type === 'run_finished') {
+        const run = payload.run;
+        if (run && bubble) {
+          const label = modelLabelFromRun(run);
+          if (label) updateBubbleModel(bubble, label, 'Model used for this reply');
+          if (run.status === 'stopped' && !bubble.stoppedNote) {
+            bubble.stoppedNote = true;
+            const has = (bubble.segments || []).length > 0;
+            appendText(bubble, (has ? '\n\n' : '') + '_Stopped by user._');
+          }
+          bubble.runStatus = run.status || '';
+          scheduleRender(bubble);
+        }
+        if (state.localRunId && (!run || !run.id || state.localRunId === run.id)) {
+          state.localRunId = '';
+          state.localRunModel = '';
+          renderRunBanner();
+          applyBusyState();
+        }
       } else if (type === 'done') {
         renderBubble(bubble);
         return true;
@@ -544,12 +800,14 @@
     }
 
     async function sendPrompt(text) {
-      if (state.streaming || !text.trim()) return;
+      if (isBusy() || !text.trim()) return;
       setAutoFollow(true);
       addMessage('user', text);
       const bubble = createBubble('assistant');
       renderBubble(bubble);
       afterContentChange();
+      state.localRunId = '';
+      state.localRunModel = '';
       setStreaming(true);
       try {
         const res = await api('/chat/messages', { method: 'POST', body: JSON.stringify({ text }) });
@@ -577,6 +835,8 @@
         appendError(bubble, '⚠ ' + (e.message || e));
       } finally {
         renderBubble(bubble);
+        state.localRunId = '';
+        state.localRunModel = '';
         setStreaming(false);
         refreshChatContext();
         input.focus();
@@ -592,6 +852,7 @@
 
     form.addEventListener('submit', (e) => {
       e.preventDefault();
+      if (isBusy()) return;
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
@@ -604,13 +865,30 @@
         form.requestSubmit();
       }
     });
-    stopBtn.addEventListener('click', async () => {
-      try { await api('/chat/stop', { method: 'POST', body: '{}' }); } catch (_) {}
-    });
+    async function stopActiveAnalysis() {
+      if (stopBtn) stopBtn.disabled = true;
+      if (bannerStop) bannerStop.disabled = true;
+      try {
+        await api('/chat/stop', { method: 'POST', body: '{}' });
+      } catch (_) {}
+      setTimeout(async () => {
+        try {
+          const res = await api('/chat/status');
+          if (!res.ok) return;
+          const st = await res.json();
+          if (!st.active_run && !state.streaming) {
+            setActiveRun(null);
+            applyBusyState();
+          }
+        } catch (_) {}
+      }, 1500);
+    }
+    if (stopBtn) stopBtn.addEventListener('click', stopActiveAnalysis);
+    if (bannerStop) bannerStop.addEventListener('click', stopActiveAnalysis);
     if (quickEl) {
       quickEl.addEventListener('click', (e) => {
         const b = e.target instanceof Element ? e.target.closest('button[data-prompt]') : null;
-        if (!b || state.streaming) return;
+        if (!b || isBusy()) return;
         sendPrompt(b.dataset.prompt || b.textContent || '');
       });
     }
@@ -618,7 +896,7 @@
       exportBtn.addEventListener('click', () => {
         const lines = [];
         messagesEl.querySelectorAll('.chat-msg').forEach((el) => {
-          const role = el.classList.contains('user') ? 'You' : 'Assistant';
+          const role = el.classList.contains('user') ? 'You' : (el.classList.contains('review-event') ? 'Scheduled review' : 'Assistant');
           const body = el.querySelector('.chat-bubble');
           if (body) lines.push(role + ':\n' + (body.innerText || '').trim());
         });
@@ -635,7 +913,7 @@
     }
     if (resetBtn) {
       resetBtn.addEventListener('click', async () => {
-        if (state.streaming) return;
+        if (isBusy()) return;
         if (!window.confirm('Start a new chat? The panel will clear; previous messages stay in the old session history.')) return;
         resetBtn.disabled = true;
         try {
@@ -658,12 +936,130 @@
       modelSel.addEventListener('change', async () => {
         try {
           const ref = JSON.parse(modelSel.value);
-          await api('/chat/model', { method: 'POST', body: JSON.stringify(ref) });
+          const res = await api('/chat/model', { method: 'POST', body: JSON.stringify(ref) });
+          if (res.ok) {
+            state.selectedModel = ref;
+            updateModelBadge(modelLabelFromCatalog(state.models, ref), 'Current session model');
+          }
         } catch (_) {}
       });
     }
 
+    function parseSSEPayload(block) {
+      let evName = 'message';
+      const dataLines = [];
+      String(block || '').split('\n').forEach((line) => {
+        if (line.startsWith('event:')) evName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      });
+      if (!dataLines.length) return null;
+      try {
+        const payload = JSON.parse(dataLines.join('\n'));
+        return { type: payload.type || evName, payload };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function handleGlobalRunStart(run) {
+      if (!run || !run.id || run.source === 'user') return;
+      let entry = state.globalRuns.get(run.id);
+      if (!entry) {
+        const card = createReviewCard({ time: run.started_at });
+        const bubble = createBubble('assistant', { modelLabel: modelLabelFromRun(run) });
+        bubble.runId = run.id;
+        bubble.runSource = run.source;
+        renderBubble(bubble);
+        entry = { run, card, bubble };
+        state.globalRuns.set(run.id, entry);
+        afterContentChange();
+      } else {
+        entry.run = Object.assign({}, entry.run, run);
+      }
+      setReviewCard(entry.card, entry.run);
+      updateBubbleModel(entry.bubble, modelLabelFromRun(entry.run));
+      if (entry.run.status === 'running' || !run.status) {
+        setActiveRun(entry.run);
+      }
+    }
+
+    function handleGlobalRunEvent(type, payload) {
+      if (!payload) return;
+      const run = payload.run || null;
+      if (type === 'run_started' || type === 'run_state') {
+        if (run) handleGlobalRunStart(run);
+        return;
+      }
+      if (type === 'run_finished') {
+        if (!run) return;
+        let entry = state.globalRuns.get(run.id);
+        if (!entry && isReviewSource(run.source)) {
+          handleGlobalRunStart(run);
+          entry = state.globalRuns.get(run.id);
+        }
+        if (!entry) return;
+        entry.run = Object.assign({}, entry.run, run);
+        setReviewCard(entry.card, entry.run);
+        updateBubbleModel(entry.bubble, modelLabelFromRun(entry.run));
+        if (run.status === 'stopped') {
+          const has = (entry.bubble.segments || []).length > 0;
+          appendText(entry.bubble, (has ? '\n\n' : '') + '_Stopped by user._');
+        } else if (run.status === 'error' && run.error && !(entry.bubble.segments || []).length) {
+          appendError(entry.bubble, '⚠ ' + run.error);
+        }
+        renderBubble(entry.bubble);
+        if (state.activeRun && state.activeRun.id === run.id) setActiveRun(null);
+        afterContentChange();
+        state.globalRuns.delete(run.id);
+        refreshChatContext();
+        return;
+      }
+      const runId = payload.run_id || payload.runId || (run && run.id) || '';
+      const entry = runId ? state.globalRuns.get(runId) : null;
+      if (!entry) return;
+      if (type === 'delta') {
+        appendText(entry.bubble, payload.text || '');
+      } else if (type === 'tool') {
+        upsertTool(entry.bubble, payload.tool);
+      } else if (type === 'permission') {
+        addPermission(payload.permission || payload);
+      } else if (type === 'error') {
+        appendError(entry.bubble, '⚠ ' + (payload.error || 'error'));
+      }
+    }
+
+    async function connectChatEvents() {
+      if (state.globalAbort) {
+        try { state.globalAbort.abort(); } catch (_) {}
+      }
+      const ac = new AbortController();
+      state.globalAbort = ac;
+      try {
+        const res = await fetch('/api/chat/events', { credentials: 'same-origin', signal: ac.signal });
+        if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            const parsed = parseSSEPayload(block);
+            if (parsed) handleGlobalRunEvent(parsed.type, parsed.payload);
+          }
+        }
+      } catch (_) {}
+      if (!ac.signal.aborted) {
+        setTimeout(() => { if (state.globalAbort === ac) connectChatEvents(); }, 2000);
+      }
+    }
+
     bootstrapChat();
+    connectChatEvents();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

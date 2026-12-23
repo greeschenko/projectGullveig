@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"greeschenko/projectGullveig/internal/analytics"
@@ -26,28 +29,34 @@ import (
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/watch"
 	"greeschenko/projectGullveig/internal/web"
-	"sync"
 )
 
 // demoChatBackend is an in-memory chat backend for e2e tests (no OpenCode).
 type demoChatBackend struct {
-	mu       sync.Mutex
-	model    chat.ModelRef
-	messages []chat.Message
+	mu          sync.Mutex
+	model       chat.ModelRef
+	messages    []chat.Message
+	interrupted bool
 }
 
 func (d *demoChatBackend) Status(context.Context) (*chat.Status, error) {
-	return &chat.Status{Available: true, Workspace: ".webdemo-chat", SessionID: "demo-session"}, nil
+	st := chat.Status{Available: true, Workspace: ".webdemo-chat", SessionID: "demo-session"}
+	return &st, nil
 }
 func (d *demoChatBackend) EnsureSession(context.Context) (*chat.Session, error) {
 	return &chat.Session{ID: "demo-session", Title: "Demo chat", Agent: "gullveig-trader"}, nil
 }
 func (d *demoChatBackend) Models(context.Context) ([]chat.Model, *chat.ModelRef, error) {
-	m := &d.model
-	if m.ID == "" {
-		*m = chat.ModelRef{ID: "demo-model", ProviderID: "demo"}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.model.ID == "" {
+		d.model = chat.ModelRef{ID: "demo-model", ProviderID: "demo"}
 	}
-	return []chat.Model{{ID: "demo-model", ProviderID: "demo", ModelID: "demo-model", Name: "Demo Model"}}, m, nil
+	m := d.model
+	return []chat.Model{
+		{ID: "demo-model", ProviderID: "demo", ModelID: "demo-model", Name: "Demo Model"},
+		{ID: "demo-pro", ProviderID: "demo", ModelID: "demo-pro", Name: "Demo Pro"},
+	}, &m, nil
 }
 func (d *demoChatBackend) SetModel(_ context.Context, ref chat.ModelRef) error {
 	d.mu.Lock()
@@ -62,7 +71,89 @@ func (d *demoChatBackend) Messages(context.Context) ([]chat.Message, error) {
 	copy(out, d.messages)
 	return out, nil
 }
-func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.Event)) error {
+
+func demoIsSlow(text string) bool {
+	t := strings.ToLower(text)
+	return strings.HasPrefix(strings.TrimSpace(text), "[SCHEDULED AGENT REVIEW") ||
+		strings.Contains(t, "long analysis") || strings.Contains(t, "slow analysis")
+}
+
+func (d *demoChatBackend) setInterrupted(v bool) {
+	d.mu.Lock()
+	d.interrupted = v
+	d.mu.Unlock()
+}
+func (d *demoChatBackend) wasInterrupted() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.interrupted
+}
+
+func (d *demoChatBackend) promptSlow(ctx context.Context, text string, emit func(chat.Event)) error {
+	scheduled := strings.HasPrefix(strings.TrimSpace(text), "[SCHEDULED AGENT REVIEW")
+	reply := "Decision: wait — scheduled review sees no qualifying setup yet. Watching conditions."
+	if !scheduled {
+		reply = "Long analysis complete: **wait** — conditions are still mixed and no bot was started."
+	}
+	tool := chat.Tool{ID: "slow-1", Name: "gullveig_get_status", Status: "running"}
+	emit(chat.Event{Type: "tool", Tool: &tool})
+	emit(chat.Event{Type: "delta", Text: ""})
+	chunks := []string{}
+	for rest := reply; rest != ""; {
+		n := 12
+		if len(rest) < n {
+			n = len(rest)
+		}
+		chunks = append(chunks, rest[:n])
+		rest = rest[n:]
+	}
+	var assistant strings.Builder
+	stopped := false
+	for _, chunk := range chunks {
+		select {
+		case <-ctx.Done():
+			stopped = true
+		case <-time.After(180 * time.Millisecond):
+		}
+		if stopped || d.wasInterrupted() {
+			stopped = true
+			break
+		}
+		assistant.WriteString(chunk)
+		emit(chat.Event{Type: "delta", Text: chunk})
+	}
+	toolDone := chat.Tool{ID: "slow-1", Name: "gullveig_get_status", Status: "done"}
+	if stopped || d.wasInterrupted() {
+		toolDone.Status = "error"
+	}
+	emit(chat.Event{Type: "tool", Tool: &toolDone})
+	assistantText := assistant.String()
+	if stopped {
+		if assistantText != "" {
+			assistantText += "\n\n_Stopped by user._"
+		} else {
+			assistantText = "_Stopped by user._"
+		}
+	}
+	d.mu.Lock()
+	d.messages = append(d.messages,
+		chat.Message{ID: fmt.Sprintf("u-%d", len(d.messages)+1), Role: "user", Text: text, CreatedAt: time.Now().UnixMilli(), Parts: []chat.MessagePart{{Type: "text", Text: text}}},
+		chat.Message{ID: fmt.Sprintf("a-%d", len(d.messages)+1), Role: "assistant", Text: assistantText, CreatedAt: time.Now().UnixMilli(), Parts: []chat.MessagePart{{Type: "text", Text: assistantText}}},
+	)
+	d.mu.Unlock()
+	if stopped {
+		emit(chat.Event{Type: "error", Error: "Interrupted"})
+		return nil
+	}
+	emit(chat.Event{Type: "done"})
+	return nil
+}
+
+func (d *demoChatBackend) Prompt(ctx context.Context, text string, emit func(chat.Event)) error {
+	d.setInterrupted(false)
+	if demoIsSlow(text) {
+		return d.promptSlow(ctx, text, emit)
+	}
 	tools := []chat.Tool{
 		{ID: "c1", Name: "gullveig_get_status", Status: "done"},
 		{ID: "c2", Name: "gullveig_start_bot", Status: "error"},
@@ -79,11 +170,11 @@ func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.
 	}
 	d.mu.Lock()
 	d.messages = append(d.messages,
-		chat.Message{ID: "u-1", Role: "user", Text: text, Parts: []chat.MessagePart{{Type: "text", Text: text}}},
+		chat.Message{ID: "u-1", Role: "user", Text: text, CreatedAt: time.Now().UnixMilli(), Parts: []chat.MessagePart{{Type: "text", Text: text}}},
 		chat.Message{
 			ID: "a-1", Role: "assistant",
 			Text:  "**Demo reply:** `" + text + "`\n\n\n\n- tool card works\n\n```\nstatus = ok\n```",
-			Tools: tools, Parts: parts,
+			Tools: tools, Parts: parts, CreatedAt: time.Now().UnixMilli(),
 		},
 	)
 	d.mu.Unlock()
@@ -102,11 +193,15 @@ func (d *demoChatBackend) Prompt(_ context.Context, text string, emit func(chat.
 	emit(chat.Event{Type: "done"})
 	return nil
 }
-func (d *demoChatBackend) Interrupt(context.Context) error                       { return nil }
+func (d *demoChatBackend) Interrupt(context.Context) error {
+	d.setInterrupted(true)
+	return nil
+}
 func (d *demoChatBackend) ReplyPermission(context.Context, string, string) error { return nil }
 func (d *demoChatBackend) ResetSession(context.Context) (*chat.Session, error) {
 	d.mu.Lock()
 	d.messages = nil
+	d.interrupted = false
 	d.mu.Unlock()
 	return &chat.Session{ID: "demo-session", Title: "Demo chat", Agent: "gullveig-trader"}, nil
 }
@@ -213,7 +308,9 @@ func main() {
 	apiSrv.SetBus(bus)
 	apiSrv.SetSymbols([]string{"ETHUSDT", "BTCUSDT"})
 	apiSrv.SetKlines(mock.GetKlines)
-	apiSrv.SetChat(chat.NewService(&demoChatBackend{}))
+	chatSvc := chat.NewService(&demoChatBackend{})
+	chatSvc.SetRunSaver(func([]chat.Run) error { return nil })
+	apiSrv.SetChat(chatSvc)
 	apiSrv.SetTracker(tracker)
 	apiSrv.SetForwardRegistry(forwardReg)
 	apiSrv.SetAudit(func(limit int) (any, error) { return auditRows, nil })
@@ -245,8 +342,44 @@ func main() {
 		}
 		return id, runID, nil
 	})
-	reviewSched := watch.NewScheduler(func(context.Context, string) (string, error) {
-		return "Decision: wait — demo review confirmed the watch plan is still waiting for conditions.", nil
+	demoRunInfo := func(r chat.Run) watch.ReviewRunInfo {
+		info := watch.ReviewRunInfo{RunID: r.ID, Model: r.ModelName, SessionID: r.SessionID, StartedAt: r.StartedAt}
+		if r.Model != nil {
+			info.ModelID, info.ProviderID, info.Variant = r.Model.ID, r.Model.ProviderID, r.Model.Variant
+		}
+		if info.Model == "" {
+			info.Model = r.ModelLabel()
+		}
+		return info
+	}
+	reviewSched := watch.NewScheduler(func(ctx context.Context, req watch.ReviewRequest) (watch.ReviewResponse, error) {
+		var sb strings.Builder
+		run, err := chatSvc.Run(ctx, chat.RunRequest{
+			Source: req.Source, Trigger: req.Trigger, PlanIDs: req.PlanIDs, Text: req.Prompt,
+			Emit: func(ev chat.Event) {
+				if ev.Type == "delta" || ev.Type == "text" {
+					sb.WriteString(ev.Text)
+				}
+			},
+			OnStart: func(r chat.Run) {
+				if req.OnStart != nil {
+					req.OnStart(demoRunInfo(r))
+				}
+			},
+		})
+		info := demoRunInfo(run)
+		resp := watch.ReviewResponse{
+			Text: run.Text, Model: info.Model, ModelID: info.ModelID, ProviderID: info.ProviderID,
+			Variant: info.Variant, SessionID: info.SessionID, RunID: info.RunID,
+			Stopped: run.Status == chat.RunStatusStopped,
+		}
+		if resp.Text == "" {
+			resp.Text = sb.String()
+		}
+		if errors.Is(err, chat.ErrInterrupted) {
+			return resp, watch.ErrReviewStopped
+		}
+		return resp, err
 	}, func() []string { return watchEng.Summary() })
 	reviewSched.SetContext(func() string {
 		return fmt.Sprintf("mode=testnet halted=%t bots=%d availableQuote=%.2f", mgr.Halted(), len(mgr.List()), mgr.AvailableQuote())

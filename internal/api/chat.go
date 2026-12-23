@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"greeschenko/projectGullveig/internal/chat"
 )
@@ -83,25 +84,103 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
 
-	err = s.chatSvc.Prompt(r.Context(), text, func(ev chat.Event) {
-		payload, err := json.Marshal(ev)
-		if err != nil {
-			return
-		}
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload); err != nil {
-			return
-		}
-		flusher.Flush()
-	})
-	if err != nil && r.Context().Err() == nil {
+	err = func() error {
+		_, runErr := s.chatSvc.Run(r.Context(), chat.RunRequest{
+			Source: chat.RunSourceUser, Text: text,
+			Emit: func(ev chat.Event) {
+				payload, err := json.Marshal(ev)
+				if err != nil {
+					return
+				}
+				if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload); err != nil {
+					return
+				}
+				flusher.Flush()
+			},
+		})
+		return runErr
+	}()
+	if err != nil && r.Context().Err() == nil && !errors.Is(err, chat.ErrInterrupted) {
 		evType := "error"
-		if errors.Is(err, chat.ErrBusy) {
-			evType = "error"
-		}
 		payload, _ := json.Marshal(chat.Event{Type: evType, Error: err.Error()})
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evType, payload)
 		flusher.Flush()
 	}
+}
+
+// handleChatEvents streams live chat/agent run events for all sources,
+// including scheduled/automatic reviews, to the chat panel.
+func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
+	if s.chatSvc == nil {
+		writeError(w, http.StatusNotImplemented, "chat is not configured")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, ": connected\n\n")
+	flusher.Flush()
+
+	ch, unsub := s.chatSvc.Subscribe()
+	defer unsub()
+
+	writeEvent := func(ev chat.Event) bool {
+		payload, err := json.Marshal(ev)
+		if err != nil {
+			return true
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	if active := s.chatSvc.ActiveRun(); active != nil {
+		if !writeEvent(chat.Event{Type: "run_state", RunID: active.ID, Run: active}) {
+			return
+		}
+	}
+	keep := time.NewTicker(20 * time.Second)
+	defer keep.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if !writeEvent(ev) {
+				return
+			}
+		case <-keep.C:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+// handleChatRuns returns the active chat run and recent run metadata (source,
+// session id, pinned model, status).
+func (s *Server) handleChatRuns(w http.ResponseWriter, r *http.Request) {
+	if s.chatSvc == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"active": nil, "runs": []chat.Run{}})
+		return
+	}
+	var active any
+	if a := s.chatSvc.ActiveRun(); a != nil {
+		active = a
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"active": active, "runs": s.chatSvc.Runs()})
 }
 
 func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {

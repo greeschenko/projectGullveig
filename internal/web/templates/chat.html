@@ -5,7 +5,7 @@
     <div class="chat-head-avatar">✦</div>
     <div class="chat-head-info">
       <strong>Gullveig assistant</strong>
-      <div class="chat-head-sub"><span id="chat-status" class="badge info">loading…</span></div>
+      <div class="chat-head-sub"><span id="chat-status" class="badge info">loading…</span><span id="chat-current-model" class="chat-model-badge"></span></div>
     </div>
     <select id="chat-model" class="chat-model" title="Model"></select>
     <button id="chat-export" type="button" class="chat-reset" title="Export conversation" aria-label="Export conversation">⇩</button>
@@ -13,6 +13,10 @@
     <button id="chat-close" type="button" class="chat-close" title="Close" aria-label="Close chat">×</button>
   </div>
   <div id="chat-context" class="chat-context">Loading current bot status…</div>
+  <div id="chat-run-banner" class="chat-run-banner" hidden>
+    <span id="chat-run-text"></span>
+    <button id="chat-banner-stop" type="button" class="small danger">Stop analysis</button>
+  </div>
   <div class="chat-messages-wrap">
     <div id="chat-messages" class="chat-messages"></div>
     <button id="chat-latest" class="chat-latest" type="button" hidden>↓ Latest</button>
@@ -29,7 +33,7 @@
       <textarea id="chat-input" rows="1" placeholder="Message the assistant…" autocomplete="off"></textarea>
       <div class="chat-actions">
         <button id="chat-send" type="submit">Send</button>
-        <button id="chat-stop" type="button" class="danger" disabled>Stop</button>
+        <button id="chat-stop" type="button" class="danger" disabled>Stop analysis</button>
       </div>
     </div>
     <div class="chat-hint">Enter to send · Shift+Enter for a new line</div>

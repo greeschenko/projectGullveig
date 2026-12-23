@@ -190,6 +190,22 @@ func (s *Server) handlePutAgentReviewSettings(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "status": s.reviewSched.Status(r.Context())})
 }
 
+// handleStopAgentReview stops the active chat/review run (automatic review or
+// manual prompt) in the shared session.
+func (s *Server) handleStopAgentReview(w http.ResponseWriter, r *http.Request) {
+	if s.chatSvc == nil {
+		writeError(w, http.StatusNotImplemented, "chat is not configured")
+		return
+	}
+	active := s.chatSvc.ActiveRun() != nil
+	if err := s.chatSvc.Stop(r.Context()); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.publish("agent.review_stop_requested", withDecisionID(map[string]any{"active": active}, decisionIDFromRequest(r)))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": active})
+}
+
 func (s *Server) handleRunAgentReview(w http.ResponseWriter, r *http.Request) {
 	if s.reviewSched == nil {
 		writeError(w, http.StatusNotImplemented, "review scheduler not configured")

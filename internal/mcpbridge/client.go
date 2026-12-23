@@ -310,6 +310,20 @@ func (c *Client) RunAgentReviewNow(ctx context.Context) (map[string]any, error) 
 	return out, nil
 }
 
+// StopAgentAnalysis interrupts the active automatic or manual chat/review run.
+func (c *Client) StopAgentAnalysis(ctx context.Context) (map[string]any, error) {
+	status, data, err := c.do(ctx, http.MethodPost, "/agent/review/stop", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
 // AllocateBase market-buys base with quote from the free quote budget.
 func (c *Client) AllocateBase(ctx context.Context, symbol string, quoteAmount float64) (map[string]any, error) {
 	status, data, err := c.do(ctx, http.MethodPost, "/base/allocate", map[string]any{"symbol": symbol, "quoteAmount": quoteAmount})
