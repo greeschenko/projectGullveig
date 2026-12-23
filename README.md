@@ -217,7 +217,7 @@ logFormat: "text"               # "text" or "json"
 
 # Pairs available to wizard, markets, forecast, orphan cleanup and base budgets.
 # Defaults to [trading.pair] when omitted.
-symbols: ["ETHUSDT", "BTCUSDT"]
+symbols: ["ETHUSDT", "BTCUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
 
 api:
   live:   { key: "...", secret: "...", endpoint: "https://api.binance.com" }

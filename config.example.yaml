@@ -3,7 +3,7 @@ logFile: "bot.log"
 logFormat: "text"  # "text" or "json"
 
 # Symbols available to the agent for analysis/trading (defaults to trading.pair)
-symbols: ["ETHUSDT", "BTCUSDT"]
+symbols: ["ETHUSDT", "BTCUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
 
 api:
   live:

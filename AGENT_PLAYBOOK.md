@@ -197,7 +197,7 @@ decisions:
 get_status                         -> halted=false, 0 bots
 get_budget                         -> availableQuote=900,
                                       baseBalances: ETH available 0.8, BTC available 0.05
-list_symbols                       -> [ETHUSDT, BTCUSDT]
+list_symbols                       -> [ETHUSDT, BTCUSDT, SOLUSDT, BNBUSDT, XRPUSDT]
 get_market_stats(ETHUSDT)          -> volatility 0.004, atr 12, trendPct 1.5
 get_market_stats(BTCUSDT)          -> atr 40, trendPct 6.0 (strong trend -> down-rank)
 backtest_grid(ETHUSDT, 60, 12, 0.01, maxLossPct=10, maxShifts=10)
