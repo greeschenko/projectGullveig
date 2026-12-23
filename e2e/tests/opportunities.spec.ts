@@ -15,6 +15,7 @@ test('waiting for opportunity shows watch plans, review controls and actions', a
   await page.locator('#review-now').click();
   await expect(page.locator('#review-status')).toContainText('Decision: wait', { timeout: 10_000 });
   await expect(page.locator('#review-status')).toContainText('(done)');
+  await expect(page.locator('#watch-log-list')).toContainText('review.', { timeout: 10_000 });
 
   // Create a plan through the API, then cancel and start it from the UI.
   const created = await page.evaluate(async () => {
@@ -38,11 +39,17 @@ test('waiting for opportunity shows watch plans, review controls and actions', a
   const extra = page.locator(`.watch-item[data-plan-id="${planId}"]`);
   await expect(extra).toHaveCount(1, { timeout: 10_000 });
 
-  // Cancel removes the action buttons (status becomes cancelled).
+  // Cancel/close dismisses the tile from the active list and keeps history.
   page.once('dialog', (d) => d.accept());
   await extra.locator('.js-cancel-watch').click();
-  await expect(extra).toContainText('Cancelled', { timeout: 10_000 });
-  await expect(extra.locator('.js-start-watch')).toHaveCount(0);
+  await expect(extra).toHaveCount(0, { timeout: 10_000 });
+  const closed = await page.evaluate(async (id) => {
+    const res = await fetch('/api/watch-plans?includeDismissed=1');
+    const data = await res.json();
+    return (data.plans || []).find((p: any) => p.id === id);
+  }, planId);
+  expect(closed.status).toBe('cancelled');
+  expect(closed.dismissedAt).toBeTruthy();
 
   // Start the seeded plan, verify the bot link, then stop all and resume.
   const seeded = page.locator('.watch-item', { hasText: 'ETHUSDT' }).first();
@@ -55,4 +62,10 @@ test('waiting for opportunity shows watch plans, review controls and actions', a
   await expect(page.locator('.status-banner')).toContainText('Trading paused', { timeout: 10_000 });
   await page.locator('.js-resume').click();
   await expect(page.locator('.status-banner')).toContainText('No bots running', { timeout: 10_000 });
+
+  // Stale started plan tile can be closed (bot already stopped); log records it.
+  page.once('dialog', (d) => d.accept());
+  await seeded.locator('.js-dismiss-watch').first().click();
+  await expect(seeded).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator('#watch-log-list')).toContainText('watch.dismissed', { timeout: 10_000 });
 });

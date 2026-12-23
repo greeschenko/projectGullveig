@@ -236,6 +236,7 @@ func main() {
 			return newFn(broker), nil
 		},
 	)
+	mgr.SetPriceProvider(exec.SymbolPrice(mock))
 
 	bus := events.NewBus(100)
 	tracker := observability.NewTracker()
@@ -322,12 +323,16 @@ func main() {
 		return automation.MarketSnapshot{Symbol: symbol, Price: 2000, ATR: 20, Volatility: 0.4, TrendPct: 1.2, RangePct: 2.0, Regime: forecast.RegimeRange}, nil
 	})
 	apiSrv.SetAutomation(autoEngine)
+	watchLog := watch.NewLog(200)
+	watchLog.SetSaver(func([]watch.LogEntry) error { return nil })
 	watchEng := watch.NewEngine(func(_ context.Context, symbol string) (watch.Snapshot, error) {
 		return watch.Snapshot{
 			Symbol: symbol, Price: 2000, ATR: 20, Volatility: 0.4, TrendPct: 1.2, RangePct: 2.0,
 			VolPercentile: 0.5, Regime: forecast.RegimeRange,
 		}, nil
 	})
+	watchEng.SetLog(watchLog)
+	watchEng.SetBotAlive(func(id string) bool { _, ok := mgr.Get(id); return ok })
 	watchEng.SetStartFunc(func(ctx context.Context, p watch.Plan, price float64) (string, string, error) {
 		id, err := mgr.Start(ctx, manager.StartRequest{
 			Symbol: p.Symbol, Strategy: p.Strategy, Params: p.Params,
@@ -384,6 +389,7 @@ func main() {
 	reviewSched.SetContext(func() string {
 		return fmt.Sprintf("mode=testnet halted=%t bots=%d availableQuote=%.2f", mgr.Halted(), len(mgr.List()), mgr.AvailableQuote())
 	})
+	reviewSched.SetLog(watchLog)
 	reviewSched.SetSaver(func(watch.ReviewSnapshot) error { return nil })
 	watchEng.SetSaver(func([]watch.Plan) error { return nil })
 	watchEng.SetOnReady(func(p watch.Plan) { reviewSched.NotifyReady(p) })
@@ -400,6 +406,7 @@ func main() {
 	}
 	apiSrv.SetWatchEngine(watchEng)
 	apiSrv.SetReviewScheduler(reviewSched)
+	apiSrv.SetWatchLog(watchLog)
 	go reviewSched.Start(context.Background())
 	apiSrv.SetAnalytics(func(_ context.Context, period string, from, to time.Time) (analytics.Report, error) {
 		return analytics.Compute(tradeRows, []store.BotRecord{{ID: "bot-1", RunID: "run-bot-1", Symbol: "ETHUSDT", Strategy: "grid"}}, period, from, to), nil

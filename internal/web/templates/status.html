@@ -22,6 +22,9 @@
       <div>Available quote: {{printf "%.2f" .Risk.AvailableQuote}}</div>
       {{range .Risk.BaseBalances}}<div>{{.Asset}}: total {{printf "%.6f" .Total}} · reserved {{printf "%.6f" .Reserved}} · available {{printf "%.6f" .Available}}</div>{{end}}
       <div>Drawdown: {{printf "%.2f" .Risk.DrawdownPct}}%{{if gt .Risk.Limits.GlobalMaxDrawdownPct 0.0}} / limit {{printf "%.2f" .Risk.Limits.GlobalMaxDrawdownPct}}%{{end}}</div>
+      <div>Managed equity: {{printf "%.2f" .Risk.GlobalEquity.Total}} USDT (cash {{printf "%.2f" .Risk.GlobalEquity.Quote}} + assets {{printf "%.2f" .Risk.GlobalEquity.BaseValue}})</div>
+      <div>Peak: {{printf "%.2f" .Risk.PeakNetWorth}} USDT{{if not .Risk.PeakAt.IsZero}} at {{.Risk.PeakAt.Format "15:04:05"}} UTC{{end}}</div>
+      {{if not .Risk.GlobalEquity.Priced}}<div class="muted">Unpriced assets: {{range .Risk.GlobalEquity.Unpriced}}{{.}} {{end}} (drawdown check paused for this snapshot)</div>{{end}}
     </div>
     <div class="card mini">
       <h2>Reconcile</h2>

@@ -78,7 +78,11 @@
           </div>
           <ul id="watch-list" class="watch-list"><li class="watch-empty">Loading watch plans…</li></ul>
           <p id="review-status" class="review-status"></p>
-          <p class="muted small-note">Market conditions are checked every 30 seconds without calling the AI. The assistant is asked to review periodically (default every 15 minutes) or when a plan is ready; waiting is always a valid decision.</p>
+          <details class="watch-log-box" id="watch-log-box">
+            <summary>Watcher &amp; scheduler log <span id="watch-log-count" class="muted"></span></summary>
+            <ul id="watch-log-list" class="watch-log-list"><li class="muted">Loading watcher log…</li></ul>
+          </details>
+          <p class="muted small-note">The 30-second watcher only observes conditions and finances; it never starts bots. Starting requires an explicit assistant or user decision. The assistant is asked to review periodically (default every 15 minutes) or when a plan is ready; waiting is always a valid decision.</p>
         </section>
 
       <section class="panel results-panel" id="results">

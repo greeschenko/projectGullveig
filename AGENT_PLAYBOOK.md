@@ -151,11 +151,15 @@ decisions:
 
 - **Watch plan**: persisted intent (`wp-...`) with symbol, strategy, params,
   budgets, conditions (regime list, ATR/trend/volatility/vol percentile/range
-  bounds, `confirmChecks`), `approvalMode` (`agent_review` default, `notify`,
-  `auto` — rejected in live mode), reason and expiry. The daemon watcher
-  evaluates plans every 30s against causal market snapshots, requires
-  consecutive matching checks, resets on failure, and emits `watch.*`
-  events/audit/alerts. Ready plans wake the review scheduler.
+  bounds, `confirmChecks`), `approvalMode` (`agent_review` default or
+  `notify`; legacy `auto` becomes `agent_review`), reason and expiry. The
+  daemon watcher is **observer/safety-only**: it evaluates plans every 30s
+  against causal snapshots, requires consecutive matching checks, resets on
+  failure, logs snapshots/condition progress/skip reasons to `watch_log`, and
+  emits `watch.*` events/audit/alerts. It **never starts bots**; ready plans
+  only wake the review scheduler. Started plans whose bot is no longer running
+  become `ended`; tiles can be dismissed (`cancel_watch_plan`/DELETE) without
+  stopping a live bot; duplicate active plans per symbol+strategy are rejected.
 - **Periodic review**: default every **15 minutes** (minimum 5m, max 96/day),
   plus event-triggered reviews with a 60s minimum gap. Single-flight; if chat
   is busy/unavailable the attempt is recorded and retried after a 5m cooldown.
@@ -163,8 +167,9 @@ decisions:
   equivalent of the UI **Review now** button.
 - **On a scheduled/event review**: inspect `get_status`, `list_bots`,
   `list_watch_plans`, market stats/forecast and risk limits; for every ready
-  plan either `start_watch_plan`, or `update_watch_plan`/`cancel_watch_plan`
-  with a reason; if still waiting, create/update a concrete watch plan; finish
+  plan either `start_watch_plan` (explicit decision only), or
+  `update_watch_plan`/`cancel_watch_plan` with a reason; if still waiting,
+  create/update a concrete watch plan (do not duplicate an active plan); finish
   with `report_decision` — `action="wait"` is valid and expected when no trade
   is justified. Never start bots while halted, over budget/risk limits, or in
   live mode without explicit operator approval.
@@ -174,10 +179,17 @@ decisions:
   session or bypass the chat service from automation. A human can stop either
   an automatic review or a manual prompt with **Stop analysis**; a stopped
   review is recorded as `stopped` and is not retried until the next scheduled
-  review or explicit `run_agent_review`.
+  review or explicit `run_agent_review`. Inspect `GET /api/watch/log` (or the
+  collapsible watcher log in the UI) to explain why a condition matched or a
+  review was skipped; keep the log/audit free of duplicate churn.
 - **During normal chat** (*"should we trade now?"*): if the answer is "not
   yet", make the wait actionable with `create_watch_plan` instead of leaving it
-  only in text. Update or cancel stale plans when the thesis changes.
+  only in text. Update or cancel/dismiss stale plans when the thesis changes.
+- **Safety / drawdown**: the global breaker measures managed equity (cash +
+  valued base assets + active bot ledgers) against its peak, so stopping or
+  resizing bots is not a loss. If halted (`risk.halt`), read `values` (`equity`,
+  `peakNetWorth`, `drawdownPct`, `quote`, `baseValue`) before deciding whether
+  to resume; `resume_trading` rebases the peak to current equity.
 
 ## Example sequence (one cycle)
 

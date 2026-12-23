@@ -185,6 +185,7 @@ type Scheduler struct {
 	prompt  ReviewPromptFunc
 	summary SummaryFunc
 	extra   ContextFunc
+	log     *Log
 
 	mu            sync.Mutex
 	settings      ReviewSettings
@@ -242,6 +243,13 @@ func (s *Scheduler) SetContext(fn ContextFunc) {
 	s.extra = fn
 }
 
+// SetLog attaches the shared structured watcher/scheduler log.
+func (s *Scheduler) SetLog(l *Log) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = l
+}
+
 // SetNow overrides the clock (tests).
 func (s *Scheduler) SetNow(now func() time.Time) {
 	s.mu.Lock()
@@ -285,8 +293,14 @@ func (s *Scheduler) SetSettings(in ReviewSettings) ReviewSettings {
 	now := s.now().UTC()
 	s.state.NextReviewAt = now.Add(normalized.interval())
 	snap := s.snapshotLocked()
+	log := s.log
 	s.mu.Unlock()
 	s.persist(snap)
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: "scheduler", Event: "review.settings", Detail: fmt.Sprintf("enabled=%t interval=%ds maxPerDay=%d", normalized.Enabled, normalized.IntervalSeconds, normalized.MaxPerDay), Data: map[string]any{
+			"enabled": normalized.Enabled, "intervalSeconds": normalized.IntervalSeconds, "maxPerDay": normalized.MaxPerDay,
+		}})
+	}
 	return normalized
 }
 
@@ -397,12 +411,16 @@ func (s *Scheduler) NotifyReady(p Plan) {
 	}
 	s.pendingReady[p.ID] = true
 	s.state.PendingReady = s.pendingListLocked()
-	events := s.events
+	events, log := s.events, s.log
 	snap := s.snapshotLocked()
+	now := s.now().UTC()
 	s.mu.Unlock()
 	s.persist(snap)
 	if events != nil {
 		events("watch.ready_notified", map[string]any{"id": p.ID, "symbol": p.Symbol})
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: "scheduler", Event: "review.queued", PlanID: p.ID, Symbol: p.Symbol, Status: StatusReady, Detail: "watch plan ready; queued for next agent review"})
 	}
 	select {
 	case s.wake <- struct{}{}:
@@ -625,6 +643,16 @@ func reviewSourceForTrigger(trigger string) string {
 	return "scheduled_review"
 }
 
+func (s *Scheduler) contextString() string {
+	s.mu.Lock()
+	extra := s.extra
+	s.mu.Unlock()
+	if extra == nil {
+		return ""
+	}
+	return extra()
+}
+
 func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string, bypass bool) (ReviewRecord, bool, error) {
 	s.mu.Lock()
 	now := s.now().UTC()
@@ -640,8 +668,15 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 	if !bypass && s.state.CountToday >= s.settings.MaxPerDay {
 		s.state.NextReviewAt = now.Add(s.settings.interval())
 		snap := s.snapshotLocked()
+		log := s.log
+		maxDay := s.settings.MaxPerDay
+		countToday := s.state.CountToday
+		nextAt := s.state.NextReviewAt
 		s.mu.Unlock()
 		s.persist(snap)
+		if log != nil {
+			log.Add(LogEntry{Time: now, Actor: "scheduler", Event: "review.skipped", Level: "warn", Detail: fmt.Sprintf("daily review cap reached (%d/%d); next check %s", countToday, maxDay, nextAt.Format(time.RFC3339))})
+		}
 		return ReviewRecord{}, false, nil
 	}
 	s.running = true
@@ -655,12 +690,18 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 	s.state.CountToday++
 	snapStart := s.snapshotLocked()
 	promptFn := s.prompt
-	events, alert := s.events, s.alert
+	events, alert, log := s.events, s.alert, s.log
 	s.mu.Unlock()
+	contextText := s.contextString()
 	s.persist(snapStart)
 
 	if events != nil {
 		events("agent.review_started", map[string]any{"id": id, "trigger": trigger, "pendingReady": pendingIDs})
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: "scheduler", Event: "review.started", Status: "running", Detail: fmt.Sprintf("trigger=%s pendingReady=%d", trigger, len(pendingIDs)), Data: map[string]any{
+			"reviewId": id, "trigger": trigger, "pendingReady": pendingIDs, "context": contextText,
+		}})
 	}
 
 	prompt := s.BuildReviewPrompt(now, trigger, pendingIDs)
@@ -676,6 +717,7 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 				if info.StartedAt.IsZero() {
 					info.StartedAt = start
 				}
+				startedAt := info.StartedAt
 				s.mu.Lock()
 				s.state.ActiveRun = cloneRunInfo(&info)
 				if info.Model != "" {
@@ -690,6 +732,12 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 						"id": id, "trigger": trigger, "runId": info.RunID, "model": info.Model,
 						"sessionId": info.SessionID,
 					})
+				}
+				if log != nil {
+					log.Add(LogEntry{Time: startedAt, Actor: "agent", Event: "review.run_started", Status: "running", Detail: fmt.Sprintf("model=%s session=%s run=%s", info.Model, info.SessionID, info.RunID), Data: map[string]any{
+						"reviewId": id, "trigger": trigger, "runId": info.RunID, "model": info.Model,
+						"modelId": info.ModelID, "providerId": info.ProviderID, "sessionId": info.SessionID,
+					}})
 				}
 			},
 		}
@@ -777,6 +825,19 @@ func (s *Scheduler) run(ctx context.Context, trigger string, pendingIDs []string
 			"id": id, "trigger": trigger, "status": rec.Status, "error": rec.Error,
 			"runId": rec.RunID, "model": rec.Model, "sessionId": rec.SessionID,
 		})
+	}
+	if log != nil {
+		level := "info"
+		if rec.Status == "error" {
+			level = "error"
+		} else if rec.Status == "stopped" {
+			level = "warn"
+		}
+		log.Add(LogEntry{Time: finished, Actor: "scheduler", Event: "review." + rec.Status, Level: level, Status: rec.Status, Detail: detail, Data: map[string]any{
+			"reviewId": id, "trigger": trigger, "runId": rec.RunID, "model": rec.Model,
+			"sessionId": rec.SessionID, "planIds": rec.PlanIDs, "durationMs": rec.DurationMS,
+			"response": truncateText(rec.Response, 300), "error": rec.Error,
+		}})
 	}
 	if alert != nil && rec.Status == "error" {
 		alert("warning", "agent.review_failed", detail)

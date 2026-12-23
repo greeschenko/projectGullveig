@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,34 @@ type RiskLimits struct {
 	MaxTotalBudgetPct    float64 `json:"maxTotalBudgetPct"`
 	MaxPairExposure      float64 `json:"maxPairExposure"`
 	GlobalMaxDrawdownPct float64 `json:"globalMaxDrawdownPct"`
+}
+
+// EquityAsset is one priced component of the managed global equity.
+type EquityAsset struct {
+	Asset  string  `json:"asset"`
+	Symbol string  `json:"symbol,omitempty"`
+	Amount float64 `json:"amount"`
+	Price  float64 `json:"price"`
+	Value  float64 `json:"value"`
+}
+
+// GlobalEquity values all managed capital: unallocated quote/base balances
+// plus active bot ledgers, so stopping/flattening a bot does not change the
+// global equity baseline. Priced is false when a non-zero base asset could not
+// be valued; callers must not trigger drawdown protection from an unpriced
+// snapshot.
+type GlobalEquity struct {
+	Quote     float64       `json:"quote"`
+	BaseValue float64       `json:"baseValue"`
+	Total     float64       `json:"total"`
+	Priced    bool          `json:"priced"`
+	Unpriced  []string      `json:"unpriced,omitempty"`
+	Assets    []EquityAsset `json:"assets,omitempty"`
+}
+
+type priceCacheEntry struct {
+	price float64
+	at    time.Time
 }
 
 // BrokerFactory creates a broker for a symbol (exchange-backed in production).
@@ -163,8 +192,15 @@ type Manager struct {
 	stopping map[string]bool
 	losing   map[string]int
 
-	peakNetWorth float64
-	largeFeeUSD  float64
+	peakNetWorth  float64
+	peakAt        time.Time
+	globalEquity  GlobalEquity
+	drawdownPct   float64
+	baseSymbols   map[string]string
+	priceProvider func(ctx context.Context, symbol string) (float64, error)
+	priceCache    map[string]priceCacheEntry
+	priceTTL      time.Duration
+	largeFeeUSD   float64
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -191,6 +227,9 @@ func NewWithBaseAssets(totalQuote float64, bases map[string]float64, bf BrokerFa
 		bots:            make(map[string]*Record),
 		stopping:        make(map[string]bool),
 		losing:          make(map[string]int),
+		baseSymbols:     make(map[string]string),
+		priceCache:      make(map[string]priceCacheEntry),
+		priceTTL:        30 * time.Second,
 		rootCtx:         context.Background(),
 	}
 }
@@ -236,6 +275,9 @@ func (m *Manager) SetSymbols(syms []string) {
 		return
 	}
 	set := make(map[string]bool, len(syms))
+	if m.baseSymbols == nil {
+		m.baseSymbols = make(map[string]string)
+	}
 	for _, s := range syms {
 		s = strings.ToUpper(strings.TrimSpace(s))
 		if s == "" || set[s] {
@@ -243,8 +285,23 @@ func (m *Manager) SetSymbols(syms []string) {
 		}
 		set[s] = true
 		m.symbolList = append(m.symbolList, s)
+		if base, _ := utils.ParsePair(s); base != "" {
+			m.baseSymbols[strings.ToUpper(base)] = s
+		}
 	}
 	m.symbols = set
+}
+
+// SetPriceProvider configures the quote-price lookup used to value
+// unallocated base balances in global equity/drawdown calculations. When unset,
+// the manager falls back to marketFactory(symbol) snapshots.
+func (m *Manager) SetPriceProvider(fn func(ctx context.Context, symbol string) (float64, error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.priceProvider = fn
+	if m.priceCache == nil {
+		m.priceCache = make(map[string]priceCacheEntry)
+	}
 }
 
 // Symbols returns the configured tradable symbol whitelist (may be empty).
@@ -335,6 +392,145 @@ func (m *Manager) Portfolio() Portfolio {
 	return p
 }
 
+// computeGlobalEquity values all managed capital (unallocated quote/base plus
+// active bot ledgers) at current market prices. Stopping/flattening a bot moves
+// funds back into unallocated totals, so global equity stays continuous and the
+// drawdown breaker no longer triggers false halts after portfolio resizing.
+func (m *Manager) computeGlobalEquity(ctx context.Context) (GlobalEquity, bool) {
+	now := time.Now().UTC()
+	m.mu.Lock()
+	quoteAvail := m.totalQuote - m.reservedQuote
+	bases := make(map[string]float64, len(m.totalBases))
+	for k, total := range m.totalBases {
+		bases[k] = total - m.reservedBases[k]
+	}
+	recs := make([]Record, 0, len(m.bots))
+	for _, r := range m.bots {
+		recs = append(recs, *r)
+	}
+	baseSymbols := make(map[string]string, len(m.baseSymbols))
+	for k, v := range m.baseSymbols {
+		baseSymbols[k] = v
+	}
+	symbolList := append([]string(nil), m.symbolList...)
+	legacy := m.legacyBase
+	legacyLabel := m.legacyBaseAsset
+	provider := m.priceProvider
+	mf := m.marketFactory
+	cache := make(map[string]priceCacheEntry, len(m.priceCache))
+	for k, v := range m.priceCache {
+		cache[k] = v
+	}
+	ttl := m.priceTTL
+	m.mu.Unlock()
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+
+	quote := quoteAvail
+	byAsset := make(map[string]float64)
+	for k, v := range bases {
+		label := strings.ToUpper(k)
+		if legacy && k == "" {
+			label = strings.ToUpper(legacyLabel)
+		}
+		if label == "" {
+			label = "BASE"
+		}
+		byAsset[label] += v
+	}
+	activePrices := map[string]float64{}
+	for _, rec := range recs {
+		quote += rec.Ledger.QuoteFree() + rec.Ledger.QuoteLocked()
+		label := strings.ToUpper(rec.BaseAsset)
+		if label == "" {
+			_, base := utils.ParsePair(rec.Symbol)
+			label = strings.ToUpper(base)
+		}
+		if label != "" && label != "BASE" {
+			byAsset[label] += rec.Ledger.BaseFree() + rec.Ledger.BaseLocked()
+		}
+		if rec.Symbol != "" {
+			if _, ok := baseSymbols[label]; !ok {
+				baseSymbols[label] = rec.Symbol
+			}
+			if p := rec.Bot.MarketPrice(); p > 0 {
+				activePrices[rec.Symbol] = p
+			}
+		}
+	}
+	// Legacy single-base managers may not have a base label before any bot has
+	// started; if there is exactly one configured symbol, use it for pricing.
+	if legacy && len(recs) == 0 && len(symbolList) == 1 {
+		_, base := utils.ParsePair(symbolList[0])
+		if base != "" {
+			if amt, ok := byAsset["BASE"]; ok {
+				delete(byAsset, "BASE")
+				byAsset[strings.ToUpper(base)] += amt
+				if _, exists := baseSymbols[strings.ToUpper(base)]; !exists {
+					baseSymbols[strings.ToUpper(base)] = symbolList[0]
+				}
+			}
+		}
+	}
+
+	labels := make([]string, 0, len(byAsset))
+	for k := range byAsset {
+		labels = append(labels, k)
+	}
+	sort.Strings(labels)
+	eq := GlobalEquity{Quote: quote, Priced: true}
+	updates := map[string]priceCacheEntry{}
+	for _, label := range labels {
+		amount := byAsset[label]
+		if math.Abs(amount) <= 1e-12 {
+			continue
+		}
+		symbol := baseSymbols[label]
+		price := activePrices[symbol]
+		if price <= 0 && symbol != "" {
+			if e, ok := cache[symbol]; ok && e.price > 0 && now.Sub(e.at) <= ttl {
+				price = e.price
+			}
+		}
+		if price <= 0 && symbol != "" {
+			if provider != nil {
+				if v, err := provider(ctx, symbol); err == nil && v > 0 {
+					price = v
+				}
+			}
+			if price <= 0 && mf != nil {
+				if snap, err := mf(symbol)(ctx); err == nil && snap.Price > 0 {
+					price = snap.Price
+				}
+			}
+			if price > 0 {
+				updates[symbol] = priceCacheEntry{price: price, at: now}
+			}
+		}
+		if price <= 0 {
+			eq.Priced = false
+			eq.Unpriced = append(eq.Unpriced, label)
+			continue
+		}
+		value := amount * price
+		eq.BaseValue += value
+		eq.Assets = append(eq.Assets, EquityAsset{Asset: label, Symbol: symbol, Amount: amount, Price: price, Value: value})
+	}
+	eq.Total = eq.Quote + eq.BaseValue
+	if len(updates) > 0 {
+		m.mu.Lock()
+		if m.priceCache == nil {
+			m.priceCache = map[string]priceCacheEntry{}
+		}
+		for k, v := range updates {
+			m.priceCache[k] = v
+		}
+		m.mu.Unlock()
+	}
+	return eq, eq.Priced
+}
+
 // ExpectedBalances returns the quote and summed base balances implied by the
 // virtual budgets and bot ledgers (compatibility helper for single-base use;
 // prefer ExpectedAssetBalances for multi-asset reconciliation).
@@ -422,6 +618,18 @@ func (m *Manager) ResumeWithReason(actor, reason string) {
 	m.mu.Lock()
 	wasHalted := m.halted
 	prev := m.haltInfo
+	oldPeak := m.peakNetWorth
+	newPeak := 0.0
+	if m.globalEquity.Priced && m.globalEquity.Total > 0 {
+		newPeak = m.globalEquity.Total
+	}
+	m.peakNetWorth = newPeak
+	if newPeak > 0 {
+		m.peakAt = now
+	} else {
+		m.peakAt = time.Time{}
+	}
+	m.drawdownPct = 0
 	m.halted = false
 	m.haltInfo = HaltInfo{}
 	p := m.persist
@@ -437,6 +645,7 @@ func (m *Manager) ResumeWithReason(actor, reason string) {
 			}
 			detail += "reason=" + reason
 		}
+		detail += fmt.Sprintf(" peak_rebased=%.2f->%.2f", oldPeak, newPeak)
 		_ = p.Audit(actor, "risk.resume", detail, now)
 	}
 }
@@ -524,6 +733,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		return "", fmt.Errorf("insufficient quote budget: requested %v, available %v", req.BudgetQuote, m.totalQuote-m.reservedQuote)
 	}
 	baseAsset, _ := utils.ParsePair(req.Symbol)
+	if baseAsset != "" {
+		if m.baseSymbols == nil {
+			m.baseSymbols = make(map[string]string)
+		}
+		m.baseSymbols[strings.ToUpper(baseAsset)] = req.Symbol
+	}
 	if m.legacyBase && m.legacyBaseAsset == "" && baseAsset != "" {
 		m.legacyBaseAsset = baseAsset
 	}
@@ -1143,7 +1358,6 @@ func (m *Manager) bumpSeq(id string) {
 // equity snapshots, and enforces the global drawdown breaker.
 func (m *Manager) syncOnce(ctx context.Context) {
 	recs := m.List()
-	var totalNetWorth float64
 
 	for _, rec := range recs {
 		m.drainProtectionEvents(rec)
@@ -1192,7 +1406,6 @@ func (m *Manager) syncOnce(ctx context.Context) {
 			continue // no market price yet -> skip bogus net-worth snapshot
 		}
 		snap := rec.Ledger.Snapshot(price)
-		totalNetWorth += snap.NetWorth
 		if p := m.persistSink(); p != nil {
 			if rp, ok := p.(RunPersistence); ok {
 				_ = rp.SaveEquityRun(rec.RunID, rec.ID, time.Now(), snap.NetWorth, snap.RealizedGross, snap.RealizedNet, snap.Unrealized, snap.Fees, 0)
@@ -1200,10 +1413,6 @@ func (m *Manager) syncOnce(ctx context.Context) {
 				_ = p.SaveEquity(rec.ID, time.Now(), snap.NetWorth, snap.Realized, snap.Unrealized, 0)
 			}
 		}
-	}
-
-	if len(recs) == 0 {
-		return
 	}
 
 	// Generic per-bot risk policy evaluation (stop-loss / take-profit / max
@@ -1279,29 +1488,46 @@ func (m *Manager) syncOnce(ctx context.Context) {
 		}
 	}
 
+	equity, equityOK := m.computeGlobalEquity(ctx)
+	now := time.Now().UTC()
 	m.mu.Lock()
-	limits := m.limits
-	if totalNetWorth > m.peakNetWorth {
-		m.peakNetWorth = totalNetWorth
+	m.globalEquity = equity
+	if equityOK {
+		if equity.Total > m.peakNetWorth {
+			m.peakNetWorth = equity.Total
+			m.peakAt = now
+		}
+		if m.peakNetWorth > 0 {
+			dd := (m.peakNetWorth - equity.Total) / m.peakNetWorth * 100
+			if dd < 0 {
+				dd = 0
+			}
+			m.drawdownPct = dd
+		}
 	}
+	limits := m.limits
 	peak := m.peakNetWorth
+	peakAt := m.peakAt
+	ddPct := m.drawdownPct
 	halted := m.halted
 	m.mu.Unlock()
 
-	if limits.GlobalMaxDrawdownPct > 0 && peak > 0 && !halted {
-		ddPct := (peak - totalNetWorth) / peak * 100
-		if ddPct > limits.GlobalMaxDrawdownPct {
-			m.HaltWithReason("global_drawdown",
-				fmt.Sprintf("global drawdown %.2f%% exceeded limit %.2f%%", ddPct, limits.GlobalMaxDrawdownPct),
-				"system", map[string]any{
-					"drawdownPct": ddPct, "limitPct": limits.GlobalMaxDrawdownPct,
-					"netWorth": totalNetWorth, "peakNetWorth": peak,
-				})
-			if p := m.persistSink(); p != nil {
-				_ = p.Audit("system", "risk.auto_stop", fmt.Sprintf("%.2f%%", ddPct), time.Now())
-			}
-			_ = m.StopAll(ctx)
+	if equityOK && limits.GlobalMaxDrawdownPct > 0 && peak > 0 && !halted && ddPct > limits.GlobalMaxDrawdownPct {
+		values := map[string]any{
+			"drawdownPct": ddPct, "limitPct": limits.GlobalMaxDrawdownPct,
+			"equity": equity.Total, "peakNetWorth": peak, "peakAt": peakAt.Format(time.RFC3339),
+			"quote": equity.Quote, "baseValue": equity.BaseValue,
+			"netWorth": equity.Total,
 		}
+		m.HaltWithReason("global_drawdown",
+			fmt.Sprintf("global drawdown %.2f%% exceeded limit %.2f%% (managed equity %.2f USDT vs peak %.2f USDT)",
+				ddPct, limits.GlobalMaxDrawdownPct, equity.Total, peak),
+			"system", values)
+		if p := m.persistSink(); p != nil {
+			_ = p.Audit("system", "risk.auto_stop",
+				fmt.Sprintf("%.2f%% equity=%.2f peak=%.2f", ddPct, equity.Total, peak), now)
+		}
+		_ = m.StopAll(ctx)
 	}
 }
 
@@ -1362,7 +1588,9 @@ type RiskStatus struct {
 	Portfolio        Portfolio          `json:"portfolio"`
 	Limits           RiskLimits         `json:"limits"`
 	PeakNetWorth     float64            `json:"peakNetWorth"`
+	PeakAt           time.Time          `json:"peakAt,omitempty"`
 	DrawdownPct      float64            `json:"drawdownPct"`
+	GlobalEquity     GlobalEquity       `json:"globalEquity"`
 	TotalBudgetPct   float64            `json:"totalBudgetPct"`
 }
 
@@ -1371,9 +1599,15 @@ func (m *Manager) Status() RiskStatus {
 	recs := m.List()
 	port := m.Portfolio()
 	m.mu.Lock()
-	if port.TotalNetWorth > m.peakNetWorth {
-		m.peakNetWorth = port.TotalNetWorth
+	ge := m.globalEquity
+	if ge.Assets != nil {
+		ge.Assets = append([]EquityAsset(nil), ge.Assets...)
 	}
+	if ge.Unpriced != nil {
+		ge.Unpriced = append([]string(nil), ge.Unpriced...)
+	}
+	peakAt := m.peakAt
+	ddPct := m.drawdownPct
 	var totalBase, reservedBase, availableBase float64
 	balances := make([]AssetBalance, 0, len(m.totalBases))
 	for k, total := range m.totalBases {
@@ -1408,16 +1642,11 @@ func (m *Manager) Status() RiskStatus {
 		AvailableBase:  availableBase, BaseBalances: balances,
 		ExposureBySymbol: exposure, Symbols: syms, Halt: ha,
 		Portfolio: port, Limits: m.limits, PeakNetWorth: m.peakNetWorth,
+		PeakAt: peakAt, DrawdownPct: ddPct, GlobalEquity: ge,
 	}
 	m.mu.Unlock()
 	if st.TotalQuote > 0 {
 		st.TotalBudgetPct = st.ReservedQuote / st.TotalQuote * 100
-	}
-	if port.TotalNetWorth > 0 && st.PeakNetWorth > 0 {
-		st.DrawdownPct = (st.PeakNetWorth - port.TotalNetWorth) / st.PeakNetWorth * 100
-		if st.DrawdownPct < 0 {
-			st.DrawdownPct = 0
-		}
 	}
 	return st
 }

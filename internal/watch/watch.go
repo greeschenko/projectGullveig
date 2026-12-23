@@ -59,6 +59,7 @@ const (
 	StatusExpired   = "expired"
 	StatusCancelled = "cancelled"
 	StatusBlocked   = "blocked"
+	StatusEnded     = "ended"
 )
 
 // Plan is a persisted "wait for conditions" intention.
@@ -88,6 +89,9 @@ type Plan struct {
 	BotID         string         `json:"botId,omitempty"`
 	RunID         string         `json:"runId,omitempty"`
 	Error         string         `json:"error,omitempty"`
+	EndedAt       time.Time      `json:"endedAt,omitempty"`
+	EndReason     string         `json:"endReason,omitempty"`
+	DismissedAt   time.Time      `json:"dismissedAt,omitempty"`
 }
 
 // Result reports one plan evaluation.
@@ -107,23 +111,26 @@ type StartFunc func(ctx context.Context, plan Plan, price float64) (botID, runID
 type Engine struct {
 	snapshot SnapshotFunc
 	startFn  StartFunc
+	botAlive func(botID string) bool
+	log      *Log
 
-	mu       sync.Mutex
-	plans    map[string]*Plan
-	order    []string
-	seq      int
-	results  []Result
-	liveMode bool
-	onSave   func([]Plan) error
-	onReady  func(Plan)
-	audit    func(actor, action, detail string, ts time.Time)
-	events   func(eventType string, data map[string]any)
-	alert    func(severity, alertType, message string)
-	now      func() time.Time
+	mu         sync.Mutex
+	plans      map[string]*Plan
+	order      []string
+	seq        int
+	results    []Result
+	liveMode   bool
+	onSave     func([]Plan) error
+	onReady    func(Plan)
+	audit      func(actor, action, detail string, ts time.Time)
+	events     func(eventType string, data map[string]any)
+	alert      func(severity, alertType, message string)
+	now        func() time.Time
+	lastLogged map[string]string
 }
 
 func NewEngine(snapshot SnapshotFunc) *Engine {
-	return &Engine{snapshot: snapshot, plans: map[string]*Plan{}, now: time.Now}
+	return &Engine{snapshot: snapshot, plans: map[string]*Plan{}, lastLogged: map[string]string{}, now: time.Now}
 }
 
 func (e *Engine) SetSinks(audit func(string, string, string, time.Time), events func(string, map[string]any), alert func(string, string, string)) {
@@ -136,6 +143,21 @@ func (e *Engine) SetStartFunc(fn StartFunc) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.startFn = fn
+}
+
+// SetBotAlive attaches a liveness check used to mark started plans whose bot
+// was stopped/flattened as ended.
+func (e *Engine) SetBotAlive(fn func(botID string) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.botAlive = fn
+}
+
+// SetLog attaches the shared structured watcher/scheduler log.
+func (e *Engine) SetLog(l *Log) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.log = l
 }
 
 func (e *Engine) SetLiveMode(live bool) {
@@ -178,7 +200,9 @@ func (e *Engine) SetPlans(list []Plan) {
 		if p.Status == "" {
 			p.Status = StatusWatching
 		}
-		if p.ApprovalMode == "" {
+		if p.ApprovalMode == "" || p.ApprovalMode == ApprovalAuto {
+			// Watcher is observer/safety-only now: migrate old auto-start plans
+			// to agent_review so they never launch bots deterministically.
 			p.ApprovalMode = ApprovalAgentReview
 		}
 		if p.Conditions.ConfirmChecks <= 0 {
@@ -264,10 +288,13 @@ func normalizeApproval(mode string) (string, error) {
 		return ApprovalAgentReview, nil
 	}
 	switch mode {
-	case ApprovalAgentReview, ApprovalNotify, ApprovalAuto:
+	case ApprovalAgentReview, ApprovalNotify:
 		return mode, nil
+	case ApprovalAuto:
+		// Legacy/observed alias: the watcher never auto-starts bots anymore.
+		return ApprovalAgentReview, nil
 	}
-	return "", fmt.Errorf("invalid approvalMode %q (want agent_review, notify or auto)", mode)
+	return "", fmt.Errorf("invalid approvalMode %q (want agent_review or notify)", mode)
 }
 
 func (e *Engine) newIDLocked(now time.Time) string {
@@ -310,7 +337,9 @@ func (e *Engine) CreatePlan(ctx context.Context, p Plan, actor string) (Plan, er
 	p.LastSnapshot = nil
 	p.ReadyAt = time.Time{}
 	p.StartedAt = time.Time{}
-	p.BotID, p.RunID, p.Error, p.Progress = "", "", "", ""
+	p.EndedAt = time.Time{}
+	p.DismissedAt = time.Time{}
+	p.BotID, p.RunID, p.Error, p.Progress, p.EndReason = "", "", "", "", ""
 	p.CreatedAt = now
 	p.UpdatedAt = now
 	if p.ExpiresAt.IsZero() {
@@ -328,24 +357,36 @@ func (e *Engine) CreatePlan(ctx context.Context, p Plan, actor string) (Plan, er
 	p.CreatedBy = actor
 
 	e.mu.Lock()
-	if p.ApprovalMode == ApprovalAuto && e.liveMode {
-		e.mu.Unlock()
-		return Plan{}, fmt.Errorf("auto-start watch plans are disabled in live mode")
+	for _, existing := range e.plans {
+		if !existing.DismissedAt.IsZero() || existing.Symbol != p.Symbol || existing.Strategy != p.Strategy {
+			continue
+		}
+		if existing.Status == StatusWatching || existing.Status == StatusReady || existing.Status == StatusBlocked {
+			existingID := existing.ID
+			e.mu.Unlock()
+			return Plan{}, fmt.Errorf("watch plan %s is already active for %s %s; update it instead of creating a duplicate", existingID, p.Symbol, p.Strategy)
+		}
 	}
 	p.ID = e.newIDLocked(now)
 	stored := copyPlan(p)
 	e.plans[stored.ID] = &stored
 	e.order = append(e.order, stored.ID)
 	e.persistLocked()
-	audit, events := e.audit, e.events
+	audit, events, log := e.audit, e.events, e.log
 	e.mu.Unlock()
 
-	detail := fmt.Sprintf("%s %s created %s strategy=%s approval=%s", p.ID, p.Symbol, actor, p.Strategy, p.ApprovalMode)
+	detail := fmt.Sprintf("%s %s created %s strategy=%s approval=%s (observer-only; never auto-starts)", p.ID, p.Symbol, actor, p.Strategy, p.ApprovalMode)
 	if audit != nil {
 		audit(actor, "watch.created", detail, now)
 	}
 	if events != nil {
 		events("watch.created", map[string]any{"id": p.ID, "symbol": p.Symbol, "strategy": p.Strategy, "approvalMode": p.ApprovalMode})
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: actor, Event: "watch.created", PlanID: p.ID, Symbol: p.Symbol, Status: p.Status, Detail: detail, Data: map[string]any{
+			"strategy": p.Strategy, "approvalMode": p.ApprovalMode, "budgetQuote": p.BudgetQuote,
+			"budgetBase": p.BudgetBase, "conditions": p.Conditions, "expiresAt": p.ExpiresAt,
+		}})
 	}
 	return copyPlan(stored), nil
 }
@@ -369,6 +410,10 @@ func (e *Engine) UpdatePlan(ctx context.Context, id string, patch PatchPlan, act
 	if !ok {
 		e.mu.Unlock()
 		return Plan{}, fmt.Errorf("unknown watch plan %s", id)
+	}
+	if !p.DismissedAt.IsZero() {
+		e.mu.Unlock()
+		return Plan{}, fmt.Errorf("watch plan %s is dismissed and cannot be edited", id)
 	}
 	if p.Status != StatusWatching && p.Status != StatusReady && p.Status != StatusBlocked {
 		e.mu.Unlock()
@@ -402,10 +447,6 @@ func (e *Engine) UpdatePlan(ctx context.Context, id string, patch PatchPlan, act
 		if err != nil {
 			e.mu.Unlock()
 			return Plan{}, err
-		}
-		if mode == ApprovalAuto && e.liveMode {
-			e.mu.Unlock()
-			return Plan{}, fmt.Errorf("auto-start watch plans are disabled in live mode")
 		}
 		p.ApprovalMode = mode
 	}
@@ -443,8 +484,9 @@ func (e *Engine) UpdatePlan(ctx context.Context, id string, patch PatchPlan, act
 	}
 	p.UpdatedAt = now
 	out := copyPlan(*p)
+	delete(e.lastLogged, id)
 	e.persistLocked()
-	audit, events := e.audit, e.events
+	audit, events, log := e.audit, e.events, e.log
 	e.mu.Unlock()
 	if actor == "" {
 		actor = "user"
@@ -454,6 +496,9 @@ func (e *Engine) UpdatePlan(ctx context.Context, id string, patch PatchPlan, act
 	}
 	if events != nil {
 		events("watch.updated", map[string]any{"id": id, "symbol": out.Symbol, "status": out.Status})
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: actor, Event: "watch.updated", PlanID: id, Symbol: out.Symbol, Status: out.Status, Detail: fmt.Sprintf("approval=%s", out.ApprovalMode), Data: map[string]any{"approvalMode": out.ApprovalMode, "conditions": out.Conditions, "expiresAt": out.ExpiresAt}})
 	}
 	return out, nil
 }
@@ -475,8 +520,9 @@ func (e *Engine) CancelPlan(ctx context.Context, id, actor, reason string) (Plan
 	p.Reason = reason
 	p.UpdatedAt = now
 	out := copyPlan(*p)
+	delete(e.lastLogged, id)
 	e.persistLocked()
-	audit, events := e.audit, e.events
+	audit, events, log := e.audit, e.events, e.log
 	e.mu.Unlock()
 	if actor == "" {
 		actor = "user"
@@ -486,6 +532,67 @@ func (e *Engine) CancelPlan(ctx context.Context, id, actor, reason string) (Plan
 	}
 	if events != nil {
 		events("watch.cancelled", map[string]any{"id": id, "symbol": out.Symbol, "reason": reason})
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: actor, Event: "watch.cancelled", PlanID: id, Symbol: out.Symbol, Status: out.Status, Detail: reason})
+	}
+	return out, nil
+}
+
+// DismissPlan closes/archives a plan tile. Active waiting plans are cancelled;
+// a started plan whose bot no longer exists becomes ended; a started plan with
+// a live bot is only dismissed from the active list (the bot keeps running).
+func (e *Engine) DismissPlan(ctx context.Context, id, actor, reason string) (Plan, error) {
+	e.mu.Lock()
+	p, ok := e.plans[id]
+	if !ok {
+		e.mu.Unlock()
+		return Plan{}, fmt.Errorf("unknown watch plan %s", id)
+	}
+	if !p.DismissedAt.IsZero() {
+		out := copyPlan(*p)
+		e.mu.Unlock()
+		return out, nil
+	}
+	now := e.now().UTC()
+	if p.Status == StatusStarted && e.botAlive != nil && p.BotID != "" && !e.botAlive(p.BotID) {
+		p.Status = StatusEnded
+		p.EndedAt = now
+		p.EndReason = "bot stopped"
+		p.Progress = "bot no longer running"
+	}
+	switch p.Status {
+	case StatusWatching, StatusReady, StatusBlocked:
+		p.Status = StatusCancelled
+		if strings.TrimSpace(reason) != "" {
+			p.Reason = reason
+		}
+	}
+	if p.EndedAt.IsZero() && (p.Status == StatusCancelled || p.Status == StatusExpired || p.Status == StatusEnded) {
+		p.EndedAt = now
+	}
+	p.DismissedAt = now
+	p.UpdatedAt = now
+	out := copyPlan(*p)
+	delete(e.lastLogged, id)
+	e.persistLocked()
+	audit, events, log := e.audit, e.events, e.log
+	e.mu.Unlock()
+	if actor == "" {
+		actor = "user"
+	}
+	detail := fmt.Sprintf("%s %s dismissed status=%s", id, out.Symbol, out.Status)
+	if strings.TrimSpace(reason) != "" {
+		detail += " reason=" + strings.TrimSpace(reason)
+	}
+	if audit != nil {
+		audit(actor, "watch.dismissed", detail, now)
+	}
+	if events != nil {
+		events("watch.dismissed", map[string]any{"id": id, "symbol": out.Symbol, "status": out.Status, "reason": reason, "botRunning": out.Status == StatusStarted})
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: actor, Event: "watch.dismissed", PlanID: id, Symbol: out.Symbol, Status: out.Status, Detail: detail})
 	}
 	return out, nil
 }
@@ -498,11 +605,15 @@ func (e *Engine) StartPlan(ctx context.Context, id, actor string, price float64)
 		e.mu.Unlock()
 		return Plan{}, fmt.Errorf("unknown watch plan %s", id)
 	}
+	if !p.DismissedAt.IsZero() {
+		e.mu.Unlock()
+		return Plan{}, fmt.Errorf("watch plan %s is dismissed", id)
+	}
 	if p.Status == StatusStarted {
 		e.mu.Unlock()
 		return Plan{}, fmt.Errorf("watch plan %s was already started", id)
 	}
-	if p.Status == StatusCancelled || p.Status == StatusExpired {
+	if p.Status == StatusCancelled || p.Status == StatusExpired || p.Status == StatusEnded {
 		e.mu.Unlock()
 		return Plan{}, fmt.Errorf("watch plan %s is %s", id, p.Status)
 	}
@@ -540,8 +651,11 @@ func (e *Engine) StartPlan(ctx context.Context, id, actor string, price float64)
 		}
 		out := copyPlan(*cur)
 		e.persistLocked()
-		audit, events, alert := e.audit, e.events, e.alert
+		audit, events, alert, log := e.audit, e.events, e.alert, e.log
 		e.mu.Unlock()
+		if actor == "" {
+			actor = "user"
+		}
 		if audit != nil {
 			audit(actor, "watch.blocked", fmt.Sprintf("%s %s: %s", id, out.Symbol, err), now)
 		}
@@ -550,6 +664,9 @@ func (e *Engine) StartPlan(ctx context.Context, id, actor string, price float64)
 		}
 		if alert != nil {
 			alert("warning", "watch.start_failed", fmt.Sprintf("%s %s: %s", id, out.Symbol, err))
+		}
+		if log != nil {
+			log.Add(LogEntry{Time: now, Actor: actor, Event: "watch.start_failed", PlanID: id, Symbol: out.Symbol, Status: out.Status, Detail: err.Error()})
 		}
 		return out, err
 	}
@@ -560,7 +677,7 @@ func (e *Engine) StartPlan(ctx context.Context, id, actor string, price float64)
 	cur.Error = ""
 	out := copyPlan(*cur)
 	e.persistLocked()
-	audit, events, alert := e.audit, e.events, e.alert
+	audit, events, alert, log := e.audit, e.events, e.alert, e.log
 	e.mu.Unlock()
 	if actor == "" {
 		actor = "user"
@@ -574,6 +691,11 @@ func (e *Engine) StartPlan(ctx context.Context, id, actor string, price float64)
 	}
 	if alert != nil {
 		alert("info", "watch.started", detail)
+	}
+	if log != nil {
+		log.Add(LogEntry{Time: now, Actor: actor, Event: "watch.started", PlanID: id, Symbol: out.Symbol, Status: out.Status, Detail: detail, Data: map[string]any{
+			"botId": botID, "runId": runID, "price": price, "strategy": out.Strategy, "explicit": true,
+		}})
 	}
 	return out, nil
 }
@@ -638,38 +760,76 @@ func EvaluateConditions(c Conditions, s Snapshot) (bool, string) {
 	return false, strings.Join(fails, "; ")
 }
 
-// Evaluate runs one watcher pass over all watching plans.
+// Evaluate runs one watcher pass. The watcher is observation/safety-only: it
+// reconciles started bots, evaluates conditions, expires plans and emits ready
+// events, but never starts bots itself (only explicit StartPlan does that).
 func (e *Engine) Evaluate(ctx context.Context) []Result {
 	e.mu.Lock()
 	ids := append([]string(nil), e.order...)
 	now := e.now().UTC()
 	snapshotFn := e.snapshot
+	botAlive := e.botAlive
+	log := e.log
 	e.mu.Unlock()
 
 	var out []Result
-	type readyPlan struct {
-		plan Plan
-		auto bool
-	}
-	var ready []readyPlan
+	var ready []Plan
 	snapshots := map[string]Snapshot{}
-	var snapErr = map[string]error{}
+	snapErr := map[string]error{}
 	for _, id := range ids {
 		e.mu.Lock()
 		p, ok := e.plans[id]
-		if !ok || p.Status != StatusWatching {
+		if !ok {
 			e.mu.Unlock()
 			continue
 		}
 		plan := copyPlan(*p)
+		status := p.Status
 		e.mu.Unlock()
+
+		if status == StatusStarted {
+			if botAlive != nil && plan.BotID != "" && !botAlive(plan.BotID) {
+				var ended Plan
+				didEnd := false
+				e.mu.Lock()
+				if cur, ok := e.plans[id]; ok && cur.Status == StatusStarted {
+					cur.Status = StatusEnded
+					cur.EndedAt = now
+					cur.EndReason = "bot stopped"
+					cur.Progress = "bot no longer running"
+					cur.UpdatedAt = now
+					ended = copyPlan(*cur)
+					e.persistLocked()
+					didEnd = true
+				}
+				audit, events := e.audit, e.events
+				e.mu.Unlock()
+				if didEnd {
+					if audit != nil {
+						audit("watcher", "watch.ended", fmt.Sprintf("%s %s bot=%s ended: %s", ended.ID, ended.Symbol, ended.BotID, ended.EndReason), now)
+					}
+					if events != nil {
+						events("watch.ended", map[string]any{"id": ended.ID, "symbol": ended.Symbol, "botId": ended.BotID, "reason": ended.EndReason})
+					}
+					if log != nil {
+						log.Add(LogEntry{Time: now, Actor: "watcher", Event: "watch.ended", PlanID: ended.ID, Symbol: ended.Symbol, Status: ended.Status, Detail: fmt.Sprintf("started bot %s is no longer running; plan marked ended", ended.BotID)})
+					}
+				}
+			}
+			continue
+		}
+		if status != StatusWatching {
+			continue
+		}
 		if !plan.ExpiresAt.IsZero() && now.After(plan.ExpiresAt) {
 			e.mu.Lock()
 			if cur, ok := e.plans[id]; ok && cur.Status == StatusWatching {
 				cur.Status = StatusExpired
 				cur.Progress = "expired"
+				cur.EndedAt = now
 				cur.UpdatedAt = now
 				expired := copyPlan(*cur)
+				delete(e.lastLogged, id)
 				e.persistLocked()
 				audit, events := e.audit, e.events
 				e.mu.Unlock()
@@ -679,11 +839,15 @@ func (e *Engine) Evaluate(ctx context.Context) []Result {
 				if events != nil {
 					events("watch.expired", map[string]any{"id": expired.ID, "symbol": expired.Symbol})
 				}
+				if log != nil {
+					log.Add(LogEntry{Time: now, Actor: "watcher", Event: "watch.expired", PlanID: expired.ID, Symbol: expired.Symbol, Status: expired.Status, Detail: "plan expired without meeting conditions"})
+				}
 			} else {
 				e.mu.Unlock()
 			}
 			continue
 		}
+
 		snap, cached := snapshots[plan.Symbol]
 		err := snapErr[plan.Symbol]
 		if !cached {
@@ -696,15 +860,25 @@ func (e *Engine) Evaluate(ctx context.Context) []Result {
 			snapErr[plan.Symbol] = err
 		}
 		if err != nil {
+			var logErr string
 			e.mu.Lock()
-			if cur, ok := e.plans[id]; ok {
+			if cur, ok := e.plans[id]; ok && cur.Status == StatusWatching {
 				cur.Error = err.Error()
 				cur.UpdatedAt = now
 				cur.Progress = "snapshot unavailable: " + err.Error()
+				prev := e.lastLogged[id]
+				if prev != err.Error() {
+					e.lastLogged[id] = err.Error()
+					logErr = err.Error()
+				}
 			}
 			e.mu.Unlock()
+			if logErr != "" && log != nil {
+				log.Add(LogEntry{Time: now, Actor: "watcher", Event: "watch.error", Level: "error", PlanID: id, Symbol: plan.Symbol, Status: StatusWatching, Detail: "snapshot unavailable: " + logErr})
+			}
 			continue
 		}
+
 		matched, progress := EvaluateConditions(plan.Conditions, snap)
 		e.mu.Lock()
 		cur, ok := e.plans[id]
@@ -712,6 +886,7 @@ func (e *Engine) Evaluate(ctx context.Context) []Result {
 			e.mu.Unlock()
 			continue
 		}
+		prevProgress := cur.Progress
 		cur.LastCheckedAt = now
 		cur.LastSnapshot = &snap
 		cur.UpdatedAt = now
@@ -740,37 +915,50 @@ func (e *Engine) Evaluate(ctx context.Context) []Result {
 			e.results = e.results[len(e.results)-200:]
 		}
 		if statusChanged {
-			rp := readyPlan{plan: copyPlan(*cur), auto: cur.ApprovalMode == ApprovalAuto}
-			ready = append(ready, rp)
+			readyCopy := copyPlan(*cur)
+			ready = append(ready, readyCopy)
+			delete(e.lastLogged, id)
 			e.persistLocked()
 			audit, events := e.audit, e.events
 			e.mu.Unlock()
 			if audit != nil {
-				audit("watcher", "watch.ready", fmt.Sprintf("%s %s %s", rp.plan.ID, rp.plan.Symbol, rp.plan.Progress), now)
+				audit("watcher", "watch.ready", fmt.Sprintf("%s %s %s", readyCopy.ID, readyCopy.Symbol, readyCopy.Progress), now)
 			}
 			if events != nil {
-				events("watch.ready", map[string]any{"id": rp.plan.ID, "symbol": rp.plan.Symbol, "strategy": rp.plan.Strategy, "approvalMode": rp.plan.ApprovalMode})
+				events("watch.ready", map[string]any{"id": readyCopy.ID, "symbol": readyCopy.Symbol, "strategy": readyCopy.Strategy, "approvalMode": readyCopy.ApprovalMode})
+			}
+			if log != nil {
+				log.Add(LogEntry{Time: now, Actor: "watcher", Event: "watch.ready", PlanID: readyCopy.ID, Symbol: readyCopy.Symbol, Status: readyCopy.Status, Detail: readyCopy.Progress, Snapshot: &snap, Data: map[string]any{
+					"approvalMode": readyCopy.ApprovalMode, "confirmChecks": need, "conditions": readyCopy.Conditions, "observerOnly": true,
+				}})
 			}
 		} else {
-			// Persist confirm-count progress only when it changes meaningfully.
+			progressChanged := cur.Progress != prevProgress
 			if matched || cur.ConfirmCount == 0 {
 				e.persistLocked()
 			}
+			var entry LogEntry
+			if progressChanged {
+				snapCopy := snap
+				entry = LogEntry{
+					Time: now, Actor: "watcher", Event: "watch.conditions",
+					PlanID: cur.ID, Symbol: cur.Symbol, Status: cur.Status, Detail: cur.Progress, Snapshot: &snapCopy,
+					Data: map[string]any{"matched": matched, "confirmCount": cur.ConfirmCount, "confirmChecks": need},
+				}
+			}
 			e.mu.Unlock()
-		}
-	}
-	e.mu.Lock()
-	onReady := e.onReady
-	live := e.liveMode
-	e.mu.Unlock()
-	for _, rp := range ready {
-		if rp.auto && !live {
-			if _, err := e.StartPlan(ctx, rp.plan.ID, "watcher", 0); err != nil {
-				// StartPlan already recorded blocked state/events.
+			if progressChanged && log != nil {
+				log.Add(entry)
 			}
 		}
+	}
+
+	for _, p := range ready {
+		e.mu.Lock()
+		onReady := e.onReady
+		e.mu.Unlock()
 		if onReady != nil {
-			onReady(rp.plan)
+			onReady(p)
 		}
 	}
 	return out
@@ -799,12 +987,18 @@ func (e *Engine) Summary() []string {
 	sort.SliceStable(plans, func(i, j int) bool { return plans[i].CreatedAt.Before(plans[j].CreatedAt) })
 	out := make([]string, 0, len(plans))
 	for _, p := range plans {
+		if !p.DismissedAt.IsZero() {
+			continue
+		}
 		line := fmt.Sprintf("%s %s %s status=%s approval=%s progress=%s", p.ID, p.Symbol, p.Strategy, p.Status, p.ApprovalMode, p.Progress)
 		if p.BotID != "" {
 			line += " bot=" + p.BotID
 		}
 		if p.Error != "" {
 			line += " error=" + p.Error
+		}
+		if p.Reason != "" {
+			line += " reason=" + p.Reason
 		}
 		out = append(out, line)
 	}

@@ -161,20 +161,28 @@ func TestApprovalModesAndLiveMode(t *testing.T) {
 		}
 		return "bot-1", "run-1", nil
 	})
+	// Legacy auto approval is migrated to agent_review: the watcher only
+	// observes and never starts a bot on its own, in any mode.
 	e.SetLiveMode(true)
-	if _, err := e.CreatePlan(context.Background(), Plan{Symbol: "ETHUSDT", Strategy: "grid", ApprovalMode: ApprovalAuto}, "agent"); err == nil {
-		t.Fatal("auto plan should be rejected in live mode")
-	}
-
-	e.SetLiveMode(false)
 	p, err := e.CreatePlan(context.Background(), Plan{Symbol: "ETHUSDT", Strategy: "grid", ApprovalMode: ApprovalAuto, Conditions: Conditions{Regime: []string{"*"}, ConfirmChecks: 1}}, "agent")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if p.ApprovalMode != ApprovalAgentReview {
+		t.Fatalf("auto should normalize to agent_review, got %q", p.ApprovalMode)
+	}
 	e.Evaluate(context.Background())
 	got, _ := e.Plan(p.ID)
+	if got.Status != StatusReady || started != 0 {
+		t.Fatalf("watcher must not auto-start: plan=%+v started=%d", got, started)
+	}
+	// Explicit start (user/agent decision) is still allowed.
+	if _, err := e.StartPlan(context.Background(), p.ID, "agent", 2000); err != nil {
+		t.Fatalf("explicit start: %v", err)
+	}
+	got, _ = e.Plan(p.ID)
 	if got.Status != StatusStarted || got.BotID != "bot-1" || started != 1 {
-		t.Fatalf("auto start failed: %+v started=%d", got, started)
+		t.Fatalf("explicit start failed: %+v started=%d", got, started)
 	}
 	if _, err := e.UpdatePlan(context.Background(), p.ID, PatchPlan{Reason: strPtr("nope")}, "user"); err == nil {
 		t.Fatal("started plan must not be editable")
@@ -254,5 +262,82 @@ func TestEvaluateConditionsRegimeAndMetrics(t *testing.T) {
 	ok, progress = EvaluateConditions(Conditions{MinATR: 10, MaxVolPercentile: 0.5}, Snapshot{ATR: 5, VolPercentile: 0.8})
 	if ok || !strings.Contains(progress, "ATR") || !strings.Contains(progress, "volPctl") {
 		t.Fatalf("expected both failures: ok=%v %q", ok, progress)
+	}
+}
+
+func TestWatcherObserverOnlyDismissEndedAndDuplicateGuard(t *testing.T) {
+	now := time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC)
+	alive := true
+	startedCount := 0
+	e := NewEngine(func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Symbol: "ETHUSDT", Price: 2000, ATR: 15, Regime: "range"}, nil
+	})
+	e.SetNow(func() time.Time { return now })
+	e.SetStartFunc(func(context.Context, Plan, float64) (string, string, error) {
+		startedCount++
+		return "bot-7", "run-7", nil
+	})
+	e.SetBotAlive(func(id string) bool { return id == "bot-7" && alive })
+	log := NewLog(100)
+	e.SetLog(log)
+	p, err := e.CreatePlan(context.Background(), Plan{Symbol: "ETHUSDT", Strategy: "grid", Conditions: Conditions{Regime: []string{"range"}, ConfirmChecks: 1}}, "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate active plans for the same symbol+strategy are rejected.
+	if _, err := e.CreatePlan(context.Background(), Plan{Symbol: "ETHUSDT", Strategy: "grid", Conditions: Conditions{Regime: []string{"range"}}}, "agent"); err == nil || !strings.Contains(err.Error(), "already active") {
+		t.Fatalf("duplicate active plan err = %v", err)
+	}
+	// Watcher marks ready but does not start, and logs the ready snapshot.
+	e.Evaluate(context.Background())
+	if startedCount != 0 {
+		t.Fatalf("watcher started bots: %d", startedCount)
+	}
+	got, _ := e.Plan(p.ID)
+	if got.Status != StatusReady || got.LastSnapshot == nil || got.LastSnapshot.Regime != "range" {
+		t.Fatalf("ready plan = %+v", got)
+	}
+	entries := log.Entries(20, p.ID, "")
+	if len(entries) < 2 || entries[0].Event != "watch.ready" || entries[0].Snapshot == nil {
+		t.Fatalf("watch log entries = %+v", entries)
+	}
+
+	// Explicit start, then bot disappears -> next watcher pass marks ended and
+	// the plan can be dismissed (no 409 dead-end) while retaining status/ended.
+	if _, err := e.StartPlan(context.Background(), p.ID, "agent", 0); err != nil {
+		t.Fatal(err)
+	}
+	alive = false
+	e.Evaluate(context.Background())
+	got, _ = e.Plan(p.ID)
+	if got.Status != StatusEnded || got.EndReason != "bot stopped" || got.EndedAt.IsZero() {
+		t.Fatalf("ended plan = %+v", got)
+	}
+	dis, err := e.DismissPlan(context.Background(), p.ID, "agent", "stale")
+	if err != nil {
+		t.Fatalf("DismissPlan ended: %v", err)
+	}
+	if dis.DismissedAt.IsZero() || dis.Status != StatusEnded {
+		t.Fatalf("dismissed ended plan = %+v", dis)
+	}
+	if _, err := e.StartPlan(context.Background(), p.ID, "user", 2000); err == nil {
+		t.Fatal("dismissed plan must not start")
+	}
+	// A new active plan is allowed after the old one is dismissed.
+	if _, err := e.CreatePlan(context.Background(), Plan{Symbol: "ETHUSDT", Strategy: "grid", Conditions: Conditions{Regime: []string{"range"}}}, "agent"); err != nil {
+		t.Fatalf("create after dismiss: %v", err)
+	}
+	// Dismissing a starting plan with a live bot cancels/dismisses without stopping it.
+	p2, _ := e.CreatePlan(context.Background(), Plan{Symbol: "BTCUSDT", Strategy: "dca", Conditions: Conditions{Regime: []string{"range"}}}, "agent")
+	alive = true
+	if _, err := e.StartPlan(context.Background(), p2.ID, "agent", 2000); err != nil {
+		t.Fatal(err)
+	}
+	dis2, err := e.DismissPlan(context.Background(), p2.ID, "user", "done")
+	if err != nil || dis2.Status != StatusStarted || dis2.DismissedAt.IsZero() {
+		t.Fatalf("dismiss live-bot plan = %+v err=%v", dis2, err)
+	}
+	if !alive {
+		t.Fatal("dismiss must not stop the bot")
 	}
 }

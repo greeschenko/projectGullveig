@@ -972,3 +972,112 @@ func TestAllocateBase(t *testing.T) {
 		t.Fatalf("audit = %q", fp.lastAction)
 	}
 }
+
+func TestGlobalDrawdownIgnoresStoppedAndResizedBots(t *testing.T) {
+	m := New(1000, 0,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	m.SetLimits(RiskLimits{GlobalMaxDrawdownPct: 10})
+	id, err := m.Start(context.Background(), req("ETHUSDT", 500, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SyncOnce(context.Background())
+	first := m.Status()
+	if first.Halted || !first.GlobalEquity.Priced || math.Abs(first.GlobalEquity.Total-1000) > 1e-6 {
+		t.Fatalf("initial global equity/status = %+v", first)
+	}
+	peak := first.PeakNetWorth
+	if math.Abs(peak-1000) > 1e-6 {
+		t.Fatalf("peak = %v, want 1000", peak)
+	}
+	// Status is read-only and must not move the peak.
+	for i := 0; i < 3; i++ {
+		_ = m.Status()
+	}
+	if got := m.Status().PeakNetWorth; math.Abs(got-peak) > 1e-9 {
+		t.Fatalf("status mutated peak: %v -> %v", peak, got)
+	}
+
+	// Stop the larger bot, then start a smaller one: total managed equity is
+	// continuous (unallocated funds are counted), so this is not a drawdown.
+	if err := m.Stop(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncOnce(context.Background())
+	st := m.Status()
+	if st.Halted {
+		t.Fatalf("false drawdown halt after bot resize: %+v", st)
+	}
+	if math.Abs(st.GlobalEquity.Total-1000) > 1e-6 || st.DrawdownPct > 1e-6 {
+		t.Fatalf("equity should stay continuous: equity=%.4f drawdown=%.4f", st.GlobalEquity.Total, st.DrawdownPct)
+	}
+}
+
+func TestGlobalDrawdownTrueLossHaltsAndResumeRebases(t *testing.T) {
+	m := New(1000, 0,
+		func(string) strategy.Broker { return noopBroker{} },
+		func(string) core.MarketFunc { return fixedMarket },
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	m.SetLimits(RiskLimits{GlobalMaxDrawdownPct: 10})
+	if _, err := m.Start(context.Background(), req("ETHUSDT", 500, 0)); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncOnce(context.Background())
+	m.mu.Lock()
+	m.totalQuote -= 200 // simulate a 200 USDT realized/unallocated loss
+	m.mu.Unlock()
+	m.SyncOnce(context.Background())
+	if !m.Halted() {
+		t.Fatal("expected real global drawdown to halt trading")
+	}
+	h := m.HaltStatus()
+	if h.Reason != "global_drawdown" {
+		t.Fatalf("halt reason = %q", h.Reason)
+	}
+	if got, _ := h.Values["equity"].(float64); math.Abs(got-800) > 1e-6 {
+		t.Fatalf("halt equity = %v, want 800", h.Values["equity"])
+	}
+	if len(m.List()) != 0 {
+		t.Fatal("expected all bots stopped after drawdown halt")
+	}
+	// Resume rebases the peak to current managed equity; the next sync must not
+	// immediately re-halt while equity stays at the new baseline.
+	m.ResumeWithReason("operator", "checked")
+	if m.Halted() {
+		t.Fatal("resume did not clear halt")
+	}
+	if got := m.Status().PeakNetWorth; math.Abs(got-800) > 1e-6 {
+		t.Fatalf("peak after resume = %v, want 800", got)
+	}
+	m.SyncOnce(context.Background())
+	if m.Halted() {
+		t.Fatal("resume was immediately re-halted on unchanged equity")
+	}
+}
+
+func TestGlobalDrawdownSkipsUnpricedBase(t *testing.T) {
+	m := NewWithBaseAssets(1000, map[string]float64{"ETH": 1},
+		func(string) strategy.Broker { return noopBroker{} },
+		nil,
+		func(string, strategy.Broker) (strategy.Strategy, error) { return &testStrategy{}, nil },
+	)
+	m.SetLimits(RiskLimits{GlobalMaxDrawdownPct: 10})
+	m.mu.Lock()
+	m.peakNetWorth = 1e9
+	m.mu.Unlock()
+	m.SyncOnce(context.Background())
+	if m.Halted() {
+		t.Fatal("unpriced base must not trigger a drawdown halt")
+	}
+	ge := m.Status().GlobalEquity
+	if ge.Priced || len(ge.Unpriced) != 1 || ge.Unpriced[0] != "ETH" {
+		t.Fatalf("expected ETH to be marked unpriced: %+v", ge)
+	}
+}

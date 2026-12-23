@@ -141,6 +141,7 @@ func main() {
 	mgr.SetRootContext(ctx)
 	mgr.SetMode(cfg.Mode)
 	mgr.SetSymbols(cfg.TradableSymbols())
+	mgr.SetPriceProvider(exec.SymbolPrice(client))
 	mgr.SetAlertSink(func(severity, alertType, message string) {
 		tracker.Raise(observability.Alert{Severity: severity, Type: alertType, Message: message})
 	})
@@ -477,8 +478,11 @@ func main() {
 			TrendPct: fc.TrendPct, RangePct: stats.RangePct, VolPercentile: fc.VolPercentile, Regime: fc.Regime,
 		}, nil
 	}
+	watchLog := watch.NewLog(500)
 	watchEngine := watch.NewEngine(watchSnap)
 	watchEngine.SetSinks(automationSink, busSink, watchAlert)
+	watchEngine.SetLog(watchLog)
+	watchEngine.SetBotAlive(func(id string) bool { _, ok := mgr.Get(id); return ok })
 	watchEngine.SetLiveMode(cfg.Mode == "live")
 	watchEngine.SetStartFunc(func(ctx context.Context, plan watch.Plan, price float64) (string, string, error) {
 		if plan.AutoBuyBase && plan.BudgetBase > 0 {
@@ -552,7 +556,20 @@ func main() {
 			cfg.Mode, mgr.Halted(), len(mgr.List()), mgr.AvailableQuote(), mgr.ReservedQuote())
 	})
 	reviewSched.SetSinks(automationSink, busSink, watchAlert)
+	reviewSched.SetLog(watchLog)
 	if st != nil {
+		if raw, ok, _ := st.GetSetting("watch_log"); ok && raw != "" {
+			if err := watchLog.LoadJSON(raw); err != nil {
+				log.Warn("Could not load watcher log", "error", err)
+			}
+		}
+		watchLog.SetSaver(func(entries []watch.LogEntry) error {
+			b, err := json.Marshal(entries)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("watch_log", string(b))
+		})
 		if raw, ok, _ := st.GetSetting("watch_plans"); ok && raw != "" {
 			var plans []watch.Plan
 			if err := json.Unmarshal([]byte(raw), &plans); err == nil {
@@ -585,6 +602,7 @@ func main() {
 	watchEngine.SetOnReady(func(p watch.Plan) { reviewSched.NotifyReady(p) })
 	apiServer.SetWatchEngine(watchEngine)
 	apiServer.SetReviewScheduler(reviewSched)
+	apiServer.SetWatchLog(watchLog)
 	go watchEngine.Start(ctx, 30*time.Second)
 	go reviewSched.Start(ctx)
 

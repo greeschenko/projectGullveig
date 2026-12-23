@@ -270,6 +270,8 @@ func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
 		rec, _ := mgr.Get(id)
 		return id, rec.RunID, nil
 	})
+	wlog := watch.NewLog(100)
+	eng.SetLog(wlog)
 	sched := watch.NewScheduler(func(_ context.Context, req watch.ReviewRequest) (watch.ReviewResponse, error) {
 		if req.OnStart != nil {
 			req.OnStart(watch.ReviewRunInfo{RunID: "cr-test", Model: "Test Model", ModelID: "m1", ProviderID: "p1", SessionID: "s1", StartedAt: time.Now()})
@@ -277,9 +279,11 @@ func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
 		return watch.ReviewResponse{Text: "Decision: wait; watch plan updated", Model: "Test Model", ModelID: "m1", ProviderID: "p1", SessionID: "s1", RunID: "cr-test"}, nil
 	}, func() []string { return eng.Summary() })
 	sched.SetNow(time.Now)
+	sched.SetLog(wlog)
 	srv := New(mgr, nil)
 	srv.SetWatchEngine(eng)
 	srv.SetReviewScheduler(sched)
+	srv.SetWatchLog(wlog)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -330,19 +334,34 @@ func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
 	if p := out["plan"].(map[string]any); p["status"] != "started" || p["botId"] == "" {
 		t.Fatalf("started plan = %v", p)
 	}
-	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/watch-plans/"+id, map[string]any{})
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("cancel started plan status = %d", resp.StatusCode)
+	// A started plan is dismissible without 409; the running bot is untouched.
+	resp, out = doJSON(t, http.MethodDelete, ts.URL+"/watch-plans/"+id, map[string]any{"reason": "done with tile"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dismiss started plan status = %d %v", resp.StatusCode, out)
+	}
+	if p := out["plan"].(map[string]any); p["dismissedAt"] == nil || p["status"] != "started" {
+		t.Fatalf("dismissed started plan = %v", p)
+	}
+	if _, ok := mgr.Get("bot-1"); !ok {
+		t.Fatal("dismissing a plan must not stop its bot")
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/watch-plans", nil)
+	if resp.StatusCode != http.StatusOK || len(out["plans"].([]any)) != 0 {
+		t.Fatalf("default list should hide dismissed plans: %d %v", resp.StatusCode, out)
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/watch-plans?includeDismissed=1", nil)
+	if resp.StatusCode != http.StatusOK || len(out["plans"].([]any)) != 1 {
+		t.Fatalf("includeDismissed list = %d %v", resp.StatusCode, out)
 	}
 
-	// A second plan can be cancelled; unknown ids are 404.
+	// A second plan can be cancelled/dismissed; unknown ids are 404.
 	resp, out = doJSON(t, http.MethodPost, ts.URL+"/watch-plans", map[string]any{"symbol": "BTCUSDT", "strategy": "test"})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create second plan = %d %v", resp.StatusCode, out)
 	}
 	id2 := out["plan"].(map[string]any)["id"].(string)
 	resp, out = doJSON(t, http.MethodDelete, ts.URL+"/watch-plans/"+id2, map[string]any{"reason": "changed mind"})
-	if resp.StatusCode != http.StatusOK || out["plan"].(map[string]any)["status"] != "cancelled" {
+	if resp.StatusCode != http.StatusOK || out["plan"].(map[string]any)["status"] != "cancelled" || out["plan"].(map[string]any)["dismissedAt"] == nil {
 		t.Fatalf("cancel plan = %d %v", resp.StatusCode, out)
 	}
 	if resp, _ = doJSON(t, http.MethodGet, ts.URL+"/watch-plans/missing", nil); resp.StatusCode != http.StatusNotFound {
@@ -385,5 +404,26 @@ func TestWatchPlanAndAgentReviewEndpoints(t *testing.T) {
 	}
 	if hist0 := out["history"].([]any)[0].(map[string]any); hist0["sessionId"] != "s1" || hist0["runId"] != "cr-test" {
 		t.Fatalf("review history metadata = %v", hist0)
+	}
+	// Structured watcher/scheduler log captures transitions, explicit starts,
+	// dismissals and review lifecycle without ticking noise.
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/watch/log?limit=50", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("watch log = %d %v", resp.StatusCode, out)
+	}
+	logEntries := out["entries"].([]any)
+	events := map[string]bool{}
+	for _, raw := range logEntries {
+		e := raw.(map[string]any)
+		events[e["event"].(string)] = true
+	}
+	for _, want := range []string{"watch.created", "watch.ready", "watch.started", "watch.dismissed", "review.started", "review.done"} {
+		if !events[want] {
+			t.Fatalf("watch log missing %q: %v", want, events)
+		}
+	}
+	resp, out = doJSON(t, http.MethodGet, ts.URL+"/watch/log?planId="+id+"&limit=50", nil)
+	if resp.StatusCode != http.StatusOK || len(out["entries"].([]any)) == 0 {
+		t.Fatalf("filtered watch log = %d %v", resp.StatusCode, out)
 	}
 }

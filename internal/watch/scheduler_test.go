@@ -362,3 +362,36 @@ func TestSchedulerActiveRunVisibleDuringReview(t *testing.T) {
 		t.Fatalf("final record=%+v active=%+v", rec, s.Status(context.Background()).ActiveRun)
 	}
 }
+
+func TestSchedulerLogsLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	log := NewLog(50)
+	log.SetNow(func() time.Time { return now })
+	s := NewScheduler(reviewPrompt(func(context.Context, string) (string, error) { return "wait", nil }), nil)
+	s.SetNow(func() time.Time { return now })
+	s.SetLog(log)
+	s.SetEventMinGap(0)
+	s.NotifyReady(Plan{ID: "wp-log", Symbol: "ETHUSDT"})
+	if rec, ran := s.Step(context.Background()); !ran || rec.Status != "done" {
+		t.Fatalf("review = %+v ran=%v", rec, ran)
+	}
+	entries := log.Entries(20, "", "")
+	events := map[string]bool{}
+	for _, e := range entries {
+		events[e.Event] = true
+	}
+	for _, want := range []string{"review.queued", "review.started", "review.run_started", "review.done"} {
+		if !events[want] {
+			t.Fatalf("scheduler log missing %q: %+v", want, entries)
+		}
+	}
+	foundModel := false
+	for _, e := range entries {
+		if e.Event == "review.done" && e.Data["model"] == "test-model" && e.Data["sessionId"] == "s1" {
+			foundModel = true
+		}
+	}
+	if !foundModel {
+		t.Fatalf("review.done log missing model/session: %+v", entries)
+	}
+}

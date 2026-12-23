@@ -130,6 +130,7 @@ type Server struct {
 	templatesSaver    func([]templates.Template) error
 	watchEngine       *watch.Engine
 	reviewSched       *watch.Scheduler
+	watchLog          *watch.Log
 }
 
 // AccountBalance is a full account asset balance view for /balances.
@@ -214,6 +215,9 @@ func (s *Server) SetWatchEngine(eng *watch.Engine) { s.watchEngine = eng }
 
 // SetReviewScheduler attaches the periodic agent review scheduler.
 func (s *Server) SetReviewScheduler(sched *watch.Scheduler) { s.reviewSched = sched }
+
+// SetWatchLog attaches the structured watcher/scheduler log source.
+func (s *Server) SetWatchLog(l *watch.Log) { s.watchLog = l }
 
 // SetAnalytics attaches the portfolio analytics source.
 func (s *Server) SetAnalytics(f func(ctx context.Context, period string, from, to time.Time) (analytics.Report, error)) {
@@ -320,6 +324,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /agent/review/settings", s.handlePutAgentReviewSettings)
 	mux.HandleFunc("POST /agent/review/run", s.handleRunAgentReview)
 	mux.HandleFunc("POST /agent/review/stop", s.handleStopAgentReview)
+	mux.HandleFunc("GET /watch/log", s.handleWatchLog)
 	mux.HandleFunc("GET /alerts", s.handleAlerts)
 	mux.HandleFunc("POST /alerts/{id}/ack", s.handleAckAlert)
 	mux.HandleFunc("POST /alerts/{id}/ignore", s.handleIgnoreAlert)

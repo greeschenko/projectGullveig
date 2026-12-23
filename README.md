@@ -56,11 +56,17 @@ activity.*
   exposure), tick debug log.
 - **Waiting for opportunity**: persisted **watch plans** describe what to wait
   for (symbol, strategy, params, budgets, conditions with confirmation
-  hysteresis/expiry, approval mode). A deterministic watcher evaluates them
-  every 30s without calling the AI; a rare **agent review scheduler** (default
+  hysteresis/expiry, observer approval mode). The deterministic watcher is
+  **observer/safety-only** — it evaluates conditions and finances every 30s
+  without calling the AI and **never starts bots** (legacy `auto` approval is
+  normalized to `agent_review`). A rare **agent review scheduler** (default
   every 15 minutes, minimum 5 minutes, max 96/day, plus watch-ready events with
   a minimum gap) asks the assistant for an explicit `report_decision` (even
-  when the decision is `action="wait"`) and a concrete plan update.
+  when the decision is `action="wait"`) and a concrete plan update. Plan tiles
+  can be closed/dismissed; started plans whose bot stopped are marked `ended`,
+  dismissed plans stay in history (`includeDismissed=1`), duplicate active
+  plans per symbol+strategy are rejected, and every transition/progress/skip
+  is recorded in a bounded structured watcher/scheduler log.
 - **Shared-session chat runs & model visibility**: manual chat prompts and
   scheduled/watch-ready reviews execute through one `chat.Service` and the same
   persistent OpenCode session, each run pins its model/session snapshot, and
@@ -84,8 +90,10 @@ activity.*
 - **Multi-pair budgets**: independent base-asset accounting per coin
   (`ETH`, `BTC`, …), per-asset reconcile, configured `symbols`.
 - **Safety**: global kill switch, risk limits (`maxBots`, budgets, pair
-  exposure, global drawdown breaker), live-mode halt handshake, mode/token/LAN
-  header badges, confirmation prompts, audited agent actions.
+  exposure, global drawdown breaker measured on continuous managed equity so
+  stopping/resizing bots does not create false drawdown, rebased peak on explicit
+  Resume, live-mode halt handshake, mode/token/LAN header badges, confirmation
+  prompts, audited agent actions.
 - **Web UI**: beginner-friendly English Overview (status banner, big metrics,
   bot cards, live chart, results, activity, wizard), bot detail with
   Protection card and trade log, collapsed Pro tools, live health panel.
@@ -372,8 +380,10 @@ live under **Pro tools ▾**; system health is collapsed under **System health**
     `/obs/forecast` (forecast/news + pushed forward runs), `/obs/logs`.
   - `/backtest` — protected grid backtest over recent klines.
   - `/settings` — global risk limits.
-- **System health**: daemon status, kill switch, mode, budgets per asset,
-  drawdown usage, reconcile drift per asset, recent decisions/alerts.
+- **System health**: daemon status, kill switch (with explicit reason/equity
+  vs peak details), mode, budgets per asset, drawdown usage over managed
+  global equity (unallocated cash/base + active bots) vs peak, reconcile drift
+  per asset, recent decisions/alerts.
 
 ## Embedded Chat (OpenCode + MCP)
 
@@ -455,7 +465,8 @@ The API is served both at the root and under `/api/`.
 | `GET /analytics/portfolio?period=day\|week\|month\|all` | Portfolio analytics by period (realized/net/fees/winrate/holding time) |
 | `GET/PUT /templates`, `POST /templates/{name}/apply`, `DELETE /templates/{name}` | Strategy templates CRUD/apply |
 | `GET/PUT /automation/rules`, `POST /automation/evaluate`, `GET /automation/results` | Declarative regime/risk automation rules |
-| `GET/POST /watch-plans`, `GET/PATCH/DELETE /watch-plans/{id}`, `POST /watch-plans/{id}/start` | Persisted watch plans: list/create/get/update/cancel/start |
+| `GET/POST /watch-plans`, `GET/PATCH/DELETE /watch-plans/{id}`, `POST /watch-plans/{id}/start` | Persisted watch plans: list (dismissed hidden unless `?includeDismissed=1`)/create/get/update/dismiss/start (explicit only) |
+| `GET /watch/log?limit=&planId=&event=` | Structured watcher/scheduler log (state transitions, snapshots, skip reasons, review runs) |
 | `GET /agent/review`, `PUT /agent/review/settings`, `POST /agent/review/run`, `POST /agent/review/stop` | Periodic review scheduler status/settings/manual review (`?wait=1` runs synchronously) / stop active review or manual analysis |
 | `POST /backtest/portfolio` | Multi-strategy portfolio backtest |
 | `GET /forward`, `POST /forward/{name}`, `GET /forward/{name}` | External forward-run summaries |
@@ -500,8 +511,9 @@ Tools: `start_bot`, `stop_bot`, `recenter_bot`, `flatten_bot`,
 
 `create_watch_plan` accepts `symbol`, `strategy`, optional `params_json` and
 individual strategy params, `budgetQuote`, `budgetBase`, `autoBuyBase`,
-`approvalMode` (`agent_review` default, `notify`, or `auto` — refused in live
-mode), `reason`, `expiresInHours` (default 24), and condition fields (`regime`
+`approvalMode` (`agent_review` default or `notify`; legacy `auto` is
+normalized to `agent_review` and never auto-starts), `reason`,
+`expiresInHours` (default 24), and condition fields (`regime`
 comma-separated, `minAtr`/`maxAtr`, `minAbsTrendPct`/`maxAbsTrendPct`,
 `minVolatility`/`maxVolatility`, `minVolPercentile`/`maxVolPercentile` as
 0..1, `minRangePct`/`maxRangePct`, `confirmChecks` default 3) or
@@ -616,12 +628,17 @@ lookahead). Current validated findings:
 - **Alert diagnostics**: alerts carry id, first/last seen, count, details;
   acknowledge/ignore via API/UI; reconcile alerts list drifted/untracked assets.
 - **Waiting for opportunity** (`internal/watch`, persisted in SQLite settings
-  `watch_plans` / `agent_review`): plans record strategy/params/budgets,
-  conditions (regime, ATR, trend, volatility, volatility percentile, range,
-  confirmation checks), approval mode and expiry. The deterministic watcher
-  runs every 30s, requires `confirmChecks` consecutive matches (default 3),
-  resets on failure, expires plans, emits audit/events/alerts and starts or
-  notifies according to approval mode; `auto` is disabled in live mode. The
+  `watch_plans` / `agent_review` / `watch_log`): plans record
+  strategy/params/budgets, conditions (regime, ATR, trend, volatility,
+  volatility percentile, range, confirmation checks), approval mode and expiry.
+  The deterministic watcher runs every 30s, requires `confirmChecks`
+  consecutive matches (default 3), resets on failure, expires plans, marks
+  started plans `ended` when their bot disappears, emits audit/events/alerts,
+  and logs condition changes/snapshots/reasons to `watch_log`. It is
+  observation/safety-only and never starts bots; only an explicit
+  `start_watch_plan`/API start after review launches a bot. Dismissing a plan
+  hides its tile without stopping a live bot; active duplicates per
+  symbol+strategy are rejected. The
   review scheduler is deliberately rare — default **15 minutes**, minimum 5
   minutes, max 96/day — with single-flight execution, 5-minute retry cooldown
   when chat is busy/unavailable, and event-triggered reviews for ready plans

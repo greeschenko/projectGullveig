@@ -12,13 +12,22 @@ import (
 	"greeschenko/projectGullveig/internal/watch"
 )
 
-func (s *Server) handleListWatchPlans(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListWatchPlans(w http.ResponseWriter, r *http.Request) {
 	if s.watchEngine == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"plans": []watch.Plan{}, "results": []watch.Result{}})
 		return
 	}
+	includeDismissed := r.URL.Query().Get("includeDismissed") == "1" || r.URL.Query().Get("all") == "1"
+	allPlans := s.watchEngine.Plans()
+	plans := make([]watch.Plan, 0, len(allPlans))
+	for _, p := range allPlans {
+		if !includeDismissed && !p.DismissedAt.IsZero() {
+			continue
+		}
+		plans = append(plans, p)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plans":   s.watchEngine.Plans(),
+		"plans":   plans,
 		"results": s.watchEngine.Results(100),
 	})
 }
@@ -107,13 +116,9 @@ func (s *Server) handleCancelWatchPlan(w http.ResponseWriter, r *http.Request) {
 	if reason == "" {
 		reason = strings.TrimSpace(r.URL.Query().Get("reason"))
 	}
-	p, err := s.watchEngine.CancelPlan(r.Context(), id, "user", reason)
+	p, err := s.watchEngine.DismissPlan(r.Context(), id, "user", reason)
 	if err != nil {
-		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "already started") {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"plan": p})
@@ -232,4 +237,23 @@ func (s *Server) handleRunAgentReview(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.reviewSched.RunNow(ctx)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "started"})
+}
+
+// handleWatchLog returns the structured watcher/scheduler log (newest first).
+func (s *Server) handleWatchLog(w http.ResponseWriter, r *http.Request) {
+	limit := queryInt(r, "limit", 100)
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	var entries []watch.LogEntry
+	if s.watchLog != nil {
+		entries = s.watchLog.Entries(limit, r.URL.Query().Get("planId"), r.URL.Query().Get("event"))
+	}
+	if entries == nil {
+		entries = []watch.LogEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }

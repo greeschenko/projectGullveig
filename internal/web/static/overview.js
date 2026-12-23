@@ -267,6 +267,31 @@
         }
         return;
       }
+      const dismissWatch = t.closest('.js-dismiss-watch');
+      if (dismissWatch) {
+        const id = dismissWatch.dataset.plan || '';
+        const msg = (dismissWatch.dataset.running === '1')
+          ? 'Close this watch plan tile? The linked bot keeps running.'
+          : 'Close this watch plan tile?';
+        if (!window.confirm(msg)) return;
+        dismissWatch.disabled = true;
+        try {
+          const res = await api('/watch-plans/' + encodeURIComponent(id), {
+            method: 'DELETE',
+            body: JSON.stringify({ reason: 'dismissed from dashboard' }),
+          });
+          if (!res.ok) {
+            let err = 'Could not close the watch plan (HTTP ' + res.status + ')';
+            try { const d = await res.json(); if (d.error) err = d.error; } catch (_) {}
+            window.alert(err);
+          }
+        } catch (e) {
+          window.alert(e.message || String(e));
+        } finally {
+          loadOpportunities();
+        }
+        return;
+      }
       const startWatch = t.closest('.js-start-watch');
       if (startWatch) {
         const id = startWatch.dataset.plan || '';
@@ -289,7 +314,7 @@
       const cancelWatch = t.closest('.js-cancel-watch');
       if (cancelWatch) {
         const id = cancelWatch.dataset.plan || '';
-        if (!window.confirm('Cancel this watch plan? The system will stop waiting for these conditions.')) return;
+        if (!window.confirm('Cancel and close this watch plan? The system will stop waiting for these conditions.')) return;
         cancelWatch.disabled = true;
         try {
           await api('/watch-plans/' + encodeURIComponent(id), {
@@ -322,13 +347,14 @@
         started: { label: 'Bot started', cls: 'ok' },
         expired: { label: 'Expired', cls: 'warn' },
         cancelled: { label: 'Cancelled', cls: 'neutral' },
+        ended: { label: 'Bot ended', cls: 'warn' },
         blocked: { label: 'Blocked', cls: 'crit' },
       };
       return map[status] || { label: String(status || 'Unknown'), cls: 'neutral' };
     }
 
     function approvalLabel(mode) {
-      const map = { agent_review: 'Assistant review', notify: 'Notify only', auto: 'Auto-start' };
+      const map = { agent_review: 'Assistant review', notify: 'Notify only' };
       return map[mode] || String(mode || '');
     }
 
@@ -352,6 +378,15 @@
       idEl.className = 'watch-id';
       idEl.textContent = plan.id || '';
       head.appendChild(idEl);
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'watch-close js-dismiss-watch';
+      closeBtn.dataset.plan = plan.id || '';
+      closeBtn.dataset.running = plan.status === 'started' ? '1' : '';
+      closeBtn.title = plan.status === 'started' ? 'Close tile (bot keeps running)' : 'Close watch plan';
+      closeBtn.setAttribute('aria-label', 'Close watch plan');
+      closeBtn.textContent = '×';
+      head.appendChild(closeBtn);
       li.appendChild(head);
 
       if (plan.progress) {
@@ -394,13 +429,23 @@
 
       const actions = document.createElement('div');
       actions.className = 'watch-actions';
+      const dismissBtn = () => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'small js-dismiss-watch';
+        b.dataset.plan = plan.id || '';
+        b.dataset.running = plan.status === 'started' ? '1' : '';
+        b.textContent = 'Dismiss';
+        return b;
+      };
       if (plan.status === 'started' && plan.botId) {
         const link = document.createElement('a');
         link.className = 'btn-link';
         link.href = '/ui/bots/' + encodeURIComponent(plan.botId);
         link.textContent = 'Open bot ' + plan.botId;
         actions.appendChild(link);
-      } else if (['watching', 'ready', 'blocked'].includes(plan.status)) {
+      }
+      if (['watching', 'ready', 'blocked'].includes(plan.status)) {
         const startBtn = document.createElement('button');
         startBtn.type = 'button';
         startBtn.className = 'small js-start-watch';
@@ -413,6 +458,8 @@
         cancelBtn.dataset.plan = plan.id || '';
         cancelBtn.textContent = 'Cancel';
         actions.appendChild(cancelBtn);
+      } else if (['started', 'ended', 'expired', 'cancelled'].includes(plan.status)) {
+        actions.appendChild(dismissBtn());
       }
       if (actions.childNodes.length) li.appendChild(actions);
       return li;
@@ -467,18 +514,74 @@
       statusEl.title = review.lastResponse || review.lastError || '';
     }
 
+    function renderWatchLog(entries) {
+      const listEl = $('watch-log-list');
+      const countEl = $('watch-log-count');
+      if (!listEl) return;
+      const rows = Array.isArray(entries) ? entries : [];
+      if (countEl) countEl.textContent = rows.length ? String(rows.length) : '';
+      listEl.innerHTML = '';
+      if (!rows.length) {
+        const li = document.createElement('li');
+        li.className = 'muted';
+        li.textContent = 'No watcher or scheduler events yet.';
+        listEl.appendChild(li);
+        return;
+      }
+      rows.forEach((entry) => {
+        const li = document.createElement('li');
+        if (entry.level === 'error') li.classList.add('log-error');
+        else if (entry.level === 'warn') li.classList.add('log-warn');
+        const time = document.createElement('span');
+        time.className = 'watch-log-time';
+        time.textContent = shortTime(entry.time);
+        const body = document.createElement('span');
+        const actor = document.createElement('b');
+        actor.textContent = (entry.actor || 'watcher') + ': ';
+        body.appendChild(actor);
+        const event = document.createElement('span');
+        event.className = 'watch-log-event';
+        event.textContent = entry.event || '';
+        body.appendChild(event);
+        if (entry.planId) {
+          const pid = document.createElement('span');
+          pid.className = 'watch-log-plan';
+          pid.textContent = ' ' + entry.planId;
+          body.appendChild(pid);
+        }
+        if (entry.detail) {
+          const detail = document.createElement('span');
+          detail.className = 'watch-log-detail';
+          detail.textContent = ' — ' + entry.detail;
+          body.appendChild(detail);
+        }
+        if (entry.snapshot) {
+          const s = entry.snapshot;
+          const snap = document.createElement('span');
+          snap.className = 'watch-log-snap';
+          snap.textContent = ' [' + [s.regime, 'atr=' + Number(s.atr || 0).toFixed(2), 'trend=' + Number(s.trendPct || 0).toFixed(2) + '%', 'volPctl=' + Math.round(Number(s.volPercentile || 0) * 100) + '%'].filter(Boolean).join(' ') + ']';
+          body.appendChild(snap);
+        }
+        li.appendChild(time);
+        li.appendChild(body);
+        listEl.appendChild(li);
+      });
+    }
+
     async function loadOpportunities() {
       const list = $('watch-list');
       if (!list) return;
       try {
-        const [plansRes, reviewRes] = await Promise.all([
+        const [plansRes, reviewRes, logRes] = await Promise.all([
           api('/watch-plans'),
           api('/agent/review').catch(() => null),
+          api('/watch/log?limit=25').catch(() => null),
         ]);
         const planData = plansRes && plansRes.ok ? await plansRes.json() : { plans: [] };
         const plans = Array.isArray(planData.plans) ? planData.plans : [];
         if (reviewRes && reviewRes.ok) renderReviewStatus(await reviewRes.json());
         else renderReviewStatus(null);
+        if (logRes && logRes.ok) renderWatchLog((await logRes.json()).entries || []);
         list.innerHTML = '';
         if (!plans.length) {
           const empty = document.createElement('li');

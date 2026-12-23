@@ -641,14 +641,14 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 	})
 
 	add(mcp.NewTool("create_watch_plan",
-		mcp.WithDescription("Create a persisted watch plan describing market conditions to wait for before a bot could start. Conditions are evaluated cheaply by the daemon; use approvalMode=agent_review (default) to wake the agent for a final decision, notify to only alert, or auto to start deterministically (paper/testnet only, refused in live mode)."),
+		mcp.WithDescription("Create a persisted watch plan describing market conditions to wait for before a bot could start. Observer-only: the 30s watcher evaluates conditions and wakes the agent for an explicit decision (approvalMode=agent_review default) or notifies (notify); it NEVER starts bots itself. Legacy auto is treated as agent_review."),
 		mcp.WithString("symbol", mcp.Required(), mcp.Description("Trading pair, e.g. ETHUSDT")),
 		mcp.WithString("strategy", mcp.Required(), mcp.Description("Strategy to start when conditions are met, e.g. grid, grid_guarded, dca, momentum")),
 		mcp.WithString("params_json", mcp.Description("Optional JSON object of strategy params (merged with individual strategy params)")),
 		mcp.WithNumber("budgetQuote", mcp.Description("Quote budget for the bot when started")),
 		mcp.WithNumber("budgetBase", mcp.Description("Base budget for the bot when started")),
 		mcp.WithBoolean("autoBuyBase", mcp.Description("Buy missing base with free quote before starting (grid sell side)")),
-		mcp.WithString("approvalMode", mcp.Description("agent_review (default), notify or auto (auto refused in live mode)")),
+		mcp.WithString("approvalMode", mcp.Description("agent_review (default) or notify; legacy auto is normalized to agent_review and never auto-starts")),
 		mcp.WithString("reason", mcp.Description("Why we are waiting / what we expect")),
 		mcp.WithString("regime", mcp.Description("Comma-separated regimes that satisfy the plan, e.g. range or range,low_vol; trend matches trend_up/trend_down")),
 		mcp.WithString("conditions_json", mcp.Description("Optional JSON object of watch conditions, merged with individual condition fields")),
@@ -724,13 +724,13 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 	})
 
 	add(mcp.NewTool("update_watch_plan",
-		mcp.WithDescription("Update a watching/ready watch plan (budgets, params, conditions, reason, expiry, approval mode). Provided params replace saved params; provided conditions replace the rule set."),
+		mcp.WithDescription("Update a watching/ready watch plan (budgets, params, conditions, reason, expiry, approval mode). Provided params replace saved params; provided conditions replace the rule set. Decision modes: agent_review or notify (observer-only; auto alias becomes agent_review)."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Watch plan id (wp-...)")),
 		mcp.WithString("params_json", mcp.Description("JSON object of strategy params")),
 		mcp.WithNumber("budgetQuote", mcp.Description("New quote budget")),
 		mcp.WithNumber("budgetBase", mcp.Description("New base budget")),
 		mcp.WithBoolean("autoBuyBase", mcp.Description("Buy missing base with free quote before starting")),
-		mcp.WithString("approvalMode", mcp.Description("agent_review, notify or auto")),
+		mcp.WithString("approvalMode", mcp.Description("agent_review or notify; legacy auto normalized to agent_review")),
 		mcp.WithString("reason", mcp.Description("Updated reason")),
 		mcp.WithString("regime", mcp.Description("Comma-separated satisfying regimes")),
 		mcp.WithString("conditions_json", mcp.Description("JSON object of replacement watch conditions")),
@@ -819,7 +819,7 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 	})
 
 	add(mcp.NewTool("cancel_watch_plan",
-		mcp.WithDescription("Cancel a watch plan so it no longer waits for conditions."),
+		mcp.WithDescription("Cancel/dismiss a watch plan tile. Waiting/ready plans are cancelled; started plans are dismissed without stopping a running bot; plans with a dead bot are marked ended."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Watch plan id")),
 		mcp.WithString("reason", mcp.Description("Why the plan is cancelled")),
 		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
@@ -836,7 +836,7 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 	})
 
 	add(mcp.NewTool("start_watch_plan",
-		mcp.WithDescription("Start a bot now from a watch plan (usually after it is ready and reviewed). Uses the plan's strategy/params/budgets and current or given price."),
+		mcp.WithDescription("Explicitly start a bot from a watch plan after review (the watcher never starts bots). Uses the plan's strategy/params/budgets and current or given price."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Watch plan id")),
 		mcp.WithNumber("price", mcp.Description("Optional start/grid center price (default: latest snapshot or market price)")),
 		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
