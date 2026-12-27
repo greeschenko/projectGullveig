@@ -320,3 +320,47 @@ func approx(a, b float64) bool {
 	}
 	return true
 }
+
+func TestPortfolioEquityStoreHistoryAndPrune(t *testing.T) {
+	s := newStore(t)
+	t0 := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		if err := s.SavePortfolioEquity(PortfolioEquity{
+			TS: t0.Add(time.Duration(i) * time.Minute), Total: 1000 + float64(i)*10,
+			Quote: 600, BaseValue: 400 + float64(i)*10, Priced: true, AssetsJSON: `[{"asset":"ETH"}]`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.ListPortfolioEquity(time.Time{}, time.Time{}, 0, 0)
+	if err != nil || len(all) != 5 || all[0].Total != 1000 || all[4].Total != 1040 {
+		t.Fatalf("all = %+v err=%v", all, err)
+	}
+	if !all[0].Priced || all[0].AssetsJSON == "" || !all[0].TS.Equal(t0) {
+		t.Fatalf("row fields = %+v", all[0])
+	}
+	rng, err := s.ListPortfolioEquity(t0.Add(time.Minute), t0.Add(3*time.Minute), 0, 0)
+	if err != nil || len(rng) != 3 || rng[0].Total != 1010 || rng[2].Total != 1030 {
+		t.Fatalf("range = %+v err=%v", rng, err)
+	}
+	latest, err := s.LatestPortfolioEquity()
+	if err != nil || latest == nil || latest.Total != 1040 {
+		t.Fatalf("latest = %+v err=%v", latest, err)
+	}
+	limited, err := s.ListPortfolioEquity(time.Time{}, time.Time{}, 2, 0)
+	if err != nil || len(limited) != 2 || limited[0].Total != 1030 || limited[1].Total != 1040 {
+		t.Fatalf("limited = %+v err=%v", limited, err)
+	}
+	ds, err := s.ListPortfolioEquity(time.Time{}, time.Time{}, 0, 3)
+	if err != nil || len(ds) != 3 || ds[0].Total != 1000 || ds[2].Total != 1040 {
+		t.Fatalf("downsampled = %+v err=%v", ds, err)
+	}
+	n, err := s.PrunePortfolioEquity(t0.Add(2 * time.Minute))
+	if err != nil || n != 2 {
+		t.Fatalf("prune n=%d err=%v", n, err)
+	}
+	remaining, _ := s.ListPortfolioEquity(time.Time{}, time.Time{}, 0, 0)
+	if len(remaining) != 3 || remaining[0].Total != 1020 {
+		t.Fatalf("remaining = %+v", remaining)
+	}
+}

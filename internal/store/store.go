@@ -97,6 +97,17 @@ type EquityTotal struct {
 	Fees        float64
 }
 
+// PortfolioEquity is an account-level managed portfolio snapshot in USDT.
+type PortfolioEquity struct {
+	ID         int64
+	TS         time.Time
+	Total      float64
+	Quote      float64
+	BaseValue  float64
+	Priced     bool
+	AssetsJSON string
+}
+
 // Store is a SQLite-backed persistence layer.
 type Store struct {
 	db *sql.DB
@@ -152,6 +163,16 @@ CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS portfolio_equity (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts          TEXT NOT NULL,
+	total       REAL NOT NULL,
+	quote       REAL NOT NULL DEFAULT 0,
+	base_value  REAL NOT NULL DEFAULT 0,
+	priced      INTEGER NOT NULL DEFAULT 1,
+	assets_json TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_portfolio_equity_ts ON portfolio_equity(ts);
 CREATE TABLE IF NOT EXISTS decisions (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
 	ts        TEXT NOT NULL,
@@ -713,6 +734,95 @@ func (s *Store) ListEquityRange(botID string, from, to time.Time, limit int) ([]
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, rows.Err()
+}
+
+// SavePortfolioEquity stores one account-level portfolio equity snapshot.
+func (s *Store) SavePortfolioEquity(e PortfolioEquity) error {
+	if e.TS.IsZero() {
+		e.TS = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`INSERT INTO portfolio_equity (ts, total, quote, base_value, priced, assets_json) VALUES (?, ?, ?, ?, ?, ?)`,
+		e.TS.UTC().Format(time.RFC3339), e.Total, e.Quote, e.BaseValue, boolInt(e.Priced), e.AssetsJSON)
+	return err
+}
+
+// ListPortfolioEquity returns portfolio snapshots in [from,to] chronologically.
+// limit > 0 keeps the most recent N rows before optional even downsampling to
+// points (0/negative = no downsampling).
+func (s *Store) ListPortfolioEquity(from, to time.Time, limit, points int) ([]PortfolioEquity, error) {
+	where := " WHERE 1=1"
+	var args []any
+	if !from.IsZero() {
+		where += " AND ts >= ?"
+		args = append(args, from.UTC().Format(time.RFC3339))
+	}
+	if !to.IsZero() {
+		where += " AND ts <= ?"
+		args = append(args, to.UTC().Format(time.RFC3339))
+	}
+	selects := "SELECT id, ts, total, quote, base_value, priced, assets_json FROM portfolio_equity"
+	var q string
+	if limit > 0 {
+		q = "SELECT * FROM (" + selects + where + " ORDER BY ts DESC, id DESC LIMIT ?) ORDER BY ts ASC, id ASC"
+		args = append(args, limit)
+	} else {
+		q = selects + where + " ORDER BY ts ASC, id ASC"
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PortfolioEquity
+	for rows.Next() {
+		var e PortfolioEquity
+		var ts string
+		var priced int
+		if err := rows.Scan(&e.ID, &ts, &e.Total, &e.Quote, &e.BaseValue, &priced, &e.AssetsJSON); err != nil {
+			return nil, err
+		}
+		e.TS, _ = time.Parse(time.RFC3339, ts)
+		e.Priced = priced != 0
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if points > 0 && len(out) > points {
+		sampled := make([]PortfolioEquity, 0, points)
+		last := len(out) - 1
+		for i := 0; i < points; i++ {
+			idx := last
+			if points > 1 {
+				idx = i * last / (points - 1)
+			}
+			sampled = append(sampled, out[idx])
+		}
+		out = sampled
+	}
+	return out, nil
+}
+
+// LatestPortfolioEquity returns the newest stored snapshot, or nil if none.
+func (s *Store) LatestPortfolioEquity() (*PortfolioEquity, error) {
+	rows, err := s.ListPortfolioEquity(time.Time{}, time.Time{}, 1, 0)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	e := rows[0]
+	return &e, nil
+}
+
+// PrunePortfolioEquity deletes snapshots older than before.
+func (s *Store) PrunePortfolioEquity(before time.Time) (int64, error) {
+	if before.IsZero() {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`DELETE FROM portfolio_equity WHERE ts < ?`, before.UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // SaveAgentAction persists a traced agent tool invocation and returns its id.

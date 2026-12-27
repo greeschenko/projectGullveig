@@ -43,7 +43,7 @@ func agentInfoFromContext(ctx context.Context) agentInfo {
 func isMutatingTool(name string) bool {
 	switch name {
 	case "start_bot", "stop_bot", "update_bot_params", "recenter_bot", "emergency_stop", "set_risk_limits", "resume_trading", "clear_halt", "flatten_bot", "close_positions", "emergency_flatten", "allocate_base", "set_automation_rules", "set_strategy_templates", "apply_template", "delete_template",
-		"create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan", "set_agent_review_settings", "run_agent_review", "stop_agent_analysis":
+		"create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan", "set_agent_review_settings", "run_agent_review", "stop_agent_analysis", "set_portfolio_baseline":
 		return true
 	}
 	return false
@@ -1291,6 +1291,33 @@ func NewWithOptions(client *mcpbridge.Client, opts Options) *server.MCPServer {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return jsonResult(p)
+	})
+
+	add(mcp.NewTool("get_portfolio_stats",
+		mcp.WithDescription("Get account-level portfolio statistics in USDT: current value, starting baseline, total/period PnL, peak/drawdown, history points and trading summary."),
+		mcp.WithString("period", mcp.Description("Period: 24h, 7d, 30d or all (default all = since baseline)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, err := client.PortfolioStats(ctx, req.GetString("period", "all"))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
+	})
+
+	add(mcp.NewTool("set_portfolio_baseline",
+		mcp.WithDescription("Set the persisted portfolio starting value in USDT (manual) or rebase it to the current portfolio value. Audit-logged; affects 'since start' statistics only."),
+		mcp.WithNumber("equity", mcp.Description("Manual starting value in USDT (ignored when rebase=true)")),
+		mcp.WithString("startedAt", mcp.Description("Optional baseline start time (RFC3339, default now)")),
+		mcp.WithString("note", mcp.Description("Optional note explaining the baseline")),
+		mcp.WithBoolean("rebase", mcp.Description("Use the current portfolio value as the new starting value")),
+		mcp.WithNumber("decision_id", mcp.Description("Decision id from report_decision (for tracing)")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		rebase, _ := argBool(req.GetArguments()["rebase"])
+		res, err := client.SetPortfolioBaseline(ctx, req.GetFloat("equity", 0), req.GetString("startedAt", ""), req.GetString("note", ""), rebase)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonResult(res)
 	})
 
 	add(mcp.NewTool("get_risk_limits",

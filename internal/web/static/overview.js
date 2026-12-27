@@ -603,20 +603,215 @@
       loadOpportunities();
     }
 
-    // ---- Results ----
+    // ---- Results (portfolio statistics in USDT) ----
+    let resultsPeriod = localStorage.getItem('gullveig.results.period') || 'all';
+    if (!['24h', '7d', '30d', 'all'].includes(resultsPeriod)) resultsPeriod = 'all';
+
+    function periodLabel(p) {
+      if (p === '24h') return '24h';
+      if (p === '7d') return '7 days';
+      if (p === '30d') return '30 days';
+      return 'Since start';
+    }
+
+    function baselineSourceLabel(src) {
+      if (src === 'auto') return 'automatic';
+      if (src === 'manual') return 'manual';
+      if (src === 'rebase') return 'rebased';
+      return src || '';
+    }
+
+    function markPeriodButtons() {
+      document.querySelectorAll('#res-periods button[data-period]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.period === resultsPeriod);
+      });
+    }
+
+    function renderSparkline(points) {
+      const host = $('res-sparkline');
+      if (!host) return;
+      host.innerHTML = '';
+      const pts = Array.isArray(points) ? points : [];
+      if (pts.length < 2) return;
+      const W = 280, H = 48, pad = 3;
+      const values = pts.map((p) => Number(p.total) || 0);
+      let lo = Math.min(...values), hi = Math.max(...values);
+      if (hi === lo) { hi += 1; lo -= 1; }
+      const n = pts.length;
+      const coords = values.map((v, i) => {
+        const x = pad + (n === 1 ? 0 : i * (W - pad * 2) / (n - 1));
+        const y = H - pad - ((v - lo) / (hi - lo)) * (H - pad * 2);
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      }).join(' ');
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('class', 'results-sparkline-svg');
+      const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      poly.setAttribute('points', coords);
+      poly.setAttribute('fill', 'none');
+      poly.setAttribute('stroke', values[values.length - 1] >= values[0] ? '#4ade80' : '#f87171');
+      poly.setAttribute('stroke-width', '2');
+      poly.setAttribute('stroke-linejoin', 'round');
+      poly.setAttribute('stroke-linecap', 'round');
+      svg.appendChild(poly);
+      const baseline = pts[0];
+      if (baseline && Number(baseline.total) >= lo && Number(baseline.total) <= hi) {
+        const y = H - pad - ((Number(baseline.total) - lo) / (hi - lo)) * (H - pad * 2);
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', String(pad));
+        line.setAttribute('x2', String(W - pad));
+        line.setAttribute('y1', y.toFixed(1));
+        line.setAttribute('y2', y.toFixed(1));
+        line.setAttribute('stroke', '#64748b');
+        line.setAttribute('stroke-width', '1');
+        line.setAttribute('stroke-dasharray', '3 3');
+        svg.appendChild(line);
+      }
+      host.appendChild(svg);
+    }
+
+    function renderPortfolioStats(st, activeBots) {
+      const cur = st.current || {};
+      const base = st.baseline || null;
+      const eq = Number(cur.total) || 0;
+      const equityEl = $('res-equity');
+      if (equityEl) equityEl.textContent = eq.toFixed(2) + ' USDT';
+      const noteEl = $('res-equity-note');
+      if (noteEl) {
+        noteEl.textContent = (st.asOf ? fmtLocal(st.asOf) + ' · ' : '') +
+          'cash ' + (Number(cur.quote) || 0).toFixed(2) + ' + assets ' + (Number(cur.baseValue) || 0).toFixed(2) + ' USDT';
+      }
+      setSigned($('res-total'), st.totalPnl, 2, ' USDT');
+      setSigned($('res-return'), st.totalReturnPct, 2, '%');
+      const baselineEl = $('res-baseline');
+      if (baselineEl) {
+        if (st.hasBaseline && base) {
+          baselineEl.textContent = 'Started ' + (fmtLocal(base.startedAt) || '—') + ' at ' +
+            Number(base.equity || 0).toFixed(2) + ' USDT (' + baselineSourceLabel(base.source) + ')';
+        } else {
+          baselineEl.textContent = 'Starting value will be recorded automatically on the first priced snapshot.';
+        }
+      }
+      markPeriodButtons();
+      const periodEl = $('res-period-change');
+      if (periodEl) {
+        periodEl.textContent = periodLabel(st.period || resultsPeriod) + ': ' +
+          fmtSigned(st.periodPnl, 2) + ' USDT (' + fmtSigned(st.periodReturnPct, 2) + '%)';
+        periodEl.classList.remove('pos', 'neg');
+        const pp = Number(st.periodPnl) || 0;
+        if (pp > 0) periodEl.classList.add('pos'); else if (pp < 0) periodEl.classList.add('neg');
+      }
+      const setVal = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+      setVal('res-initial', st.hasBaseline && base ? Number(base.equity || 0).toFixed(2) : '—');
+      setVal('res-baseline-meta', st.hasBaseline && base ? baselineSourceLabel(base.source) + (base.note ? ' · ' + base.note : '') : 'not recorded yet');
+      setVal('res-net', eq.toFixed(2));
+      setVal('res-cash', (Number(cur.quote) || 0).toFixed(2));
+      setVal('res-assets', (Number(cur.baseValue) || 0).toFixed(2));
+      setVal('res-peak', (Number(st.peak) || 0).toFixed(2));
+      setVal('res-peak-meta', st.peakAt ? 'at ' + fmtLocal(st.peakAt) : 'since start');
+      setVal('res-drawdown', '-' + (Number(st.drawdown) || 0).toFixed(2) + ' (-' + (Number(st.drawdownPct) || 0).toFixed(2) + '%)');
+      setVal('res-maxdd', '-' + (Number(st.maxDrawdown) || 0).toFixed(2) + ' (-' + (Number(st.maxDrawdownPct) || 0).toFixed(2) + '%)');
+      setVal('res-maxdd-meta', st.maxDrawdownAt ? 'at ' + fmtLocal(st.maxDrawdownAt) : 'since start');
+      const tr = st.trading;
+      if (tr) {
+        setVal('res-realized', fmtSigned(tr.realizedGross, 4));
+        setVal('res-fees', Number(tr.fees || 0).toFixed(4));
+      }
+      if (activeBots) {
+        setVal('res-unrealized', fmtSigned(field(activeBots, 'unrealized'), 4));
+      }
+      const unpriced = $('res-unpriced');
+      if (unpriced) {
+        const list = Array.isArray(cur.unpriced) ? cur.unpriced : [];
+        if (!cur.priced) {
+          unpriced.hidden = false;
+          unpriced.textContent = 'Current snapshot is unpriced; showing the last priced values.';
+        } else if (list.length) {
+          unpriced.hidden = false;
+          unpriced.textContent = 'Unpriced assets excluded: ' + list.join(', ');
+        } else {
+          unpriced.hidden = true;
+          unpriced.textContent = '';
+        }
+      }
+      renderSparkline(st.points || []);
+    }
+
+    function renderLegacyResults(p) {
+      setSigned($('res-total'), field(p, 'totalPnL'), 2, ' USDT');
+      setSigned($('res-return'), field(p, 'returnPct'), 2, '%');
+      const net = $('res-net'); if (net) net.textContent = Number(field(p, 'totalNetWorth') || 0).toFixed(2);
+      const init = $('res-initial'); if (init) init.textContent = Number(field(p, 'initialWorth') || 0).toFixed(2);
+      const realized = $('res-realized'); if (realized) realized.textContent = fmtSigned(field(p, 'realized'), 4);
+      const unreal = $('res-unrealized'); if (unreal) unreal.textContent = fmtSigned(field(p, 'unrealized'), 4);
+      const fees = $('res-fees'); if (fees) fees.textContent = Number(field(p, 'fees') || 0).toFixed(4);
+    }
+
     async function updateResults() {
       try {
-        const res = await api('/portfolio');
-        if (!res.ok) return;
-        const p = await res.json();
-        setSigned($('res-total'), field(p, 'totalPnL'), 2, ' USDT');
-        setSigned($('res-return'), field(p, 'returnPct'), 2, '%');
-        const net = $('res-net'); if (net) net.textContent = Number(field(p, 'totalNetWorth') || 0).toFixed(2);
-        const init = $('res-initial'); if (init) init.textContent = Number(field(p, 'initialWorth') || 0).toFixed(2);
-        const realized = $('res-realized'); if (realized) realized.textContent = fmtSigned(field(p, 'realized'), 4);
-        const unreal = $('res-unrealized'); if (unreal) unreal.textContent = fmtSigned(field(p, 'unrealized'), 4);
-        const fees = $('res-fees'); if (fees) fees.textContent = Number(field(p, 'fees') || 0).toFixed(4);
+        const [statsRes, portRes] = await Promise.all([
+          api('/portfolio/stats?period=' + encodeURIComponent(resultsPeriod)).catch(() => null),
+          api('/portfolio').catch(() => null),
+        ]);
+        const stats = statsRes && statsRes.ok ? await statsRes.json() : null;
+        const p = portRes && portRes.ok ? await portRes.json() : null;
+        if (stats) renderPortfolioStats(stats, p);
+        else if (p) renderLegacyResults(p);
       } catch (_) {}
+    }
+
+    async function saveBaseline(addr) {
+      const msgEl = $('res-baseline');
+      const setErr = (text) => { if (msgEl) msgEl.textContent = text; };
+      try {
+        const res = await api('/portfolio/baseline', { method: 'PUT', body: JSON.stringify(addr) });
+        if (!res.ok) {
+          let msg = 'Could not update starting value (HTTP ' + res.status + ')';
+          try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+          setErr(msg);
+          return false;
+        }
+        updateResults();
+        return true;
+      } catch (e) {
+        setErr(e.message || String(e));
+        return false;
+      }
+    }
+
+    document.querySelectorAll('#res-periods button[data-period]').forEach((b) => {
+      b.addEventListener('click', () => {
+        resultsPeriod = b.dataset.period || 'all';
+        localStorage.setItem('gullveig.results.period', resultsPeriod);
+        markPeriodButtons();
+        updateResults();
+      });
+    });
+    const baselineSaveBtn = $('res-baseline-save');
+    if (baselineSaveBtn) {
+      baselineSaveBtn.addEventListener('click', async () => {
+        const input = $('res-baseline-input');
+        const val = input ? parseFloat(input.value) : NaN;
+        if (!Number.isFinite(val) || val <= 0) {
+          const msgEl = $('res-baseline');
+          if (msgEl) msgEl.textContent = 'Enter a starting value greater than 0 USDT.';
+          return;
+        }
+        if (!window.confirm('Set portfolio starting value to ' + val.toFixed(2) + ' USDT?')) return;
+        baselineSaveBtn.disabled = true;
+        try { if (await saveBaseline({ equity: val, note: 'manual from dashboard' })) { if (input) input.value = ''; } }
+        finally { baselineSaveBtn.disabled = false; }
+      });
+    }
+    const baselineRebaseBtn = $('res-baseline-rebase');
+    if (baselineRebaseBtn) {
+      baselineRebaseBtn.addEventListener('click', async () => {
+        if (!window.confirm('Use the current portfolio value as the new starting value?')) return;
+        baselineRebaseBtn.disabled = true;
+        try { await saveBaseline({ rebase: true, note: 'rebase from dashboard' }); }
+        finally { baselineRebaseBtn.disabled = false; }
+      });
     }
 
     // ---- Activity ----

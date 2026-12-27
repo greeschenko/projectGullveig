@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
+	"greeschenko/projectGullveig/internal/portfolio"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/watch"
@@ -323,6 +325,75 @@ func main() {
 		return automation.MarketSnapshot{Symbol: symbol, Price: 2000, ATR: 20, Volatility: 0.4, TrendPct: 1.2, RangePct: 2.0, Regime: forecast.RegimeRange}, nil
 	})
 	apiSrv.SetAutomation(autoEngine)
+
+	mgr.SyncOnce(context.Background())
+	pfNow := time.Now().UTC()
+	pf := portfolio.NewService()
+	pf.SetMode("testnet")
+	pf.SetNow(func() time.Time { return pfNow })
+	pf.SetSaveSnapshot(func(store.PortfolioEquity) error { return nil })
+	pf.SetSaveBaseline(func(portfolio.Baseline) error { return nil })
+	currentSnap := portfolio.FromGlobalEquity(mgr.Status().GlobalEquity, pfNow)
+	baseEquity := currentSnap.Total - 1500
+	if baseEquity <= 0 {
+		baseEquity = currentSnap.Total * 0.99
+	}
+	base := portfolio.Baseline{
+		StartedAt: pfNow.Add(-7 * 24 * time.Hour), Equity: baseEquity,
+		Quote: baseEquity * 0.55, BaseValue: baseEquity * 0.45,
+		Source: portfolio.SourceAuto, Actor: "system", SetAt: pfNow.Add(-7 * 24 * time.Hour), Mode: "testnet",
+	}
+	if raw, err := json.Marshal(base); err == nil {
+		_ = pf.LoadBaselineJSON(string(raw))
+	}
+	pfHist := make([]store.PortfolioEquity, 0, 29)
+	for i := 0; i <= 28; i++ {
+		ts := base.StartedAt.Add(time.Duration(i) * 6 * time.Hour)
+		if ts.After(pfNow) {
+			ts = pfNow
+		}
+		frac := float64(i) / 28
+		val := baseEquity + (currentSnap.Total-baseEquity)*frac + 35*math.Sin(float64(i)*0.9)
+		pfHist = append(pfHist, store.PortfolioEquity{
+			TS: ts, Total: val, Quote: val * 0.55, BaseValue: val * 0.45, Priced: true,
+		})
+	}
+	pf.SetHistory(func(from, to time.Time, limit, points int) ([]store.PortfolioEquity, error) {
+		out := make([]store.PortfolioEquity, 0, len(pfHist))
+		for _, h := range pfHist {
+			if !from.IsZero() && h.TS.Before(from) {
+				continue
+			}
+			if !to.IsZero() && h.TS.After(to) {
+				continue
+			}
+			out = append(out, h)
+		}
+		return out, nil
+	})
+	pf.SetTrading(func(from, to time.Time) (portfolio.Trading, error) {
+		trs := make([]store.TradeRecord, 0, len(tradeRows))
+		for _, tr := range tradeRows {
+			if !from.IsZero() && tr.TS.Before(from) {
+				continue
+			}
+			if !to.IsZero() && tr.TS.After(to) {
+				continue
+			}
+			trs = append(trs, tr)
+		}
+		runs := []store.BotRecord{{ID: "bot-1", RunID: "run-bot-1", Symbol: "ETHUSDT", Strategy: "grid"}}
+		rep := analytics.Compute(trs, runs, "portfolio", from, to)
+		t := rep.Totals
+		return portfolio.Trading{
+			Trades: t.Trades, Buys: t.Buys, Sells: t.Sells, Winners: t.Winners, Losers: t.Losers,
+			WinRate: t.WinRate, Fees: t.Fees, Volume: t.Volume,
+			RealizedGross: t.RealizedGross, RealizedNet: t.RealizedNet,
+		}, nil
+	})
+	_ = pf.Record(currentSnap)
+	apiSrv.SetPortfolio(pf)
+
 	watchLog := watch.NewLog(200)
 	watchLog.SetSaver(func([]watch.LogEntry) error { return nil })
 	watchEng := watch.NewEngine(func(_ context.Context, symbol string) (watch.Snapshot, error) {

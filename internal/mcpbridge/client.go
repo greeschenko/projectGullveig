@@ -310,6 +310,43 @@ func (c *Client) RunAgentReviewNow(ctx context.Context) (map[string]any, error) 
 	return out, nil
 }
 
+// PortfolioStats returns account-level portfolio statistics in USDT.
+func (c *Client) PortfolioStats(ctx context.Context, period string) (map[string]any, error) {
+	q := url.Values{}
+	if strings.TrimSpace(period) != "" {
+		q.Set("period", strings.TrimSpace(period))
+	}
+	path := "/portfolio/stats"
+	if e := q.Encode(); e != "" {
+		path += "?" + e
+	}
+	return c.getJSON(ctx, path)
+}
+
+// SetPortfolioBaseline sets or rebases the persisted portfolio starting value.
+func (c *Client) SetPortfolioBaseline(ctx context.Context, equity float64, startedAt, note string, rebase bool) (map[string]any, error) {
+	body := map[string]any{"rebase": rebase}
+	if equity > 0 {
+		body["equity"] = equity
+	}
+	if startedAt != "" {
+		body["startedAt"] = startedAt
+	}
+	if note != "" {
+		body["note"] = note
+	}
+	status, data, err := c.do(ctx, http.MethodPut, "/portfolio/baseline", body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, apiError(status, data)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
 // StopAgentAnalysis interrupts the active automatic or manual chat/review run.
 func (c *Client) StopAgentAnalysis(ctx context.Context) (map[string]any, error) {
 	status, data, err := c.do(ctx, http.MethodPost, "/agent/review/stop", map[string]any{})

@@ -75,7 +75,9 @@ audits everything.
 | `get_balances` | no | all account assets: free/locked/total, role (quote/base/untracked), reserved/available |
 | `get_bot_ticks` | no | recent tick debug records with strategy telemetry (SMAs/guard/DCA) |
 | `list_bots` / `get_bot_status` | no | status, statusText (what it does now), openOrders, ticks, errors |
-| `get_portfolio` | no | net worth, initial worth, total/realized/unrealized PnL, fees |
+| `get_portfolio` | no | active-bot net worth, initial worth, total/realized/unrealized PnL, fees |
+| `get_portfolio_stats` | no | account-level USDT portfolio stats: current value, persisted starting baseline, since-start/24h/7d/30d PnL, peak/drawdown, history points, trading summary |
+| `set_portfolio_baseline` | **yes** | set manual starting value in USDT or rebase to current portfolio value (audited; affects since-start stats only) |
 | `get_status` | no | risk/halt, reconcile summary, alerts, forward runs |
 | `get_reconcile` | no | expected vs actual quote and per-asset base drift (`assets[]`) |
 | `get_audit` / `get_trades` / `get_decisions` / `get_equity` | no | operational history |
@@ -185,6 +187,12 @@ decisions:
 - **During normal chat** (*"should we trade now?"*): if the answer is "not
   yet", make the wait actionable with `create_watch_plan` instead of leaving it
   only in text. Update or cancel/dismiss stale plans when the thesis changes.
+- **Portfolio stats & baseline**: `get_portfolio_stats(period=24h|7d|30d|all)`
+  reports account value in USDT, change from the persisted starting baseline
+  (auto captured on first priced snapshot) and drawdown. Use
+  `set_portfolio_baseline` only when the operator asks to change the starting
+  reference; never reset it silently. The baseline anchors since-start stats,
+  while period PnL uses the selected period window.
 - **Safety / drawdown**: the global breaker measures managed equity (cash +
   valued base assets + active bot ledgers) against its peak, so stopping or
   resizing bots is not a loss. If halted (`risk.halt`), read `values` (`equity`,

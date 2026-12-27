@@ -22,6 +22,7 @@ import (
 	"greeschenko/projectGullveig/internal/market"
 	"greeschenko/projectGullveig/internal/news"
 	"greeschenko/projectGullveig/internal/observability"
+	"greeschenko/projectGullveig/internal/portfolio"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/templates"
 	"greeschenko/projectGullveig/internal/watch"
@@ -131,6 +132,7 @@ type Server struct {
 	watchEngine       *watch.Engine
 	reviewSched       *watch.Scheduler
 	watchLog          *watch.Log
+	portfolio         *portfolio.Service
 }
 
 // AccountBalance is a full account asset balance view for /balances.
@@ -299,6 +301,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /backtest/portfolio", s.handleBacktestPortfolio)
 	mux.HandleFunc("PATCH /bots/{id}", s.handleUpdateBot)
 	mux.HandleFunc("GET /portfolio", s.handlePortfolio)
+	mux.HandleFunc("GET /portfolio/stats", s.handlePortfolioStats)
+	mux.HandleFunc("GET /portfolio/equity", s.handlePortfolioEquity)
+	mux.HandleFunc("GET /portfolio/baseline", s.handlePortfolioBaselineGet)
+	mux.HandleFunc("PUT /portfolio/baseline", s.handlePortfolioBaselinePut)
 	mux.HandleFunc("GET /pnl", s.handlePnL)
 	mux.HandleFunc("GET /settings/risk", s.handleGetRisk)
 	mux.HandleFunc("PUT /settings/risk", s.handlePutRisk)

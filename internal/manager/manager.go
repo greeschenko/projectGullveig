@@ -201,6 +201,7 @@ type Manager struct {
 	priceCache    map[string]priceCacheEntry
 	priceTTL      time.Duration
 	largeFeeUSD   float64
+	equitySink    func(GlobalEquity, time.Time)
 }
 
 func New(totalQuote, totalBase float64, bf BrokerFactory, mf MarketFactory, sf StrategyFactory) *Manager {
@@ -302,6 +303,14 @@ func (m *Manager) SetPriceProvider(fn func(ctx context.Context, symbol string) (
 	if m.priceCache == nil {
 		m.priceCache = make(map[string]priceCacheEntry)
 	}
+}
+
+// SetGlobalEquitySink attaches a callback invoked after every priced or
+// unpriced global equity computation (used for portfolio history snapshots).
+func (m *Manager) SetGlobalEquitySink(fn func(GlobalEquity, time.Time)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.equitySink = fn
 }
 
 // Symbols returns the configured tradable symbol whitelist (may be empty).
@@ -1510,7 +1519,11 @@ func (m *Manager) syncOnce(ctx context.Context) {
 	peakAt := m.peakAt
 	ddPct := m.drawdownPct
 	halted := m.halted
+	sink := m.equitySink
 	m.mu.Unlock()
+	if sink != nil {
+		sink(equity, now)
+	}
 
 	if equityOK && limits.GlobalMaxDrawdownPct > 0 && peak > 0 && !halted && ddPct > limits.GlobalMaxDrawdownPct {
 		values := map[string]any{

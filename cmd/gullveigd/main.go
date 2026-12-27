@@ -38,6 +38,7 @@ import (
 	"greeschenko/projectGullveig/internal/observability"
 	"greeschenko/projectGullveig/internal/opencode"
 	"greeschenko/projectGullveig/internal/persist"
+	"greeschenko/projectGullveig/internal/portfolio"
 	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/templates"
@@ -201,10 +202,56 @@ func main() {
 		restoreBots(ctx, mgr, st, client, cfg, log)
 	}
 
+	pf := portfolio.NewService()
+	pf.SetMode(cfg.Mode)
+	pf.SetAudit(func(actor, action, detail string, ts time.Time) {
+		if st != nil {
+			_ = st.RecordAudit(actor, action, detail, ts)
+		}
+	})
+	if st != nil {
+		if raw, ok, _ := st.GetSetting("portfolio_baseline"); ok && raw != "" {
+			if err := pf.LoadBaselineJSON(raw); err != nil {
+				log.Warn("Could not load portfolio baseline", "error", err)
+			}
+		}
+		pf.SetSaveSnapshot(func(e store.PortfolioEquity) error { return st.SavePortfolioEquity(e) })
+		pf.SetSaveBaseline(func(b portfolio.Baseline) error {
+			raw, err := json.Marshal(b)
+			if err != nil {
+				return err
+			}
+			return st.SetSetting("portfolio_baseline", string(raw))
+		})
+		pf.SetHistory(func(from, to time.Time, limit, points int) ([]store.PortfolioEquity, error) {
+			return st.ListPortfolioEquity(from, to, limit, points)
+		})
+		pf.SetTrading(func(from, to time.Time) (portfolio.Trading, error) {
+			trs, err := st.ListTradesFilter(store.TradeFilter{From: from, To: to})
+			if err != nil {
+				return portfolio.Trading{}, err
+			}
+			runs, _ := st.ListBots()
+			rep := analytics.Compute(trs, runs, "portfolio", from, to)
+			t := rep.Totals
+			return portfolio.Trading{
+				Trades: t.Trades, Buys: t.Buys, Sells: t.Sells, Winners: t.Winners, Losers: t.Losers,
+				WinRate: t.WinRate, Fees: t.Fees, Volume: t.Volume,
+				RealizedGross: t.RealizedGross, RealizedNet: t.RealizedNet,
+			}, nil
+		})
+	}
+	mgr.SetGlobalEquitySink(func(eq manager.GlobalEquity, ts time.Time) {
+		if err := pf.Record(portfolio.FromGlobalEquity(eq, ts)); err != nil {
+			log.Warn("Portfolio snapshot failed", "error", err)
+		}
+	})
+
 	go mgr.RunSync(ctx, 5*time.Second)
 
 	apiServer := api.New(mgr, exec.SymbolPrice(client))
 	apiServer.SetChat(chatSvc)
+	apiServer.SetPortfolio(pf)
 	apiServer.SetStrategies(func() any { return exec.StrategyCatalog() })
 	apiServer.SetKlines(client.GetKlines)
 	apiServer.SetSymbols(cfg.TradableSymbols())

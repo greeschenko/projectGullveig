@@ -18,6 +18,8 @@ import (
 	"greeschenko/projectGullveig/internal/manager"
 	"greeschenko/projectGullveig/internal/mcpbridge"
 	"greeschenko/projectGullveig/internal/news"
+	"greeschenko/projectGullveig/internal/portfolio"
+	"greeschenko/projectGullveig/internal/store"
 	"greeschenko/projectGullveig/internal/strategy"
 	"greeschenko/projectGullveig/internal/wallet"
 	"greeschenko/projectGullveig/internal/watch"
@@ -117,6 +119,22 @@ func newDaemon(t *testing.T) *mcpbridge.Client {
 	}, func() []string { return watchEng.Summary() })
 	srv.SetWatchEngine(watchEng)
 	srv.SetReviewScheduler(reviewSched)
+	pf := portfolio.NewService()
+	pf.SetNow(time.Now)
+	pf.SetSaveSnapshot(func(store.PortfolioEquity) error { return nil })
+	pf.SetSaveBaseline(func(portfolio.Baseline) error { return nil })
+	pf.SetHistory(func(from, to time.Time, limit, points int) ([]store.PortfolioEquity, error) {
+		return []store.PortfolioEquity{
+			{TS: time.Now().Add(-24 * time.Hour), Total: 1000, Quote: 600, BaseValue: 400, Priced: true},
+			{TS: time.Now(), Total: 1100, Quote: 650, BaseValue: 450, Priced: true},
+		}, nil
+	})
+	pf.SetTrading(func(from, to time.Time) (portfolio.Trading, error) {
+		return portfolio.Trading{Trades: 2, Fees: 0.5}, nil
+	})
+	_, _ = pf.SetBaseline(1000, time.Now().Add(-24*time.Hour), "test", "user")
+	_ = pf.Record(portfolio.Snapshot{Time: time.Now(), Total: 1100, Quote: 650, BaseValue: 450, Priced: true})
+	srv.SetPortfolio(pf)
 
 	testActions = actions
 	ts := httptest.NewServer(srv.Handler())
@@ -164,6 +182,7 @@ func TestMCPToolsListed(t *testing.T) {
 		"get_agent_actions", "list_strategies",
 		"list_watch_plans", "create_watch_plan", "update_watch_plan", "cancel_watch_plan", "start_watch_plan",
 		"get_agent_review_status", "set_agent_review_settings", "run_agent_review", "stop_agent_analysis",
+		"get_portfolio_stats", "set_portfolio_baseline",
 	}
 	names := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -381,5 +400,37 @@ func TestWatchAndReviewMCPTools(t *testing.T) {
 	}
 	if st["lastStatus"] != "done" || st["lastTrigger"] != "manual" {
 		t.Fatalf("manual review did not finish: %v", st)
+	}
+}
+
+func TestPortfolioStatsMCPTools(t *testing.T) {
+	cl := newDaemon(t)
+	ic := newClient(t, cl)
+	ctx := context.Background()
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		r, err := ic.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: name, Arguments: args}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return contentText(r.Content)
+	}
+	stats := call("get_portfolio_stats", map[string]any{"period": "all"})
+	if !strings.Contains(stats, `"hasBaseline": true`) || !strings.Contains(stats, `"totalPnl": 100`) {
+		t.Fatalf("get_portfolio_stats = %s", stats)
+	}
+	set := call("set_portfolio_baseline", map[string]any{"equity": 900.0, "note": "manual"})
+	if !strings.Contains(set, `"equity": 900`) || !strings.Contains(set, `"source": "manual"`) {
+		t.Fatalf("set_portfolio_baseline = %s", set)
+	}
+	// Verify mutation got traced.
+	found := false
+	for _, a := range *testActions {
+		if a.Tool == "set_portfolio_baseline" && a.Mutating {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("set_portfolio_baseline not traced as mutating: %+v", *testActions)
 	}
 }

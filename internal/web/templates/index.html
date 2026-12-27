@@ -86,22 +86,47 @@
         </section>
 
       <section class="panel results-panel" id="results">
-          <div class="section-head"><div><h2>Your results</h2><p class="muted">Simple answer first; detailed numbers are behind "Show details".</p></div></div>
+          <div class="section-head"><div><h2>Your results</h2><p class="muted">Portfolio value in USDT and performance since the saved starting point; details are behind "Show details".</p></div></div>
           <div class="result-main">
-            <span class="hint-label" title="Profit = bot value now − starting value. Includes closed profit, open positions and fees.">Total profit now <span class="hint">?</span></span>
-            <b id="res-total" class="big {{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} USDT</b>
-            <span id="res-return" class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .ReturnPct}}%</span>
-            <p class="muted">Profit = value of bots now − starting value. It includes closed profit, open position profit and fees.</p>
+            <span class="hint-label" title="Total portfolio value in USDT: free/reserved USDT + configured base assets valued at market + bot positions.">Portfolio value (USDT) <span class="hint">?</span></span>
+            <b id="res-equity" class="big">—</b>
+            <span id="res-equity-note" class="muted small-note">Loading portfolio snapshot…</span>
+            <div id="res-sparkline" class="results-sparkline" aria-hidden="true"></div>
+            <div class="results-delta-row">
+              <span class="hint-label" title="Profit = managed portfolio value now − saved starting value. Includes closed/open PnL, asset price changes and fees.">Total profit now <span class="hint">?</span></span>
+              <b id="res-total" class="big {{if lt .TotalPnL 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .TotalPnL}} USDT</b>
+              <span id="res-return" class="{{if lt .ReturnPct 0.0}}neg{{else}}pos{{end}}">{{printf "%+.2f" .ReturnPct}}%</span>
+            </div>
+            <div class="results-periods" id="res-periods">
+              <button type="button" data-period="24h" class="small">24h</button>
+              <button type="button" data-period="7d" class="small">7d</button>
+              <button type="button" data-period="30d" class="small">30d</button>
+              <button type="button" data-period="all" class="small active">Since start</button>
+            </div>
+            <span id="res-period-change" class="muted small-note">—</span>
+            <p id="res-baseline" class="muted small-note">Starting value will be recorded automatically on the first priced snapshot.</p>
+            <p id="res-unpriced" class="muted small-note" hidden></p>
           </div>
           <details class="expert">
             <summary>Show details</summary>
             <table class="detail-table">
-              <tr><th>Value in bots</th><td id="res-net">{{printf "%.2f" .NetWorth}}</td><td class="muted">Current cash + coins inside bots</td></tr>
-              <tr><th>Starting value</th><td id="res-initial">{{printf "%.2f" .InitialWorth}}</td><td class="muted">What was put into the current bots</td></tr>
-              <tr><th>Realized profit</th><td id="res-realized">{{printf "%+.4f" .Realized}}</td><td class="muted">Already locked in by completed trades</td></tr>
-              <tr><th>Unrealized profit</th><td id="res-unrealized">{{printf "%+.4f" .Unrealized}}</td><td class="muted">Paper profit/loss of open positions</td></tr>
-              <tr><th>Fees paid</th><td id="res-fees">{{printf "%.4f" .Fees}}</td><td class="muted">Exchange commissions</td></tr>
+              <tr><th>Starting value</th><td id="res-initial">{{printf "%.2f" .InitialWorth}}</td><td class="muted" id="res-baseline-meta">—</td></tr>
+              <tr><th>Portfolio value now</th><td id="res-net">{{printf "%.2f" .NetWorth}}</td><td class="muted">USDT cash + valued coins + active bots</td></tr>
+              <tr><th>USDT cash</th><td id="res-cash">—</td><td class="muted">Free + reserved quote</td></tr>
+              <tr><th>Base assets</th><td id="res-assets">—</td><td class="muted">Configured coins valued in USDT</td></tr>
+              <tr><th>Peak value</th><td id="res-peak">—</td><td class="muted" id="res-peak-meta">—</td></tr>
+              <tr><th>Drawdown now</th><td id="res-drawdown">—</td><td class="muted">Fall from peak since start</td></tr>
+              <tr><th>Max drawdown</th><td id="res-maxdd">—</td><td class="muted" id="res-maxdd-meta">—</td></tr>
+              <tr><th>Realized profit</th><td id="res-realized">{{printf "%+.4f" .Realized}}</td><td class="muted">Trades in selected period (gross)</td></tr>
+              <tr><th>Unrealized profit</th><td id="res-unrealized">{{printf "%+.4f" .Unrealized}}</td><td class="muted">Open positions of active bots</td></tr>
+              <tr><th>Fees paid</th><td id="res-fees">{{printf "%.4f" .Fees}}</td><td class="muted">Commissions in selected period</td></tr>
             </table>
+            <div class="baseline-controls">
+              <span class="muted small-note">Starting value (USDT):</span>
+              <input id="res-baseline-input" type="number" min="0" step="0.01" placeholder="e.g. 9000">
+              <button type="button" id="res-baseline-save" class="small">Set starting value</button>
+              <button type="button" id="res-baseline-rebase" class="small">Use current as start</button>
+            </div>
           </details>
         </section>
     </aside>
