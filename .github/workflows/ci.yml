@@ -39,7 +39,10 @@ jobs:
           go test ./... -coverprofile=coverage.out
           total=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
           echo "total coverage: ${total}%"
-          awk "BEGIN{exit !(${total} < 55)}" || { echo "coverage below 55% gate"; exit 1; }
+          if awk -v total="$total" 'BEGIN { exit !(total + 0 < 55) }'; then
+            echo "coverage below 55% gate"
+            exit 1
+          fi
 
       - name: Build
         run: |
